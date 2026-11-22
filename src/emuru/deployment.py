@@ -452,12 +452,7 @@ def _sync_profile(root, home, *, apply=False):
     if not isinstance(config, dict):
         raise TypeError("Invalid profile configuration")
 
-    def get(key):
-        cursor = config
-        for part in key.split("."):
-            cursor = cursor.get(part) if isinstance(cursor, dict) else None
-        return cursor
-
+    get = profile.config_getter(config)
     settings, server = profile.expected_settings(root), profile.expected_server(root)
     # Older profiles predate the explicit no-worker Kanban allowlist.
     kanban = config.get("kanban", {})

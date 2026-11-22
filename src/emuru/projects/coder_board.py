@@ -830,6 +830,12 @@ def _verify_artifact_rows(kb, db, task_id, grant, folder, expected):
     return retained
 
 
+def _status_evidence(folder, task_run):
+    data = _read_private(folder / "evidence.json", LIMITS["artifact_bytes"])
+    sha = hashlib.sha256(data).hexdigest()
+    return verify_evidence(folder, sha, task_run=task_run), sha
+
+
 def status(kb, db, card, home, root):
     """Project native facts only after reopening the private evidence bytes."""
     try:
@@ -899,13 +905,10 @@ def _status(kb, db, card, home, root, folder, grant):
             or receipt.get("grant_sha256") != digest(grant)
         ):
             raise ValueError("Native coder receipt does not match its grant/run.")
-        report_data = _read_private(folder / "evidence.json", LIMITS["artifact_bytes"])
-        report = verify_evidence(
-            folder, hashlib.sha256(report_data).hexdigest(), task_run=task_run
-        )
+        report, evidence_sha = _status_evidence(folder, task_run)
         if (
             report["success"] is not True
-            or receipt.get("evidence_sha256") != hashlib.sha256(report_data).hexdigest()
+            or receipt.get("evidence_sha256") != evidence_sha
             or receipt.get("diff_sha256") != report["diff_sha256"]
             or len(receipt.get("attachments", [])) != 2
         ):
@@ -917,7 +920,7 @@ def _status(kb, db, card, home, root, folder, grant):
             grant,
             folder,
             {
-                "evidence.json": hashlib.sha256(report_data).hexdigest(),
+                "evidence.json": evidence_sha,
                 "diff.patch": report["diff_sha256"],
             },
         )
@@ -971,14 +974,7 @@ def _status(kb, db, card, home, root, folder, grant):
             phase == "stopped" for phase in process_state.values()
         ):
             try:
-                report_data = _read_private(
-                    folder / "evidence.json", LIMITS["artifact_bytes"]
-                )
-                report = verify_evidence(
-                    folder,
-                    hashlib.sha256(report_data).hexdigest(),
-                    task_run={"task": card.id, "run": run["run"]},
-                )
+                _status_evidence(folder, {"task": card.id, "run": run["run"]})
             except FileNotFoundError:
                 return {"status": "uncertain", "detail": "checked evidence unavailable"}
             return {
@@ -991,11 +987,8 @@ def _status(kb, db, card, home, root, folder, grant):
             "detail": "attempt process state unproven; inspect recorded containers; preserve ownership",
         }
     try:
-        report_data = _read_private(folder / "evidence.json", LIMITS["artifact_bytes"])
-        report = verify_evidence(
-            folder,
-            hashlib.sha256(report_data).hexdigest(),
-            task_run={"task": card.id, "run": run["run"]},
+        report, evidence_sha = _status_evidence(
+            folder, {"task": card.id, "run": run["run"]}
         )
         if report.get("success") is False or report.get("failure"):
             retained = _verify_artifact_rows(
@@ -1005,7 +998,7 @@ def _status(kb, db, card, home, root, folder, grant):
                 grant,
                 folder,
                 {
-                    "evidence.json": hashlib.sha256(report_data).hexdigest(),
+                    "evidence.json": evidence_sha,
                     "diff.patch": report["diff_sha256"],
                 },
             )
@@ -1016,7 +1009,7 @@ def _status(kb, db, card, home, root, folder, grant):
                 "run": run["run"],
                 "failure": report.get("failure") or "blocked",
                 "evidence": {
-                    "evidence_sha256": hashlib.sha256(report_data).hexdigest(),
+                    "evidence_sha256": evidence_sha,
                     "diff_sha256": report["diff_sha256"],
                     **retained,
                 },

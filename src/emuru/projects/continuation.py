@@ -988,8 +988,6 @@ def manifest_bytes(home):
 
 def _binding_records(home, parent, size, marker, request, text):
     """Only explicit same-request retry may finish one interrupted ledger publication."""
-    from emuru.models.gateway import write_private
-
     try:
         return supervisor._records(parent, size, marker)
     except ValueError:
@@ -1028,10 +1026,5 @@ def _binding_records(home, parent, size, marker, request, text):
             raise ValueError(
                 "Interrupted binding publication requires its original authenticated request."
             ) from None
-        write_private(
-            Path(home) / "emuru-projects/supervisor-enabled.json",
-            encoded(candidate).decode(),
-        )
-        with mutations.directory(Path(home) / "emuru-projects") as directory:
-            os.fsync(directory)
+        supervisor._publish_marker(Path(home) / "emuru-projects", candidate)
         return records, size

@@ -636,6 +636,7 @@ class TelegramQueue:
         if type(bot) is not int or bot <= 0:
             raise ValueError("Invalid bot identity")
         now, states = self.now(), []
+        pending_count: int | None = None
         with self.transaction():
             self._prune(now)
             for raw in updates:
@@ -683,10 +684,11 @@ class TelegramQueue:
                 if existing:
                     states.append(existing["state"])
                     continue
-                count = self.db.execute(
-                    "SELECT count(*) FROM updates WHERE state IN ('queued','started')"
-                ).fetchone()[0]
-                if count >= self.settings["max_pending_updates"]:
+                if pending_count is None:
+                    pending_count = self.db.execute(
+                        "SELECT count(*) FROM updates WHERE state IN ('queued','started')"
+                    ).fetchone()[0]
+                if pending_count >= self.settings["max_pending_updates"]:
                     raise QueueFull("Telegram durable queue is full; intake stopped")
                 msg = payload["message"]
                 self.db.execute(
@@ -703,6 +705,7 @@ class TelegramQueue:
                         msg["text"],
                     ),
                 )
+                pending_count += 1
                 states.append("queued")
         return states
 

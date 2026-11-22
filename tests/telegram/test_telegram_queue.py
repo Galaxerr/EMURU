@@ -7,6 +7,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -220,24 +221,101 @@ def test_admission_rejects_unauthorized_media_commands_and_stale_input(policy):
     assert "reply_to_message" not in admitted["message"]
 
 
+@contextmanager
+def trace_capacity(queue):
+    queries = []
+
+    def trace(sql):
+        if " ".join(sql.lower().split()).startswith("select count(*) from updates"):
+            queries.append(sql)
+
+    queue.db.set_trace_callback(trace)
+    try:
+        yield queries
+    finally:
+        queue.db.set_trace_callback(None)
+
+
+@pytest.mark.parametrize("size", [1, 100])
+def test_stage_counts_capacity_once_in_fetched_order(tmp_path, policy, size):
+    policy = {**policy, "max_pending_updates": size}
+    ids = list(range(size, 0, -1))
+    with closing(
+        TelegramQueue(tmp_path / "queue.sqlite3", policy, 42, clock=lambda: 100000)
+    ) as q:
+        with trace_capacity(q) as queries:
+            assert q.stage(7, map(update, ids)) == ["queued"] * size
+        assert len(queries) == 1
+        assert [
+            row["update_id"]
+            for row in q.db.execute("SELECT update_id FROM updates ORDER BY sequence")
+        ] == ids
+
+
 def test_atomic_batch_full_duplicate_and_cross_connection_claims(tmp_path, policy):
     policy = {**policy, "max_pending_updates": 2}
     path = tmp_path / "queue/queue.sqlite3"
-    q = TelegramQueue(path, policy, 42, clock=lambda: 100000)
-    other = TelegramQueue(path, policy, 42, clock=lambda: 100000)
-    with pytest.raises(QueueFull):
-        q.stage(7, [update(1), update(2), update(3)])
-    assert q.status() == {}
-    q.stage(7, [update(1), update(1), update(2)])
-    q.stage(7, [update(1)])
-    assert q.status() == {"queued": 2}
-    first = q.claim(7)
-    assert first["update_id"] == 1
-    assert other.claim(7) is None
-    q.finish(first["sequence"], True)
-    assert other.claim(7)["update_id"] == 2
-    q.close()
-    other.close()
+    filtered = update(4)
+    filtered["message"]["from"]["id"] = 43
+
+    def broken_batch():
+        yield update(1)
+        raise ValueError("broken batch")
+
+    with (
+        closing(TelegramQueue(path, policy, 42, clock=lambda: 100000)) as q,
+        closing(TelegramQueue(path, policy, 42, clock=lambda: 100000)) as other,
+    ):
+        with trace_capacity(q) as queries:
+            assert q.stage(7, []) == []
+            assert q.stage(7, [filtered]) == [None]
+        assert queries == []
+
+        with trace_capacity(q) as queries, pytest.raises(QueueFull):
+            q.stage(7, [update(1), update(2), update(3)])
+        assert len(queries) == 1
+        assert other.status() == {}
+
+        with (
+            trace_capacity(q) as queries,
+            pytest.raises(ValueError, match="broken batch"),
+        ):
+            q.stage(7, broken_batch())
+        assert len(queries) == 1
+        assert other.status() == {}
+
+        assert q.stage(7, [update(1)]) == ["queued"]
+        first = q.claim(7)
+        assert first["update_id"] == 1
+        assert other.claim(7) is None
+        with trace_capacity(other) as queries:
+            assert other.stage(8, [update(2), filtered, update(2)]) == [
+                "queued",
+                None,
+                "queued",
+            ]
+        assert len(queries) == 1
+        assert q.status() == {"started": 1, "queued": 1}
+        assert other.claim(8) is None
+
+        with trace_capacity(other) as queries:
+            assert other.stage(7, [filtered, update(1)]) == [None, "started"]
+            assert other.stage(8, [update(2)]) == ["queued"]
+        assert queries == []
+        with trace_capacity(other) as queries, pytest.raises(QueueFull):
+            other.stage(7, [update(3)])
+        assert len(queries) == 1
+
+        q.finish(first["sequence"], True)
+        with trace_capacity(other) as queries:
+            assert other.stage(7, [update(1), update(3), update(3)]) == [
+                "completed",
+                "queued",
+                "queued",
+            ]
+        assert len(queries) == 1
+        assert other.status() == {"completed": 1, "queued": 2}
+        assert other.claim(7)["update_id"] == 3
     assert os.stat(path).st_mode & 0o777 == 0o600
     assert os.stat(path.parent).st_mode & 0o777 == 0o700
 

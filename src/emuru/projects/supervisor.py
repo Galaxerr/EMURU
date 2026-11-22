@@ -335,6 +335,14 @@ def _initialize(home):
             _write_new(folder / "supervisor", "control.lock", b"")
 
 
+def _publish_marker(folder, marker):
+    from emuru.models.gateway import write_private
+
+    write_private(folder / "supervisor-enabled.json", encoded(marker).decode())
+    with mutations.directory(folder) as parent:
+        os.fsync(parent)
+
+
 def _append(folder, records, size, value, *, emergency=False):
     from emuru.projects.coder_board import _write_new
 
@@ -383,21 +391,14 @@ def _append(folder, records, size, value, *, emergency=False):
             "Supervisor metadata admission exhausted; 4 KiB emergency reserve retained."
         )
     _write_new(folder, f"{value['generation']:08d}.json", data)
-    from emuru.models.gateway import write_private
-
-    write_private(
-        folder.parent / "supervisor-enabled.json",
-        encoded(
-            {
-                **marker,
-                "schema": marker["schema"],
-                "generation": value["generation"],
-                "head": digest(value),
-            }
-        ).decode(),
+    _publish_marker(
+        folder.parent,
+        {
+            **marker,
+            "generation": value["generation"],
+            "head": digest(value),
+        },
     )
-    with mutations.directory(folder.parent) as parent:
-        os.fsync(parent)
     records.append(value)
     return value, size + len(data)
 

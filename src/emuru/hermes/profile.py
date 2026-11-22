@@ -223,6 +223,16 @@ def configure_profile(root: Path, get, set_value=None):
     return verify_profile(settings, server, get)
 
 
+def config_getter(config):
+    def get(key):
+        cursor = config
+        for part in key.split("."):
+            cursor = cursor.get(part) if isinstance(cursor, dict) else None
+        return cursor
+
+    return get
+
+
 def audit_native_profile(root: Path, actual: dict):
     """Audit a native nested config snapshot without network or config writes."""
     if not isinstance(actual, dict):
@@ -230,14 +240,7 @@ def audit_native_profile(root: Path, actual: dict):
     model = actual.get("model", {})
     _check_model(model)
     settings, server = expected_settings(root, model=model), expected_server(root)
-
-    def get(key):
-        cursor = actual
-        for part in key.split("."):
-            cursor = cursor.get(part) if isinstance(cursor, dict) else None
-        return cursor
-
-    return verify_profile(settings, server, get)
+    return verify_profile(settings, server, config_getter(actual))
 
 
 def public_contract(root: Path):

@@ -393,19 +393,10 @@ class Qualification:
             raise ValueError("Qualification artifact budget exceeded.")
 
     def _save(self, name, data):
+        from emuru.projects.coder_board import _write_new
+
         self._reserve(len(data))
-        with directory(self.folder) as parent:
-            fd = os.open(
-                name,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                0o600,
-                dir_fd=parent,
-            )
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.fsync(parent)
+        _write_new(self.folder, name, data)
 
     def run(self, native, sandbox):
         def execute(name, arguments):

@@ -726,14 +726,7 @@ def _retry_records(home, parent, size, marker, matches):
             raise ValueError(
                 "Interrupted batch publication requires its exact original action."
             ) from None
-        from emuru.models.gateway import write_private
-
-        write_private(
-            Path(home) / "emuru-projects/supervisor-enabled.json",
-            encoded(candidate).decode(),
-        )
-        with mutations.directory(Path(home) / "emuru-projects") as folder:
-            os.fsync(folder)
+        supervisor._publish_marker(Path(home) / "emuru-projects", candidate)
         return records, size
 
 

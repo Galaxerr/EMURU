@@ -254,11 +254,6 @@ def _fingerprint(snapshot: dict[str, bytes]) -> str:
     return _sha256(json.dumps(entries, ensure_ascii=False))
 
 
-def iter_note_paths(vault_root: Path):
-    for path in _snapshot(vault_root):
-        yield vault_root / path
-
-
 def collect_notes(vault_root: Path) -> list[Note]:
     return _parse_snapshot(vault_root, _snapshot(vault_root))[0]
 
@@ -775,8 +770,8 @@ def vault_map(vault_root: Path, limit: int) -> dict[str, Any]:
 
 
 def vault_search(vault_root: Path, query: str, limit: int) -> dict[str, Any]:
-    _safe_fts_query(query)
-    return _fresh_retrieval(vault_root, _vault_search, query, limit)
+    fts_query = _safe_fts_query(query)
+    return _fresh_retrieval(vault_root, _vault_search, query, fts_query, limit)
 
 
 def vault_neighbors(vault_root: Path, path: str) -> dict[str, Any]:
@@ -832,10 +827,9 @@ def _vault_map(vault_root: Path, limit: int) -> dict[str, Any]:
 def _vault_search(
     vault_root: Path,
     query: str,
+    fts_query: str,
     limit: int,
 ) -> dict[str, Any]:
-    fts_query = _safe_fts_query(query)
-
     database = derived_outputs(vault_root)["sqlite"]
 
     if not database.is_file():

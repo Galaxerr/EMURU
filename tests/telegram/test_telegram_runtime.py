@@ -47,7 +47,11 @@ def boundary(tmp_path, policy, runtime, monkeypatch):
         fail_send = False
         action_error = None
 
+        def __init__(self):
+            self.poll_offsets = []
+
         async def get_updates(self, *args, **kwargs):
+            self.poll_offsets.append(kwargs.get("offset"))
             return self.batch
 
         async def _post(self, endpoint, data=None, **kwargs):
@@ -959,7 +963,7 @@ def test_worker_exit_reports_safe_health_and_preserves_pending(
     assert "SYNTHETIC_SECRET" not in caplog.text
 
 
-@pytest.mark.parametrize("failure", ["storage", "serialization"])
+@pytest.mark.parametrize("failure", ["storage", "serialization", "capacity"])
 def test_poll_stages_before_return_and_durability_failure_prevents_ack(
     boundary, monkeypatch, failure
 ):
@@ -976,14 +980,18 @@ def test_poll_stages_before_return_and_durability_failure_prevents_ack(
 
         if failure == "storage":
             monkeypatch.setattr(b.queue, "stage", fail)
-        else:
+        elif failure == "serialization":
             monkeypatch.setattr(b.Update, "to_json", fail)
+        else:
+            monkeypatch.setitem(b.queue.settings, "max_pending_updates", 3)
+            b.bot.batch = [b.Update(raw(3)), b.Update(raw(4))]
         with pytest.raises(RuntimeError, match="persistence failed"):
             await b.bot.get_updates(offset=3)
         assert b.bridge.intake_failed and len(b.fatal) == 1
         assert b.queue.status() == {"queued": 2}
         with pytest.raises(RuntimeError, match="intake stopped"):
             await b.bot.get_updates(offset=999)
+        assert b.bot.poll_offsets == [0, 3]
         assert b.effects == []
 
     asyncio.run(check())
