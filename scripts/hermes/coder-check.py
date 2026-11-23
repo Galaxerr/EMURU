@@ -408,6 +408,8 @@ def main():
         help="Use the selected cloud route on disposable source only",
     )
     args = parser.parse_args()
+    if not __debug__:
+        raise SystemExit("Qualification requires Python assertions enabled.")
     os.umask(0o077)
     if not any(
         (

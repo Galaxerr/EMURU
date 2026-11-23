@@ -67,7 +67,7 @@ def main():
         "--provider",
         choices=("ollama", "gemini", "groq", "openai-api"),
     )
-    parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
+    parser.add_argument("--base-url")
     args = parser.parse_args()
     if args.primary or args.local_candidate:
         if (
@@ -86,7 +86,7 @@ def main():
             route = select_pair(
                 args.primary,
                 args.local_candidate,
-                args.base_url,
+                args.base_url if args.base_url is not None else DEFAULT_BASE_URL,
                 args.provider or "groq",
             )
             write_private(args.route, json.dumps(route, indent=2) + "\n")
@@ -113,10 +113,14 @@ def main():
     )
     try:
         if args.list or args.select is not None:
+            if args.list and args.base_url is not None:
+                base_url = args.base_url
+            elif args.route:
+                base_url = DEFAULT_BASE_URL
             # The PC's list is served by its daemon, not the public cloud catalog.
             if base_url.rstrip("/") in {"https://ollama.com", "https://ollama.com/v1"}:
                 base_url = DEFAULT_BASE_URL
-            client = OllamaClient(args.base_url if args.route else base_url)
+            client = OllamaClient(base_url)
             models = client.list_models()
             if args.list:
                 print(

@@ -34,6 +34,35 @@ def test_catalog_returns_all_models_including_custom_and_non_chat_models():
 
 
 @pytest.mark.parametrize(
+    "options,port",
+    [
+        ([], 11435),
+        (["--base-url", "http://127.0.0.1:11436"], 11436),
+        (["--base-url", "https://ollama.com"], 11434),
+        (["--route", "route.json", "--base-url", "https://ollama.com/v1/"], 11434),
+    ],
+)
+def test_cli_list_uses_explicit_or_saved_endpoint(tmp_path, monkeypatch, options, port):
+    path = tmp_path / "infra/hermes/model-selection.json"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"provider":"ollama","base_url":"http://127.0.0.1:11435"}')
+    monkeypatch.delenv("EMURU_CONTAINER_ROUTE", raising=False)
+    monkeypatch.setenv("OLLAMA_API_KEY", "synthetic-key")
+    with (
+        patch.object(cli, "ROOT", tmp_path),
+        patch.object(cli, "load_env"),
+        patch.object(sys, "argv", ["ollama.py", "--list", *options]),
+        patch(
+            "emuru.models.ollama.urlopen",
+            return_value=io.BytesIO(json.dumps({"models": CATALOG}).encode()),
+        ) as http,
+    ):
+        cli.main()
+    assert http.call_args.args[0].full_url == f"http://127.0.0.1:{port}/api/tags"
+    assert not http.call_args.args[0].has_header("Authorization")
+
+
+@pytest.mark.parametrize(
     "catalog", [{}, {"models": None}, {"models": [None]}, {"models": [{"name": 2}]}]
 )
 def test_invalid_catalog_is_actionable(catalog):

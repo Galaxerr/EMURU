@@ -15,6 +15,8 @@ scout = RUNNER["snapshot"].__globals__
 
 
 def verify():
+    if not __debug__:
+        raise SystemExit("Qualification requires Python assertions enabled.")
     os.umask(0o077)
     daemon_root = runpy.run_path(str(ROOT / "scripts/hermes/container-check.py"))[
         "docker_workspace"

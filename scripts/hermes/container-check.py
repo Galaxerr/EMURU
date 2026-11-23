@@ -182,12 +182,6 @@ def seed():
     )
     config = {"model": {}, "mcp_servers": {}}
 
-    def get(key):
-        cursor = config
-        for part in key.split("."):
-            cursor = cursor.get(part) if isinstance(cursor, dict) else None
-        return cursor
-
     def set_value(key, value, force=False):
         cursor = config
         parts = key.split(".")
@@ -195,7 +189,7 @@ def seed():
             cursor = cursor.setdefault(part, {})
         cursor[parts[-1]] = value
 
-    profile.configure_profile(root, get, set_value)
+    profile.configure_profile(root, profile.config_getter(config), set_value)
     (home / "config.yaml").write_text(yaml.safe_dump(config))
     shutil.copyfile(root / "agents/emuru/SOUL.md", home / "SOUL.md")
     (home / "synthetic-history.json").write_text('{"synthetic_history": true}\n')
@@ -318,12 +312,6 @@ def profile_lifecycle():
     home = profile.profile_home()
     config = read_user_config_raw()
 
-    def get(key):
-        value = config
-        for part in key.split("."):
-            value = value.get(part) if isinstance(value, dict) else None
-        return value
-
     def set_value(key, value, force=False):
         cursor = config
         parts = key.split(".")
@@ -332,7 +320,7 @@ def profile_lifecycle():
         cursor[parts[-1]] = value
         save_config(config)
 
-    profile.configure_profile(root, get, set_value)
+    profile.configure_profile(root, profile.config_getter(config), set_value)
     print("Profile apply: PASS", flush=True)
     first = snapshot()
     assert snapshot() == first
@@ -419,6 +407,8 @@ def native_inference():
 
 
 def verify(config_only=False):
+    if not __debug__ and not config_only:
+        raise SystemExit("Qualification requires Python assertions enabled.")
     import yaml
 
     from emuru.models.gateway import render, write_private
@@ -481,6 +471,7 @@ def verify(config_only=False):
     compose("config", "--quiet")
     print("Compose private-path configuration: PASS", flush=True)
     if config_only:
+        shutil.rmtree(private)
         return
     daemon_root = docker_workspace(root)
 
@@ -974,6 +965,8 @@ if __name__ == "__main__":
     )
     parser.add_argument("--config-only", action="store_true")
     args = parser.parse_args()
+    if not __debug__ and (args.mode != "verify" or not args.config_only):
+        raise SystemExit("Qualification requires Python assertions enabled.")
     if Path("/opt/emuru/src").is_dir():
         sys.path.insert(0, "/opt/emuru/src")
     try:

@@ -25,6 +25,7 @@ def _docker(arguments):
 
 
 def _runtime(image, folder):
+    os.umask(0o077)
     container = _docker(["create", image])
     native = folder / "native-runtime"
     native.mkdir(mode=0o700)
@@ -283,6 +284,8 @@ def prepare(image, *, failing_tests=False):
 
 
 def run(image, *, failing_tests=False):
+    if not __debug__:
+        raise SystemExit("Qualification requires Python assertions enabled.")
     source_identity, current_image = runpy.run_path(
         str(ROOT / "scripts/hermes/container.py")
     )["ensure_image"](build=False)

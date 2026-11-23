@@ -429,6 +429,8 @@ def main():
         os.chdir(ROOT)
         os.execvpe(command[0], command, env)
     else:
+        if args.mode == "check" and not __debug__:
+            raise SystemExit("Qualification requires Python assertions enabled.")
         with tempfile.TemporaryDirectory(prefix="emuru-hermes-") as directory:
             vault = Path(directory) / "vault"
             prepare(vault)

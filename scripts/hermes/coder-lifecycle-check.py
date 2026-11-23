@@ -1,7 +1,6 @@
 """Disposable Ticket 3 crash matrix: native records, real signals and Docker workers."""
 
 import argparse
-import hashlib
 import json
 import multiprocessing
 import os
@@ -208,20 +207,15 @@ def worker(fixture, image, window, connection):
     paused(connection, window)
 
 
-def snapshot(folder):
-    return {
-        str(path.relative_to(folder)): hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in folder.rglob("*")
-        if path.is_file()
-    }
-
-
 def run(image):
+    if not __debug__:
+        raise SystemExit("Qualification requires Python assertions enabled.")
     from emuru.projects import board, coder_board
     from emuru.projects.dispatcher import dispatcher_lock
 
     fixture_module = runpy.run_path(str(ROOT / "scripts/hermes/coder-task-check.py"))
     prepare = fixture_module["prepare"]
+    snapshot = fixture_module["snapshot"]
     results = []
     output = ROOT / ".runtime" / ("coder-lifecycle-" + str(time.time_ns()))
     output.mkdir(mode=0o700)
@@ -389,6 +383,8 @@ def run(image):
 
 def run_supervised(image):
     """Matching-image M6 seams, using the same disposable native fixture and workers."""
+    if not __debug__:
+        raise SystemExit("Qualification requires Python assertions enabled.")
     import pytest
 
     from emuru.projects.scout import digest
@@ -402,11 +398,10 @@ def run_supervised(image):
         )
     output = ROOT / ".runtime" / ("coder-supervisor-" + str(time.time_ns()))
     output.mkdir(mode=0o700)
-    prepare = runpy.run_path(str(ROOT / "scripts/hermes/coder-task-check.py"))[
-        "prepare"
+    load_runtime = runpy.run_path(str(ROOT / "scripts/hermes/coder-task-check.py"))[
+        "_runtime"
     ]
-    fixture = prepare(image)
-    fixture["queue"].close()
+    load_runtime(image, output)
     os.environ["EMURU_CODER_TEST_IMAGE"] = image
     os.environ["EMURU_CODER_QUALIFICATION"] = str(output)
     code = pytest.main(["-q", str(ROOT / "tests/test_coder_supervisor_native.py")])
@@ -415,7 +410,7 @@ def run_supervised(image):
         "status": "PASS" if code == 0 and len(cases) == 13 else "FAIL",
         "source": source,
         "image": image,
-        "runtime": str(fixture["root"]),
+        "runtime": str(output),
         "cases": cases,
         "cases_sha256": digest(cases),
         "pytest_exit": int(code),

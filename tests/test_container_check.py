@@ -210,6 +210,11 @@ def test_disposable_mounts_live_in_shared_workspace(tmp_path, monkeypatch):
         for name, value in values.items():
             if name not in {"EMURU_UID", "EMURU_GID", "EMURU_TELEGRAM_OWNER_ID"}:
                 assert Path(value).exists(), name
+        assert (
+            deployment.parent / "ollama-api.key"
+        ).read_text() == "synthetic-ollama-key"
+        assert (deployment.parent / "gemini-api.key").read_text() == ""
+        assert (deployment.parent / "openai-api.key").read_text() == ""
         return SimpleNamespace(stdout="")
 
     monkeypatch.setattr(module["subprocess"], "run", run)
@@ -221,9 +226,7 @@ def test_disposable_mounts_live_in_shared_workspace(tmp_path, monkeypatch):
     assert len(prepared) == 1
     assert len(commands) == 1
     private = prepared[0][0]
-    assert (private / "ollama-api.key").read_text() == "synthetic-ollama-key"
-    assert (private / "gemini-api.key").read_text() == ""
-    assert (private / "openai-api.key").read_text() == ""
+    assert not private.exists()
     assert {
         path: (path.read_bytes(), path.stat().st_mtime_ns) for path in before
     } == before

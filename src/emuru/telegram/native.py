@@ -185,8 +185,8 @@ class NativeTelegram:
             "emuru_proposal_context", default=None
         )
         self._update = classes["Update"]
-        self._message_type = classes["MessageType"]
-        self._receipts = classes["receipts"]
+        self._message_type = classes.pop("MessageType")
+        self._receipts = classes.pop("receipts")
         self.worker = TelegramWorker(queue, self, health=self._health)
         if app is not None:
             self._attach(app)
@@ -825,8 +825,6 @@ class NativeTelegram:
         Adapter,
         Runner,
         Update,
-        MessageType,
-        receipts,
     ):
         """Pinned seams, also exercised with fake PTB/Hermes classes in tests."""
         if getattr(Application, "_emuru_guarded", False):

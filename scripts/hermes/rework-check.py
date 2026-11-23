@@ -62,14 +62,6 @@ def docker(*args):
     ).stdout.strip()
 
 
-def snapshot(folder):
-    return {
-        str(p.relative_to(folder)): hashlib.sha256(p.read_bytes()).hexdigest()
-        for p in folder.rglob("*")
-        if p.is_file()
-    }
-
-
 def new_grant(fixture):
     """Construct only disposable owner authority; the launcher revalidates every fact."""
     from emuru.projects import coder_board, reviewer
@@ -381,6 +373,8 @@ def invoke(fixture, image, **kwargs):
 
 
 def run(image, *, live=False, matrix=False):
+    if not __debug__:
+        raise SystemExit("Qualification requires Python assertions enabled.")
     from emuru.projects import board, coder_board, reviewer
     from emuru.projects.coder import load_grant
     from emuru.projects.scout import encoded
@@ -389,9 +383,9 @@ def run(image, *, live=False, matrix=False):
         "ensure_image"
     ](build=False)
     assert image == actual
-    prepare = runpy.run_path(str(ROOT / "scripts/hermes/coder-task-check.py"))[
-        "prepare"
-    ]
+    fixture_module = runpy.run_path(str(ROOT / "scripts/hermes/coder-task-check.py"))
+    prepare = fixture_module["prepare"]
+    snapshot = fixture_module["snapshot"]
     records = []
 
     def fixture():

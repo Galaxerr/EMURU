@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
 
-def verdict_crash(launcher, fixture, grant):
+def verdict_crash(launcher, fixture, grant, snapshot):
     """Kill a real launcher after review evidence, then prove metadata-only recovery."""
     from emuru.projects import board, coder_board, reviewer
 
@@ -61,11 +61,11 @@ def verdict_crash(launcher, fixture, grant):
         parent.close()
         child.close()
     home, vault, task_id = (fixture[k] for k in ("home", "vault", "task_id"))
-    before = snapshot_private(home)
+    before = snapshot(home)
     assert (
         launcher(home, vault, fixture["policy"], task_id, ROOT)["status"] == "uncertain"
     )
-    assert snapshot_private(home) == before, "restart inspection wrote state"
+    assert snapshot(home) == before, "restart inspection wrote state"
     kb = board.native_api(ROOT)
     complete = kb.complete_task
 
@@ -87,15 +87,7 @@ def verdict_crash(launcher, fixture, grant):
     return status["evidence"]
 
 
-def snapshot_private(home):
-    return {
-        str(p.relative_to(home)): hashlib.sha256(p.read_bytes()).hexdigest()
-        for p in home.rglob("*")
-        if p.is_file()
-    }
-
-
-def pre_dispatch_probes(fixture, grant, folder, execute):
+def pre_dispatch_probes(fixture, grant, folder, execute, snapshot):
     """Real native/approval records with one hostile fact changed at a time."""
     from emuru.projects import board, coder_gateway, coder_inference, reviewer
     from emuru.projects.scout import encoded
@@ -107,7 +99,7 @@ def pre_dispatch_probes(fixture, grant, folder, execute):
         raise AssertionError("Invalid review reached an external effect")
 
     def refused(label, candidate=grant):
-        before = snapshot_private(home)
+        before = snapshot(home)
         with patch.object(coder_gateway, "cloud_gateway", prohibited):
             try:
                 execute(home, vault, ROOT, task, candidate, folder)
@@ -115,7 +107,7 @@ def pre_dispatch_probes(fixture, grant, folder, execute):
                 checks.append(label)
             else:
                 raise AssertionError(label)
-        assert snapshot_private(home) == before, label + " changed private state"
+        assert snapshot(home) == before, label + " changed private state"
 
     for name in ("packet.json", "intent.json", "run.json", "stage.json"):
         path = folder / "review" / name
@@ -340,6 +332,8 @@ def native_check(image):
 
 
 def run(image, live):
+    if not __debug__:
+        raise SystemExit("Qualification requires Python assertions enabled.")
     from emuru.projects import coder_board, reviewer
     from emuru.projects.coder import load_grant
     from emuru.projects.scout import encoded
@@ -359,8 +353,8 @@ def run(image, live):
 
     fixture_module = runpy.run_path(str(ROOT / "scripts/hermes/coder-task-check.py"))
     prepare = fixture_module["prepare"]
-    records = []
     snapshot = fixture_module["snapshot"]
+    records = []
     for index, (label, replacement, expected) in enumerate(
         (
             ("correct", None, "verified"),
@@ -454,9 +448,9 @@ def run(image, live):
                     pass
                 else:
                     raise AssertionError("Handoff loss did not stop the launcher")
-            before = snapshot_private(home)
+            before = snapshot(home)
             assert launcher(home, vault, policy, task_id, ROOT)["status"] == "uncertain"
-            assert snapshot_private(home) == before
+            assert snapshot(home) == before
             with fixture["board"].project_board_readonly(home, ROOT) as (kb, db):
                 assert kb.get_task(db, task_id).status == "review"
                 assert len(kb.list_runs(db, task_id)) == 1
@@ -467,7 +461,9 @@ def run(image, live):
                 reviewer,
                 "execute",
                 lambda _h, _v, _r, _t, _g, folder, fixture=fixture, grant=grant, actual_execute=actual_execute: (
-                    pre_dispatch_probes(fixture, grant, folder, actual_execute)
+                    pre_dispatch_probes(
+                        fixture, grant, folder, actual_execute, snapshot
+                    )
                 ),
             ):
                 try:
@@ -479,7 +475,7 @@ def run(image, live):
             receipt = {"status": "uncertain", "task": task_id}
         else:
             receipt = (
-                verdict_crash(launcher, fixture, grant)
+                verdict_crash(launcher, fixture, grant, snapshot)
                 if label == "correct"
                 else launcher(home, vault, policy, task_id, ROOT)
             )
@@ -521,10 +517,10 @@ def run(image, live):
         folder = coder_board.attempt_path(home, grant)
         hostile = []
         if expected not in {"tests_failed", "uncertain"}:
-            before = snapshot_private(home)
+            before = snapshot(home)
             duplicate = reviewer.finalize(home, vault, ROOT, task_id, grant, folder)
             assert duplicate["status"] == expected
-            assert snapshot_private(home) == before, (
+            assert snapshot(home) == before, (
                 "Identical verdict delivery wrote private state"
             )
             hostile.append("identical_verdict_is_readonly")
@@ -623,6 +619,8 @@ def run(image, live):
 
 def run_supervised(image, *, rework=False):
     """Matching-image M6 matrix; actual native workers with isolated SDK replies."""
+    if not __debug__:
+        raise SystemExit("Qualification requires Python assertions enabled.")
     import pytest
 
     source, current = runpy.run_path(str(ROOT / "scripts/hermes/container.py"))[
@@ -632,18 +630,43 @@ def run_supervised(image, *, rework=False):
         raise ValueError("Review qualification requires the current verified image.")
     output = ROOT / ".runtime" / ("review-supervisor-" + str(time.time_ns()))
     output.mkdir(mode=0o700)
-    fixture = runpy.run_path(str(ROOT / "scripts/hermes/coder-task-check.py"))[
-        "prepare"
-    ](image)
-    fixture["queue"].close()
+    runpy.run_path(str(ROOT / "scripts/hermes/coder-task-check.py"))["_runtime"](
+        image, output
+    )
     os.environ["EMURU_CODER_TEST_IMAGE"] = image
     os.environ["EMURU_CODER_QUALIFICATION"] = str(output)
     args = ["-q", "--tb=short", str(ROOT / "tests/test_reviewer_supervisor_native.py")]
     args += ["-k", "rework" if rework else "not rework"]
     code = pytest.main(args)
     cases = {path.stem: json.loads(path.read_text()) for path in output.glob("*.json")}
+    if rework:
+        expected = {
+            "review-hard-security-block",
+            "review-rework-approve",
+            "review-rework-changes_requested",
+            "review-rework-blocked",
+            "review-rework-claim-kill",
+            "review-rework-hold",
+            "review-rework-cancel",
+            "review-rework-expiry",
+        }
+    else:
+        expected = {
+            "review-uninterrupted",
+            "review-held-first",
+            "review-cleared-hold-first",
+            "review-review-request",
+            "review-review-claim",
+            "review-verdict",
+            "review-review-ack",
+            "review-kill-review",
+            "review-cancel-review",
+            "continuation-batch-reviewed",
+        }
     report = {
-        "status": "PASS" if code == 0 and cases else "FAIL",
+        "status": "PASS" if code == 0 and cases.keys() == expected else "FAIL",
+        "missing_cases": sorted(expected - cases.keys()),
+        "unexpected_cases": sorted(cases.keys() - expected),
         "source": source,
         "image": image,
         "cases": cases,
@@ -660,9 +683,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True)
     parser.add_argument("--live", action="store_true")
-    parser.add_argument("--matrix", action="store_true")
+    parser.add_argument("--matrix", action="store_true", help="Deprecated no-op")
     parser.add_argument("--supervised", action="store_true")
     args = parser.parse_args()
+    if args.matrix:
+        print(
+            "reviewer-check.py: --matrix is deprecated and has no effect",
+            file=sys.stderr,
+        )
     os.umask(0o077)
     if args.supervised:
         run_supervised(args.image)

@@ -50,6 +50,8 @@ def build_rollback_fixture(source, base_image):
 
 
 def verify(*, native_checked=False):
+    if not __debug__:
+        raise SystemExit("Qualification requires Python assertions enabled.")
     checks = runpy.run_path(str(ROOT / "scripts/hermes/container-check.py"))
     daemon_root = checks["docker_workspace"](ROOT)
 
@@ -385,6 +387,8 @@ mutations.finish_request(home, request)
 
 def verify_supervised(image):
     """Reuse the matching-image native fixture for separate project workers."""
+    if not __debug__:
+        raise SystemExit("Qualification requires Python assertions enabled.")
     import pytest
 
     source, current = runpy.run_path(str(ROOT / "scripts/hermes/container.py"))[
@@ -394,10 +398,10 @@ def verify_supervised(image):
         raise ValueError("Service qualification requires the current verified image.")
     output = ROOT / ".runtime" / ("service-supervisor-" + str(time.time_ns()))
     output.mkdir(mode=0o700)
-    fixture = runpy.run_path(str(ROOT / "scripts/hermes/coder-task-check.py"))[
-        "prepare"
-    ](image)
-    fixture["queue"].close()
+    load_runtime = runpy.run_path(str(ROOT / "scripts/hermes/coder-task-check.py"))[
+        "_runtime"
+    ]
+    load_runtime(image, output)
     os.environ["EMURU_CODER_TEST_IMAGE"] = image
     os.environ["EMURU_CODER_QUALIFICATION"] = str(output)
     code = pytest.main(

@@ -187,6 +187,8 @@ def main():
     if args.server:
         server()
         return
+    if not __debug__:
+        raise SystemExit("Qualification requires Python assertions enabled.")
     report = {
         "revision": subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
