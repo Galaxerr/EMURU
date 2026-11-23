@@ -363,7 +363,7 @@ def _claim_review(home, root, task_id, grant, folder, run):
 
     review = folder / "review"
     with board.project_board(home, root) as (kb, db):
-        coder_board._require_run(kb.get_task(db, task_id), task_id, run["run"])
+        coder_board._require_run(kb.get_task(db, task_id), run["run"])
         coder_board._attach_artifacts(kb, db, task_id, grant, folder, run["run"])
         if not kb.request_review(
             db,

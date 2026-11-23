@@ -722,7 +722,7 @@ def finish(home, vault, root, task_id, grant, folder, run):
 def _complete_success(home, root, task_id, grant, folder, run, report, evidence_sha256):
     with board.project_board(home, root) as (kb, db):
         card = kb.get_task(db, task_id)
-        _require_run(card, task_id, run["run"])
+        _require_run(card, run["run"])
         refs = _attach_artifacts(kb, db, task_id, grant, folder, run["run"])
         receipt = {
             "schema": 1,
@@ -757,7 +757,7 @@ def _complete_success(home, root, task_id, grant, folder, run, report, evidence_
     return receipt
 
 
-def _require_run(card, task_id, run_id):
+def _require_run(card, run_id):
     if (
         not card
         or card.status != "running"
@@ -772,7 +772,7 @@ def _attach_artifacts(kb, db, task_id, grant, folder, run_id):
     refs = []
     for filename in ("evidence.json", "diff.patch"):
         card = kb.get_task(db, task_id)
-        _require_run(card, task_id, run_id)
+        _require_run(card, run_id)
         path = Path(folder) / filename
         data = _read_private(path, grant["limits"]["artifact_bytes"])
         ref = next(
@@ -1034,7 +1034,7 @@ def _record_failure(home, root, task_id, grant, folder, run, report, failure=Non
         failure = "blocked"
     with board.project_board(home, root) as (kb, db):
         card = kb.get_task(db, task_id)
-        _require_run(card, task_id, run["run"])
+        _require_run(card, run["run"])
         refs = _attach_artifacts(kb, db, task_id, grant, folder, run["run"])
         if not kb.block_task(
             db,

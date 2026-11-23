@@ -100,6 +100,28 @@ def _locked(home, *, write=False):
             os.close(fd)
 
 
+def _validate_continuation_record(value, records):
+    kind = value.get("kind")
+    if kind in {
+        "binding-intent",
+        "task-binding",
+        "dependency-binding",
+        "binding-complete",
+    }:
+        if value["schema"] != CONTINUATION_SCHEMA:
+            raise ValueError("Continuation record requires stopped upgrade.")
+        from emuru.projects.continuation import validate_record
+
+        validate_record(value, records)
+    elif kind in {"batch-allowance", "batch-task", "batch-control"}:
+        from emuru.projects.continuation_batch import validate_record
+
+        validate_record(value, records)
+    else:
+        return False
+    return True
+
+
 def _records(parent, size, marker):
     names = sorted(os.listdir(parent))
     records = []
@@ -125,22 +147,7 @@ def _records(parent, size, marker):
             or name != f"{len(records) + 1:08d}.json"
         ):
             raise ValueError("Supervisor metadata schema, history or capacity invalid.")
-        if value.get("kind") in {
-            "binding-intent",
-            "task-binding",
-            "dependency-binding",
-            "binding-complete",
-        }:
-            if value["schema"] != CONTINUATION_SCHEMA:
-                raise ValueError("Continuation record requires stopped upgrade.")
-            from emuru.projects.continuation import validate_record
-
-            validate_record(value, records)
-        elif value.get("kind") in {"batch-allowance", "batch-task", "batch-control"}:
-            from emuru.projects.continuation_batch import validate_record
-
-            validate_record(value, records)
-        elif value.get("kind") == "project":
+        if value.get("kind") == "project":
             if (
                 set(value)
                 != {"schema", "kind", "generation", "previous", "project", "reserved"}
@@ -261,7 +268,7 @@ def _records(parent, size, marker):
             from emuru.projects.supervisor_coder import validate_record
 
             validate_record(value, records)
-        else:
+        elif not _validate_continuation_record(value, records):
             raise ValueError("Unknown supervisor record; preserve newest state.")
         for key, pattern in (
             ("project", "[0-9a-f]{64}"),
@@ -360,21 +367,7 @@ def _append(folder, records, size, value, *, emergency=False):
         if value["kind"] in {"coder-stage", "reviewer-stage"}:
             from emuru.projects.supervisor_coder import validate_record
         validate_record(value, records)
-    if value["kind"] in {
-        "binding-intent",
-        "task-binding",
-        "dependency-binding",
-        "binding-complete",
-    }:
-        if value["schema"] != CONTINUATION_SCHEMA:
-            raise ValueError("Continuation record requires stopped upgrade.")
-        from emuru.projects.continuation import validate_record
-
-        validate_record(value, records)
-    if value["kind"] in {"batch-allowance", "batch-task", "batch-control"}:
-        from emuru.projects.continuation_batch import validate_record
-
-        validate_record(value, records)
+    _validate_continuation_record(value, records)
     data = encoded(value)
     from emuru.projects.supervisor_controls import emergency_size
     from emuru.projects.supervisor_scout import metadata_pending
@@ -722,7 +715,7 @@ def status(home, root, project, card):
         }
     from emuru.projects.continuation_batch import projection as batch_projection
 
-    batch = batch_projection(home, records, project)
+    batch = batch_projection(records, project)
     if batch is not None:
         result["batch"] = batch
     from emuru.projects.supervisor_scout import projection as scout_projection

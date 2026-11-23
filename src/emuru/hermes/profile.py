@@ -68,7 +68,7 @@ def vault_tools(home=None):
     return list(TOOLS)
 
 
-def expected_settings(root: Path, *, model: dict | None = None):
+def expected_settings(root: Path):
     try:
         load_telegram_settings(root / "infra/hermes/telegram-settings.json")
     except ValueError as error:
@@ -239,7 +239,7 @@ def audit_native_profile(root: Path, actual: dict):
         raise ProfileError("The profile configuration must be a mapping")
     model = actual.get("model", {})
     _check_model(model)
-    settings, server = expected_settings(root, model=model), expected_server(root)
+    settings, server = expected_settings(root), expected_server(root)
     return verify_profile(settings, server, config_getter(actual))
 
 

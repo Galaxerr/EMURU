@@ -456,7 +456,6 @@ def _account(home, records, manifest, policy, completed):
                 unspent[k] += max(0, capacity[k] - spent[k])
     for entry in manifest["tasks"]:
         task = entry["native_task"]
-        spent = _consumed(records, project, task)
         prior = active.get(task)
         if task in completed:
             continue
@@ -475,6 +474,7 @@ def _account(home, records, manifest, policy, completed):
             else:
                 amount = dict.fromkeys(supervisor.COUNTERS, 0)
         else:
+            spent = _consumed(records, project, task)
             if (
                 spent["coder_runs"] > entry["attempts"]
                 or spent["reviewer_runs"] > entry["attempts"]
@@ -1136,7 +1136,7 @@ def token(records, allowance):
     )
 
 
-def projection(home, records, project):
+def projection(records, project):
     allowance = latest(records, project)
     if allowance is None:
         return None

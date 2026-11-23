@@ -1325,7 +1325,7 @@ def recover(home, vault, root, task_id, grant, *, cleanup=False, stage=None):
         with board.project_board(home, root) as (kb, db):
             current = kb.get_task(db, task_id)
             if current.status == "running":
-                coder_board._require_run(current, task_id, run["run"])
+                coder_board._require_run(current, run["run"])
                 if not kb.block_task(
                     db,
                     task_id,

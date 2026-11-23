@@ -842,7 +842,7 @@ def _facts(home, vault, root, preview, plan):
             sort_keys=True,
         ),
     ]
-    batch = projection(home, records, plan["project"])
+    batch = projection(records, plan["project"])
     if batch is not None:
         lines.append("Batch: " + json.dumps(batch, sort_keys=True))
     for intent in (

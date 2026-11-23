@@ -199,7 +199,7 @@ def test_continuation_batch_initial_admission_and_successor_refusal(
     assert admitted["reserved"]["active_seconds"] == 600
     with supervisor._locked(c.home) as (parent, size, marker):
         records, _ = supervisor._records(parent, size, marker)
-    detail = batch.projection(c.home, records, c.policy["project"])
+    detail = batch.projection(records, c.policy["project"])
     assert detail["consumed"]["active_seconds"] == 600
     assert detail["remaining"]["active_seconds"] == 3000
     successor = {
@@ -255,7 +255,7 @@ def batch_controls(batch_case):
     def facts():
         with supervisor._locked(c.home) as (parent, size, marker):
             records, _ = supervisor._records(parent, size, marker)
-        return batch.projection(c.home, records, c.policy["project"]), records
+        return batch.projection(records, c.policy["project"]), records
 
     c.deliver, c.batch_facts = deliver, facts
     yield c
@@ -468,10 +468,7 @@ def test_continuation_batch_preserves_prior_m6_scout_slot(batch_case, tmp_path):
     with supervisor._locked(c.home) as (parent, size, marker):
         records, _ = supervisor._records(parent, size, marker)
     assert (
-        batch.projection(c.home, records, c.policy["project"])["remaining"][
-            "scout_runs"
-        ]
-        == 1
+        batch.projection(records, c.policy["project"])["remaining"]["scout_runs"] == 1
     )
 
 
@@ -1381,10 +1378,7 @@ def test_continuation_execution_process_death_retains_charge_without_replay(
             == 1
         )
         assert (
-            batch.projection(c.home, records, grant["project"])["consumed"][
-                "coder_runs"
-            ]
-            == 1
+            batch.projection(records, grant["project"])["consumed"]["coder_runs"] == 1
         )
         with board.project_board_readonly(c.home, ROOT) as (kb, db):
             assert len(kb.list_runs(db, grant["task"])) == (
