@@ -91,6 +91,29 @@ def test_current_profile_is_noop_and_state_is_untouched(managed):
     assert not (home / "mutation-policy.json").exists()
 
 
+def test_repository_plugin_provisioning_requires_opt_in(managed, monkeypatch):
+    home, _ = managed
+    name = profile.REPOSITORY_TOOLSET
+    plugin = home / "plugins" / name
+    assert not plugin.exists()
+    monkeypatch.setenv("EMURU_REPOSITORY_INTAKE", "1")
+    assert deployment.sync_profile(ROOT, home)["profile_changed"]
+    assert not plugin.exists()
+    assert deployment.sync_profile(ROOT, home, apply=True)["profile_changed"]
+    config = yaml.safe_load((home / "config.yaml").read_text())
+    profile.audit_native_profile(ROOT, config)
+    assert config["known_plugin_toolsets"]["cli"] == [name]
+    assert (plugin / "plugin.yaml").is_file()
+    assert not deployment.sync_profile(ROOT, home, apply=True)["profile_changed"]
+
+    monkeypatch.setenv("EMURU_REPOSITORY_INTAKE", "0")
+    assert deployment.sync_profile(ROOT, home, apply=True)["profile_changed"]
+    config = yaml.safe_load((home / "config.yaml").read_text())
+    profile.audit_native_profile(ROOT, config)
+    assert config["plugins"]["enabled"] == []
+    assert (plugin / "plugin.yaml").is_file()
+
+
 def test_older_profile_gets_no_worker_dispatch_fence(managed):
     home, config = managed
     del config["kanban"]

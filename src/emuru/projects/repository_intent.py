@@ -1,0 +1,549 @@
+"""Admit model-proposed repository work only from acknowledged owner turns."""
+
+import hashlib
+import json
+import os
+import sqlite3
+import time
+from pathlib import Path
+from subprocess import SubprocessError
+
+from emuru.projects import repository_authority as authority
+from emuru.projects import supervisor
+from emuru.projects.repository_lifecycle import reservation, transaction
+from emuru.projects.reviewer import unique_fields
+from emuru.projects.scout import digest, git
+from emuru.projects.supervisor_lifecycle import fenced, require_admission
+from emuru.telegram.queue import REPOSITORY_CONFIRM as CONFIRM
+from emuru.telegram.queue import confirmed_repository_claim
+from emuru.vault import mutations
+
+KIND = "repository-intent"
+PREVIEW = "repository-preview"
+PLAN = {"repository", "scope"}
+INTENT = {"owner", "bot", "update", "request", "goal"}
+
+
+def validate_record(value, records, *, before_card=False):
+    if (
+        set(value)
+        != authority.HEADER
+        | {"attempt", "intent", "scope", "policy"}
+        | (set() if before_card else {"task"})
+        | ({"baseline"} if "baseline" in value else set())
+        | ({"native_session"} if "native_session" in value else set())
+        | ({"confirmation"} if "confirmation" in value else set())
+        or (
+            "native_session" in value
+            and not authority._token(value["native_session"], r"[a-zA-Z0-9_-]{1,100}")
+        )
+        or (
+            "baseline" in value
+            and not authority._token(value["baseline"], "(?:[0-9a-f]{40}|[0-9a-f]{64})")
+        )
+        or not authority._token(value["repository"], r"[a-z][a-z0-9_-]{0,63}")
+        or not authority._token(value["attempt"], "[0-9a-f]{32}")
+        or (
+            not before_card
+            and not authority._token(value["task"], r"[a-zA-Z0-9_-]{1,64}")
+        )
+        or not authority._scope(value["scope"])
+        or type(value["intent"]) is not dict
+        or set(value["intent"]) not in (INTENT, INTENT | {"session"})
+    ):
+        raise ValueError("Invalid repository intent receipt.")
+    if value["kind"] == PREVIEW:
+        if (
+            any(key in value for key in ("confirmation", "baseline"))
+            or "native_session" not in value
+        ):
+            raise ValueError("Invalid repository preview.")
+        if any(
+            r["kind"] == PREVIEW and r["attempt"] == value["attempt"] for r in records
+        ):
+            raise ValueError("Repository preview already exists.")
+    else:
+        preview = pending_preview(records, value["attempt"])
+        if preview is not None:
+            confirmation = value.get("confirmation")
+            if (
+                type(confirmation) is not dict
+                or set(confirmation) != {"request", "update", "preview"}
+                or not authority._token(confirmation["request"], "[0-9a-f]{32}")
+                or confirmation["request"] == value["intent"]["request"]
+                or type(confirmation["update"]) is not int
+                or confirmation["update"] <= value["intent"]["update"]
+                or confirmation["preview"] != digest(preview)
+                or any(
+                    value[key] != preview[key]
+                    for key in (
+                        "repository",
+                        "policy",
+                        "intent",
+                        "scope",
+                        "native_session",
+                    )
+                )
+            ):
+                raise ValueError(
+                    "Repository intent requires confirmation of its exact preview."
+                )
+        elif "confirmation" in value:
+            raise ValueError("Repository confirmation requires a bound preview.")
+    intent = value["intent"]
+    policy = authority._active(records, value["repository"])
+    scope = value["scope"]
+    if (
+        policy is None
+        or type(value["policy"]) is not int
+        or value["policy"] != policy["generation"]
+        or any(intent[k] != policy[k] for k in ("owner", "bot"))
+        or type(intent["update"]) is not int
+        or intent["update"] < 0
+        or not authority._token(intent["request"], "[0-9a-f]{32}")
+        or (
+            "session" in intent
+            and (
+                not isinstance(intent["session"], str)
+                or not 0 < len(intent["session"]) <= 1024
+            )
+        )
+        or not isinstance(intent["goal"], str)
+        or not 0 < len(intent["goal"].encode()) <= authority.MAX_GOAL_BYTES
+        or any(set(scope[key]) - set(policy["scope"][key]) for key in authority.SCOPE)
+        or not scope["checks"]
+        or len(scope["checks"]) > policy["per_task"]["checks"]
+        or policy["per_task"]["model_iterations"] < 2
+        or len(scope["providers"]) != 1
+        or not (scope["write"] or scope["create"])
+        or any(
+            r["kind"] == KIND
+            and (
+                r["attempt"] == value["attempt"]
+                or r["intent"]["request"] == intent["request"]
+            )
+            for r in records
+        )
+    ):
+        raise ValueError(
+            "Repository intent exceeds active owner policy or was already submitted."
+        )
+
+
+def intake(home, vault, text, owner, bot, request, update):
+    """Refuse unacknowledged, replayed and command bytes before planning."""
+    from emuru.projects.supervisor_controls import authenticate
+
+    authenticate(home, vault, text, owner, bot, request, update)
+    if mutations.authenticated_request(home, vault, read_only=True) != request:
+        raise ValueError("Repository planning requires the live owner turn.")
+    with mutations._read_database(Path(home) / "emuru-telegram/queue.sqlite3") as db:
+        receipt = confirmed_repository_claim(db, bot, update, owner)
+    if not receipt or text.startswith("/"):
+        raise ValueError("Repository planning requires a delivered owner receipt.")
+    return {
+        "owner": owner,
+        "bot": bot,
+        "update": update,
+        "request": request,
+        "goal": text,
+        **({"session": receipt[0]} if receipt[0] is not None else {}),
+    }
+
+
+def policies(records, owner, bot):
+    now = time.time()
+    return {
+        value["repository"]: value["scope"]
+        for value in records
+        if value["kind"] == "repository-policy"
+        and authority._active(records, value["repository"]) is value
+        and (owner, bot) == (value["owner"], value["bot"])
+        and now < value["expires"]
+    }
+
+
+def selected_head(home, policy):
+    root = authority._catalogue_path(home, policy["repository"], policy["binding"])
+    try:
+        with mutations.directory(root), mutations.directory(root / ".git"):
+            head = git(root, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    except SubprocessError as error:
+        raise ValueError("Selected repository HEAD is unavailable.") from error
+    if not authority._token(head, "(?:[0-9a-f]{40}|[0-9a-f]{64})"):
+        raise ValueError("Selected repository HEAD has an unsupported object ID.")
+    return head
+
+
+def pending_preview(records, attempt):
+    return next(
+        (r for r in records if r["kind"] == PREVIEW and r["attempt"] == attempt),
+        None,
+    )
+
+
+def confirmation_message(value):
+    repository, attempt = value["repository"], value["attempt"]
+    goal = json.dumps(value["intent"]["goal"])
+    scope = json.dumps(value["scope"], sort_keys=True)
+    return (
+        f"Confirm repository work in {repository}.\n"
+        f"Your original request: {goal}\n"
+        f"Proposed scope: {scope}\n"
+        "Confirm only if this request and repository are yours.\n"
+        f"/project {CONFIRM} {attempt} {digest(value)[:16]}"
+    )
+
+
+def stage(home, vault, intent, plan, *, policy_generation, native_session, deadline):
+    verified = intake(
+        home,
+        vault,
+        intent["goal"],
+        intent["owner"],
+        intent["bot"],
+        intent["request"],
+        intent["update"],
+    )
+    if verified != intent or type(plan) is not dict or set(plan) != PLAN:
+        raise ValueError(
+            "Repository preview must select one enrolled repository and task scope."
+        )
+    attempt = hashlib.sha256(("repository:" + intent["request"]).encode()).hexdigest()[
+        :32
+    ]
+    value = {
+        "kind": PREVIEW,
+        "repository": plan["repository"],
+        "scope": plan["scope"],
+        "attempt": attempt,
+        "intent": verified,
+        "native_session": native_session,
+        "policy": policy_generation,
+    }
+    with supervisor._locked(home, write=True) as (parent, size, marker):
+        records, size = supervisor._records(parent, size, marker)
+        require_admission(records)
+        policy = authority._active(records, value["repository"])
+        if (
+            not policy
+            or time.time() >= policy["expires"]
+            or time.monotonic() >= deadline
+        ):
+            raise ValueError("Repository authority expired before preview.")
+        # The final digest has the same length once journal headers are attached.
+        if len(confirmation_message(value)) > 3500:
+            raise ValueError(
+                "Repository confirmation exceeds Telegram's preview limit."
+            )
+        record, _ = supervisor._append(
+            Path(home) / "emuru-projects/supervisor", records, size, value
+        )
+    return confirmation_message(record)
+
+
+def confirm(home, vault, root, text, owner, bot, request, update):
+    """Only a fresh original private owner command can promote a preview."""
+    from emuru.projects.board import repository_card, require_repository_card
+    from emuru.projects.supervisor_controls import authenticate
+
+    if not authority._token(request, "[0-9a-f]{32}"):
+        raise ValueError("Invalid repository confirmation request.")
+    authenticate(home, vault, text, owner, bot, request, update)
+    with mutations._read_database(Path(home) / "emuru-telegram/queue.sqlite3") as db:
+        if confirmed_repository_claim(db, bot, update, owner) is None:
+            raise ValueError("Repository confirmation requires a direct owner message.")
+
+    fields = text.split()
+    if (
+        len(fields) != 4
+        or fields[0].split("@")[0] != "/project"
+        or fields[1] != CONFIRM
+        or not authority._token(fields[2], "[0-9a-f]{32}")
+        or not authority._token(fields[3], "[0-9a-f]{16}")
+    ):
+        raise ValueError(f"Use /project {CONFIRM} <attempt> <confirmation>.")
+    attempt, confirmation = fields[2:]
+    message = f"Planning repository attempt {attempt}. Use /project repository-status {attempt} to check progress."
+    with supervisor._locked(home, write=True) as (parent, size, marker):
+        records, size = supervisor._records(parent, size, marker)
+        preview = pending_preview(records, attempt)
+        if (
+            preview is None
+            or any(
+                preview["intent"][key] != value
+                for key, value in (("owner", owner), ("bot", bot))
+            )
+            or update <= preview["intent"]["update"]
+            or digest(preview)[:16] != confirmation
+        ):
+            raise ValueError(
+                "No matching repository preview for this owner confirmation."
+            )
+        if any(r["kind"] == KIND and r["attempt"] == attempt for r in records):
+            return message
+        require_admission(records)
+        policy = authority._active(records, preview["repository"])
+        if not policy or time.time() >= policy["expires"]:
+            raise ValueError("Repository enrollment expired or was revoked.")
+        if preview["scope"]["providers"] != [
+            os.environ.get("EMURU_REPOSITORY_PROVIDER")
+        ]:
+            raise ValueError("Repository provider changed after the preview.")
+        value = {
+            key: field
+            for key, field in preview.items()
+            if key not in {"schema", "generation", "previous"}
+        } | {
+            "kind": KIND,
+            "confirmation": {
+                "request": request,
+                "update": update,
+                "preview": digest(preview),
+            },
+        }
+        validate_record(
+            value | {"schema": 1, "generation": len(records) + 1, "previous": None},
+            records,
+            before_card=True,
+        )
+        value["baseline"] = selected_head(home, policy)
+        if time.time() >= policy["expires"]:
+            raise ValueError("Repository authority expired before admission.")
+        try:
+            value["task"] = repository_card(home, root, value)
+            require_repository_card(home, value)
+            supervisor._append(
+                Path(home) / "emuru-projects/supervisor", records, size, value
+            )
+        except (ValueError, OSError, sqlite3.Error) as error:
+            raise OSError(
+                "Repository card or intent persistence is uncertain."
+            ) from error
+    return message
+
+
+def materialize(home, provider):
+    """Resolve an acknowledged plan's exact HEAD in the deployment trust domain."""
+    from emuru.projects.board import require_repository_card
+
+    with transaction(home) as (records, _):
+        if fenced(records):
+            return
+        selected = next(
+            (
+                r
+                for r in records
+                if r["kind"] == KIND
+                and not reservation(records, r["attempt"])
+                and not any(
+                    e["kind"] == "repository-intent-refused"
+                    and e["attempt"] == r["attempt"]
+                    for e in records
+                )
+            ),
+            None,
+        )
+        if selected is None:
+            return
+        policy = authority._active(records, selected["repository"])
+    try:
+        if (
+            not policy
+            or selected["policy"] != policy["generation"]
+            or time.time() >= policy["expires"]
+            or selected["scope"]["providers"] != [provider]
+        ):
+            raise ValueError(
+                "Repository policy expired, revoked or provider unavailable."
+            )
+        with transaction(home) as (records, _):
+            require_admission(records)
+            if authority._active(
+                records, selected["repository"]
+            ) != policy or authority.stopped(records, selected):
+                raise ValueError("Repository intent cancelled or revoked.")
+            require_repository_card(home, selected)
+            contracts = authority.bound_checks(home, policy)
+            if any(
+                contracts[name]["path"] not in selected["scope"]["read"]
+                for name in selected["scope"]["checks"]
+            ):
+                raise ValueError("Repository check exceeds the approved snapshot.")
+            head = selected_head(home, policy)
+            if selected.get("baseline", head) != head:
+                raise ValueError("Selected repository HEAD changed before reservation.")
+        limits = policy["per_task"] | {
+            "runs": 1,
+            "model_iterations": 2,
+            "checks": len(selected["scope"]["checks"]),
+        }
+        authority.reserve(
+            home,
+            repository=selected["repository"],
+            policy=selected["policy"],
+            attempt=selected["attempt"],
+            head=head,
+            scope=selected["scope"],
+            limits=limits,
+            expires=min(int(time.time()) + limits["seconds"], policy["expires"]),
+            intent=selected["intent"],
+        )
+    except (ValueError, OSError, SubprocessError):
+        with supervisor._locked(home, write=True) as (parent, size, marker):
+            records, size = supervisor._records(parent, size, marker)
+            if not reservation(records, selected["attempt"]):
+                supervisor._append(
+                    Path(home) / "emuru-projects/supervisor",
+                    records,
+                    size,
+                    {
+                        "kind": "repository-intent-refused",
+                        "attempt": selected["attempt"],
+                    },
+                )
+
+
+def validate_refusal(value, records):
+    if (
+        set(value) != {"kind", "schema", "generation", "previous", "attempt"}
+        or not any(
+            r["kind"] == KIND and r["attempt"] == value["attempt"] for r in records
+        )
+        or any(
+            r["kind"] == value["kind"] and r["attempt"] == value["attempt"]
+            for r in records
+        )
+        or reservation(records, value["attempt"]) is not None
+    ):
+        raise ValueError("Invalid repository intent refusal.")
+
+
+def status(home, attempt, owner, bot):
+    from emuru.projects.coder_runtime import _read_private
+    from emuru.projects.repository_lifecycle import history
+    from emuru.projects.scout import digest
+
+    if not authority._token(attempt, "(?:[0-9a-f]{32}|[0-9]{1,19})"):
+        raise ValueError("Use /project repository-status <attempt or request number>.")
+    with transaction(home) as (records, _):
+        matches = [
+            record
+            for record in records
+            if record["kind"] in {KIND, PREVIEW}
+            and (record["intent"]["owner"], record["intent"]["bot"]) == (owner, bot)
+            and attempt in (record["attempt"], str(record["intent"]["update"]))
+        ]
+        if not matches:
+            raise ValueError("No bound repository attempt.")
+        intent = matches[-1]
+        attempt = intent["attempt"]
+        if intent["kind"] == PREVIEW:
+            policy = authority._active(records, intent["repository"])
+            if (
+                not policy
+                or policy["generation"] != intent["policy"]
+                or time.time() >= policy["expires"]
+            ):
+                return {"attempt": attempt, "outcome": "preview_expired"}
+            return {
+                "attempt": attempt,
+                "outcome": "awaiting_confirmation",
+                "preview": confirmation_message(intent),
+            }
+        events = history(records, attempt)
+        if events and events[-1]["phase"] == "finished":
+            final = events[-1]
+            evidence = json.loads(
+                _read_private(
+                    Path(home)
+                    / "emuru-projects/repository-results"
+                    / f"{attempt}-{final['evidence']}.json",
+                    8 * 1024 * 1024,
+                ),
+                object_pairs_hook=unique_fields,
+            )
+            if digest(evidence) != final["evidence"]:
+                raise ValueError("Repository evidence digest differs.")
+            return {"attempt": attempt, "outcome": final["outcome"], **evidence}
+        if any(
+            r["kind"] == "repository-intent-refused" and r["attempt"] == attempt
+            for r in records
+        ):
+            return {
+                "attempt": attempt,
+                "outcome": "failed",
+                "reason": "repository authority, budget or baseline unavailable",
+            }
+        grant = reservation(records, attempt)
+        restricted = authority.stopped(records, intent)
+        if grant:
+            try:
+                authority.require_reservation(records, attempt, digest(grant))
+            except ValueError:
+                restricted = True
+        return {
+            "attempt": attempt,
+            "outcome": (
+                "stopping; awaiting teardown proof"
+                if restricted and events
+                else "interrupted"
+                if restricted
+                else "executing"
+                if events
+                else "planning"
+            ),
+        }
+
+
+def claim_notice(home, owner, bot):
+    """Durably claim one terminal notice before any Telegram egress."""
+    from emuru.projects.coder_board import _write_new
+    from emuru.projects.repository_lifecycle import KIND as STAGE
+    from emuru.projects.scout import encoded
+
+    with transaction(home) as (records, _):
+        terminal = {
+            r["attempt"]
+            for r in records
+            if r["kind"] == "repository-intent-refused"
+            or (r["kind"] == STAGE and r["phase"] == "finished")
+        }
+        intents = [
+            (r["attempt"], r["intent"]["update"])
+            for r in records
+            if r["kind"] == KIND
+            and r["attempt"] in terminal
+            and (r["intent"]["owner"], r["intent"]["bot"]) == (owner, bot)
+        ]
+    if not intents:
+        return None
+    folder = Path(home) / "emuru-telegram/repository-deliveries"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    with mutations.directory(folder) as fd:
+        mutations.private_directory(fd)
+    for attempt, update in intents:
+        try:
+            _write_new(
+                folder,
+                f"{attempt}.claimed",
+                encoded({"owner": owner, "bot": bot, "update": update}),
+            )
+        except FileExistsError:
+            continue
+        report = status(home, attempt, owner, bot)
+        if report["outcome"] == "completed":
+            detail = ", ".join(report["changed"])[:1200]
+            checks = ", ".join(report["checks"])
+            message = f"Repository attempt {attempt} completed. Changed {detail}. Passed checks {checks}."
+        else:
+            message = (
+                f"Repository attempt {attempt} {report['outcome']}. {report['reason']}."
+            )
+        return (
+            update,
+            message + f" Use /project repository-status {attempt} for evidence.",
+            folder,
+            attempt,
+        )
+    return None

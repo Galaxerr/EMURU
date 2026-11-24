@@ -11,6 +11,8 @@ services:
     read_only: true
     tmpfs: [/tmp]
     environment:
+      EMURU_REPOSITORY_PROVIDER: "${EMURU_REPOSITORY_PROVIDER:-}"
+      EMURU_REPOSITORY_INTAKE: "${EMURU_REPOSITORY_INTAKE:-0}"
       EMURU_SOURCE_ID: ${EMURU_SOURCE_ID:-}
       EMURU_CONTAINER_ROUTE: /run/emuru/route.json
       EMURU_TELEGRAM_OWNER_ID: "${EMURU_TELEGRAM_OWNER_ID:?}"

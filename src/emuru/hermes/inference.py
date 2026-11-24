@@ -10,16 +10,20 @@ from emuru.hermes.profile import HealthError, vault_tools
 from emuru.models.gateway import settings
 
 
-def install_guard(agent_class, permitted=None):
+def install_guard(agent_class, permitted=None, *, extra_tools=()):
     """Guard actual SDK construction and each call, including interactive switches."""
     if agent_class.__dict__.get("_emuru_inference_guard"):
         return
+    extra_tools = frozenset(extra_tools)
     expected = settings(None)
     endpoint = expected["model.base_url"]
     owner_scope = ContextVar("emuru_inference_owner", default=None)
     request_scope = ContextVar("emuru_inference_request", default=None)
     owner_agent = ContextVar("emuru_inference_agent", default=None)
     compression_scope = ContextVar("emuru_compression_request", default=None)
+
+    def allowed_tools():
+        return {"mcp__vault__" + name for name in vault_tools()} | extra_tools
 
     def check(agent):
         if getattr(agent, "_emuru_owner_token", None) is not owner_scope.get():
@@ -90,10 +94,10 @@ def install_guard(agent_class, permitted=None):
             agent._emuru_dispatched_request = request_id
             if kwargs.get("model") != "emuru":
                 raise HealthError("inference_gateway_model_mismatch")
+            allowed = allowed_tools()
             if any(
                 tool.get("type") != "function"
-                or tool.get("function", {}).get("name")
-                not in {"mcp__vault__" + name for name in vault_tools()}
+                or tool.get("function", {}).get("name") not in allowed
                 for tool in (kwargs.get("tools") or [])
             ):
                 raise HealthError("inference_tool_schema_refused")
@@ -227,7 +231,7 @@ def install_guard(agent_class, permitted=None):
                 if not getattr(agent, "_emuru_owner_open", False):
                     raise HealthError("owner_turn_closed")
                 check(agent)
-                if ref.name not in {"mcp__vault__" + name for name in vault_tools()}:
+                if ref.name not in allowed_tools():
                     raise HealthError("inference_tool_dispatch_refused")
                 return execute(args)
 

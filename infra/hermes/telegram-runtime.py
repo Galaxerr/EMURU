@@ -349,9 +349,7 @@ def main():
     from agent import tool_executor
     from run_agent import AIAgent
 
-    from emuru.hermes.inference import install_guard
-
-    install_guard(AIAgent, permitted=execution.inference_permitted)
+    execution.install_inference_guard(AIAgent)
     execution.install_tool_guard(tool_executor)
     try:
         sys.argv = ["hermes", "-p", "emuru", "gateway", "run"]

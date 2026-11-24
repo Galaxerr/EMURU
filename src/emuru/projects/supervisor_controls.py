@@ -13,6 +13,16 @@ CONTROL_REPLIES = {
     "continue": "ready / awaiting operator launch; no work launched.",
     "cancel": "stop_requested; enrollment revoked; ownership and effects remain uncertain until independent stop proof.",
 }
+REPOSITORY_CONTROL_KINDS = {
+    "repository-policy",
+    "repository-revoke",
+    "repository-cancel",
+}
+OUTCOME_KINDS = {
+    "control",
+    "control-receipt",
+    "batch-control",
+} | REPOSITORY_CONTROL_KINDS
 
 
 def emergency_size(records):
@@ -64,7 +74,9 @@ def emergency_size(records):
                     }
                 )
             )
-    return size
+    from emuru.projects.repository_authority import revocation_reserve
+
+    return size + revocation_reserve(records)
 
 
 def validate_record(value, records):
@@ -194,6 +206,26 @@ def owner_control(home, vault, root, text, owner, bot, request, uid):
     if cached is not None:
         return cached
     try:
+        from emuru.telegram.queue import REPOSITORY_CONFIRM, REPOSITORY_CONTROLS
+
+        if text.split()[1:2] == [REPOSITORY_CONFIRM]:
+            from emuru.projects.repository_intent import confirm
+
+            if os.environ.get("EMURU_REPOSITORY_INTAKE") != "1":
+                raise ValueError("Repository intake is disabled.")
+            response = confirm(home, vault, root, text, owner, bot, request, uid)
+            return control_receipt(
+                queue, bot, uid, request, text_hash, response=response
+            )
+        if len(text.split()) >= 2 and text.split()[1] in REPOSITORY_CONTROLS:
+            from emuru.projects.repository_authority import (
+                _owner_control as repository_control,
+            )
+
+            response = repository_control(home, text, owner, bot, request)
+            return control_receipt(
+                queue, bot, uid, request, text_hash, response=response
+            )
         if len(text.split()) >= 2 and text.split()[1].startswith("batch-"):
             from emuru.projects.continuation_batch import owner_control as batch_control
 
@@ -222,12 +254,7 @@ def _retain_outcome(home, request, text_hash, response, *, locked=None):
             ) from error
     records, size = locked
     existing = next(
-        (
-            r
-            for r in records
-            if r["kind"] in {"control", "control-receipt", "batch-control"}
-            and r["request"] == request
-        ),
+        (r for r in records if r["kind"] in OUTCOME_KINDS and r["request"] == request),
         None,
     )
     if existing is not None:
@@ -326,8 +353,7 @@ def _owner_control(
             (
                 r
                 for r in records
-                if r["kind"] in {"control", "control-receipt", "batch-control"}
-                and r["request"] == request
+                if r["kind"] in OUTCOME_KINDS and r["request"] == request
             ),
             None,
         )

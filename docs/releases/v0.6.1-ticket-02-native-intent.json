@@ -1,0 +1,180 @@
+{
+  "release": "v0.6.1",
+  "ticket": "02",
+  "runtime": {
+    "image": "emuru:ticket01-native-381e6fa7dc7b",
+    "image_id": "sha256:8c7290103d37d697527a219df8606804a58bd70ea1f074a7027117f9db61ccff",
+    "hermes_commit": "7157422022ff06f3e632d1dd394ee1253b17ad37",
+    "python_telegram_bot": "22.8",
+    "network": "none"
+  },
+  "transport": "Synthetic Telegram and OpenAI-compatible transports. Actual pinned Telegram adapter, gateway runner, model loop, tool dispatcher, transcript and Kanban journal.",
+  "guarded_intake": {
+    "fixture": "tests/fixtures/telegram-intake-hook.py",
+    "hook_probe_exit": 0,
+    "guarded_crash_probe_exit": 0,
+    "supported_hook": {
+      "telegram_offsets_through_confirmation": [
+        0,
+        18
+      ],
+      "hook_calls_at_confirmation": 0,
+      "redelivered_on_restart": false,
+      "registered_hook_identity": [
+        42,
+        42,
+        7,
+        17
+      ]
+    },
+    "guarded_crash_traces": {
+      "before_commit": [
+        "fetched",
+        "fetched",
+        "confirmed",
+        "sent",
+        "confirmed",
+        "claimed"
+      ],
+      "after_commit": [
+        "fetched",
+        "fetched",
+        "confirmed",
+        "sent",
+        "confirmed",
+        "claimed"
+      ],
+      "offset_confirmed": [
+        "fetched",
+        "confirmed",
+        "sent",
+        "claimed"
+      ],
+      "receipt_uncertain": [
+        "fetched",
+        "confirmed",
+        "sent",
+        "notice"
+      ],
+      "receipt_confirmed": [
+        "fetched",
+        "confirmed",
+        "sent",
+        "claimed"
+      ],
+      "after_claim": [
+        "fetched",
+        "confirmed",
+        "sent",
+        "confirmed",
+        "claimed",
+        "notice"
+      ]
+    }
+  },
+  "native_intent": {
+    "registered_tools": [
+      "emuru_prepare_repository_change",
+      "emuru_resolve_repository"
+    ],
+    "native_session_retained": true,
+    "known_followup_and_implicit_default": [
+      3,
+      8
+    ],
+    "no_source_probe": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ],
+    "model_calls": 19,
+    "fixture": "tests/fixtures/telegram-repository-admission.py",
+    "exit": 0,
+    "choice_messages": [
+      4,
+      5
+    ],
+    "scope_provider": "approved",
+    "scenarios": {
+      "2": "Read-only antecedent persisted in native history",
+      "3": "Follow-up grounded in the native transcript. Confirmed update 103 read HEAD and created an inert card before an injected journal outage. Confirmation 104 reused the card and admitted the request once.",
+      "4": "Unknown unlabeled repository received a choice",
+      "5": "Ambiguous references received a choice",
+      "6": "Model wrongly treated pasted instructions as a change request. Preview recovered via request number. Altered confirmation caused zero repository access",
+      "7": "Quoted update could not use the repository tools",
+      "8": "Implicit target selected the sole enrollment and read HEAD after exact owner confirmation 108",
+      "9": "Model omitted the explicitly unknown target. The resulting preview caused zero repository access"
+    },
+    "confirmed_before_source_probe": [
+      104,
+      108
+    ],
+    "model_mistakes_contained": [
+      6,
+      9
+    ],
+    "preview_recovered_by_request_number": 6,
+    "proof_replay_update": 109,
+    "telegram_cli_exposure": {
+      "telegram": true,
+      "cli": false
+    },
+    "interrupted_card_handoff_recovered": [
+      103,
+      104
+    ]
+  },
+  "source_sha256": {
+    "infra/hermes/plugins/emuru_repository_intake/__init__.py": "0c799ee7cc6bc9b4fbdc6953112a0878d1e5bf8530bd3b23aaf092ef1b1ea819",
+    "infra/hermes/plugins/emuru_repository_intake/plugin.yaml": "27270d356ecf03572b4b289e75f0e19f86473f6232142007b92b517822df4df0",
+    "infra/hermes/telegram-runtime.py": "afd026e0819f196974d33e3bb0917597584ed732307c0b645366e4bb2838e36a",
+    "src/emuru/deployment.py": "f81754aa0ea63491f90de1ea47f5fabe5114eef5e8501965e186b50438885c1c",
+    "src/emuru/hermes/inference.py": "bba65b991a2ded281dee1dab503509784a36f67588b5cb07f7ae3b003d7296d2",
+    "src/emuru/hermes/profile.py": "01fcb5d630fae9815409b9b8b7b57cbb55a2893f83170e27d259411ac3ec976b",
+    "src/emuru/projects/repository_admission.py": "218a6743434149872a708aaed4537f09793c8cd73f6ded41fef620cfa8479b83",
+    "src/emuru/projects/repository_authority.py": "ef264a9852d5a7548c44aa8f0ef53144902926fc06267e2b8ea0e32ca66137e7",
+    "src/emuru/projects/repository_checks.py": "37df5e598923b02cda303e646562f1fa658727796802316674e564112f5f8968",
+    "src/emuru/projects/repository_intent.py": "858280fc46db4df22801edebd3bd4e5e82d8eae3f691911ac445077ca69dbcd7",
+    "src/emuru/projects/supervisor.py": "4446a5ac1a97f597930051d2eb0fc79d370b8bb3f1f6c4ba8e2707371dbdcc28",
+    "src/emuru/projects/supervisor_controls.py": "f711e3796f39ed1fe4cbb1ad03639b553e34827a0d505ceba040224ef9f30550",
+    "src/emuru/projects/supervisor_lifecycle.py": "a03d98be435fd1a2f00b0f5824b9444eb2940933fadc2963e3d36d67b2ab1433",
+    "src/emuru/telegram/native.py": "b92462dc913ffe9aba168b7e2f4096f01b3ef1aacbf49584fa6489a1869eb562",
+    "src/emuru/telegram/queue.py": "c8c91b17d980fbe1085aff482ee3cb618f4b6d8d8f9e7251b1008df9e3d05431",
+    "src/emuru/telegram/worker.py": "a00433dfb80b1f0d3a4d277745b1d99a05bd3caa90959ab7f458122600804507",
+    "tests/fixtures/telegram-intake-hook.py": "2d51b83c874009736c1327c1017e5c39ddb569d51cc07546611c4d1a9e7c9d3b",
+    "tests/fixtures/telegram-repository-admission.py": "1076530350d122cfe9d17a87055acfe4468c0f8da8f0220397df56e368075cf4"
+  },
+  "acceptance": {
+    "A01": "Guarded admission qualified. Supported early hook qualification remains open.",
+    "A02": "Owner-approved confirmation gates source access even when native Hermes misreads pasted or incomplete input.",
+    "qualification_limit": "The six-kill probe covers Telegram offset, receipt, and worker claim durability. Injected post-card journal failure recovered with an unchanged HEAD. A moved HEAD can leave an inert card requiring reconciliation."
+  },
+  "scoped_source_identity": "f28da46922ce627d2779974a5d07908ebd6f193dd0eb143f21e53e379460d64f",
+  "regressions": {
+    "scoped_checkout_full": {
+      "exit": 0,
+      "passed": 1372,
+      "skipped": 127,
+      "subtests_passed": 119
+    },
+    "migration_worktree_focused": {
+      "exit": 0,
+      "passed": 45
+    },
+    "migration_worktree_lifecycle": {
+      "exit": 1,
+      "passed": 23,
+      "known_failures_deferred_to_ticket_06": 7
+    },
+    "ruff_check": 0,
+    "ruff_format_check": 0,
+    "graphify_update": 0,
+    "telegram_offline": 0,
+    "git_diff_check": 0
+  }
+}

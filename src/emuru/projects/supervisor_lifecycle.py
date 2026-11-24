@@ -54,6 +54,34 @@ def check_compatible(home, root):
     if not supervisor.enabled(home):
         return
     records = snapshot(home)
+    from emuru.projects.repository_authority import KINDS
+    from emuru.projects.repository_lifecycle import KIND
+
+    if any(r["kind"] == "repository-preview" for r in records):
+        candidate = Path(root) / "src/emuru/projects/repository_intent.py"
+        if (
+            not candidate.is_file()
+            or 'PREVIEW = "repository-preview"' not in candidate.read_text()
+        ):
+            raise ValueError(
+                "Repository confirmation state incompatible; refuse rollback."
+            )
+    if any(
+        r["kind"] in {KIND, "repository-intent", "repository-intent-refused"}
+        for r in records
+    ):
+        candidate = Path(root) / "src/emuru/projects/repository_lifecycle.py"
+        if not candidate.is_file() or "SCHEMA = 1\n" not in candidate.read_text():
+            raise ValueError("Repository launcher state incompatible; refuse rollback.")
+    if any(r["kind"] in KINDS for r in records):
+        candidate = Path(root) / "src/emuru/projects/repository_authority.py"
+        source = candidate.read_text() if candidate.is_file() else ""
+        if "SCHEMA = 1\n" not in source or any(
+            r["kind"] in KINDS and r["kind"] not in source for r in records
+        ):
+            raise ValueError(
+                "Repository authority state incompatible; refuse rollback."
+            )
     if any("execution_authorization" in r for r in records):
         candidate = Path(root) / "src/emuru/projects/supervisor.py"
         if (

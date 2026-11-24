@@ -429,6 +429,31 @@ def upgrade_continuation(home, root=None):
                 }
 
 
+def install_repository_plugin(root, home, *, apply=False):
+    """Provision the reviewed plugin in Hermes's native per-profile discovery directory."""
+    name = profile.REPOSITORY_TOOLSET
+    source = root / "infra/hermes/plugins" / name
+    target = private_path(home / "plugins" / name)
+    files = {
+        file: (source / file).read_bytes() for file in ("plugin.yaml", "__init__.py")
+    }
+    missing = []
+    for file, content in files.items():
+        try:
+            if _private_file(target / file) != content:
+                raise ValueError(
+                    "Customized repository intake plugin; explicit review required"
+                )
+        except FileNotFoundError:
+            missing.append(file)
+    if apply and missing:
+        target.parent.mkdir(mode=0o700, exist_ok=True)
+        target.mkdir(mode=0o700, exist_ok=True)
+        for file in missing:
+            write_private(target / file, files[file].decode())
+    return bool(missing)
+
+
 def _sync_profile(root, home, *, apply=False):
     """Only reviewed stock guidance and compatible managed registration may change."""
     import yaml
@@ -474,16 +499,52 @@ def _sync_profile(root, home, *, apply=False):
     registered = get("mcp_servers")
     if registered not in compatible:
         raise ValueError("Customized MCP registration; explicit review required")
-    profile.verify_profile(settings, registered["vault"], get)
-    updated = registered != {"vault": server} or add_dispatch_fence
+    previous_intake = get("platform_toolsets.telegram") == [
+        "mcp-vault",
+        profile.REPOSITORY_TOOLSET,
+    ]
+    requested_intake = "plugins.enabled" in settings
+    previous_settings = profile.expected_settings(
+        root, repository_intake=previous_intake
+    )
+    profile.verify_profile(previous_settings, registered["vault"], get)
+    if (
+        requested_intake
+        and not previous_intake
+        and (
+            get("plugins.enabled") not in (None, [])
+            or get("known_plugin_toolsets.cli")
+            not in (None, [], [profile.REPOSITORY_TOOLSET])
+        )
+    ):
+        raise ValueError("Customized plugin selection; explicit review required")
+    plugin_changed = requested_intake and install_repository_plugin(
+        root, home, apply=apply
+    )
+    updated = (
+        registered != {"vault": server}
+        or add_dispatch_fence
+        or previous_intake != requested_intake
+    )
     if apply:
         if updated:
             config["mcp_servers"] = {"vault": server}
+            if previous_intake != requested_intake:
+                config["platform_toolsets"]["telegram"] = settings[
+                    "platform_toolsets.telegram"
+                ]
+                config.setdefault("plugins", {})["enabled"] = settings.get(
+                    "plugins.enabled", []
+                )
+                if requested_intake:
+                    config.setdefault("known_plugin_toolsets", {})["cli"] = settings[
+                        "known_plugin_toolsets.cli"
+                    ]
             write_private(home / "config.yaml", yaml.safe_dump(config, sort_keys=False))
         if guidance != desired:
             write_private(home / "SOUL.md", desired.decode())
     return {
-        "profile_changed": updated,
+        "profile_changed": updated or plugin_changed,
         "guidance_changed": guidance != desired,
         "tools": server["tools"]["include"],
     }

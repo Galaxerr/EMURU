@@ -412,3 +412,56 @@ def project_command(home, vault, root, text, owner, bot):
             "Native done does not establish independent review or project completion."
         )
         return "\n".join(lines)
+
+
+def repository_card(home, root, intent):
+    """Create a native blocked card for a supervisor-owned Docker attempt."""
+    tenant, key, body = repository_card_binding(intent)
+    with project_board(home, root) as (kb, db):
+        return kb.create_task(
+            db,
+            title=f"Repository task for {intent['repository']}",
+            body=body,
+            tenant=tenant,
+            idempotency_key=key,
+            created_by="emuru-owner",
+            initial_status="blocked",
+            workspace_kind="scratch",
+            project_id="",
+            max_retries=0,
+        )
+
+
+def repository_card_binding(intent):
+    from emuru.projects.scout import digest, encoded
+
+    owner = intent["intent"]
+    tenant = digest(["repository", owner["owner"], owner["bot"], intent["repository"]])
+    key = "emuru:repository:" + intent["attempt"]
+    body = encoded(
+        {
+            "schema": 1,
+            "repository": intent["repository"],
+            "policy": intent["policy"],
+            "attempt": intent["attempt"],
+            "request": owner["request"],
+            "scope": digest(intent["scope"]),
+            **({"baseline": intent["baseline"]} if "baseline" in intent else {}),
+        }
+    ).decode()
+    return tenant, key, body
+
+
+def require_repository_card(home, intent):
+    """Recheck the pinned board's exact inert card without starting native dispatch."""
+    tenant, key, body = repository_card_binding(intent)
+    with mutations._read_database(Path(home) / "emuru-projects/kanban.db") as db:
+        matches = db.execute(
+            "SELECT id,body,status,claim_lock,assignee,workspace_kind,workspace_path,worker_pid "
+            "FROM tasks WHERE tenant=? AND idempotency_key=? ORDER BY id LIMIT 2",
+            (tenant, key),
+        ).fetchall()
+    if matches != [
+        (intent["task"], body, "blocked", None, None, "scratch", None, None)
+    ]:
+        raise ValueError("Native repository card changed or has ambiguous ownership.")

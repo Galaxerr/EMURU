@@ -28,6 +28,7 @@ class _Turn:
     uid: int
     deadline: float = float("inf")
     agent: object = None
+    repository_admission: object = None
     session_key: str | None = None
     notice: bool = False
     open: bool = True
@@ -218,6 +219,33 @@ class NativeTelegram:
             else:
                 self.queue.finish_receipt(row["sequence"], delivered=True)
             self.worker.wake()
+        if (
+            self.mutation_target is None
+            or self.worker._stopping
+            or os.environ.get("EMURU_REPOSITORY_INTAKE") != "1"
+        ):
+            return
+        from emuru.projects.coder_board import _write_new
+        from emuru.projects.repository_intent import claim_notice
+
+        try:
+            for _ in range(3):
+                item = claim_notice(
+                    self.mutation_target[0], self.queue.owner_id, bot.id
+                )
+                if item is None:
+                    break
+                update, message, folder, attempt = item
+                async with asyncio.timeout(self.turn_timeout):
+                    with self._turn_scope(update, notice=True):
+                        await bot.send_message(
+                            chat_id=self.queue.owner_id, text=message
+                        )
+                _write_new(folder, f"{attempt}.delivered", b"delivered")
+        except Exception:  # noqa: BLE001 -- unknown egress is never retried
+            logger.warning(
+                "Repository outcome notice unavailable; inspect repository status"
+            )
 
     def _start_receipts(self, bot):
         if self._receipt_task is None or self._receipt_task.done():
@@ -382,6 +410,28 @@ class NativeTelegram:
         if self._active_turn is not None:
             self._active_turn.open = False
         return task.cancel()
+
+    def stop_repository_work(self, payload):
+        from emuru.projects import supervisor
+        from emuru.projects.repository_authority import owner_stop
+        from emuru.vault import mutations
+
+        if self.mutation_target is None:
+            return False
+        home, vault = self.mutation_target
+        if not supervisor.enabled(home):
+            return False
+        bot, _ = self.identity()
+        owner, uid = self.queue.owner_id, payload["update_id"]
+        text = payload["message"]["text"]
+        request, _ = mutations.begin_request(
+            home, vault, owner, bot, uid, text, fresh=True
+        )
+        try:
+            self.queue.mark_tools_started(bot, uid)
+            return owner_stop(home, vault, text, owner, bot, request, uid)
+        finally:
+            mutations.finish_request(home, request)
 
     async def project_control(self, payload):
         """Commit owner restrictions without borrowing the active conversation claim."""
@@ -548,7 +598,25 @@ class NativeTelegram:
                 with self._turn_scope(uid, session_key, notice=True):
                     try:
                         self.queue.mark_tools_started(bot, uid)
-                        if text.split()[1:2] in (
+                        if text.split()[1:2] == ["repository-status"]:
+                            from emuru.projects.repository_intent import status
+
+                            report = status(
+                                home, text.split(maxsplit=2)[-1], owner, bot
+                            )
+                            patch = report.pop("patch", None)
+                            result = report.get("preview") or json.dumps(
+                                report, ensure_ascii=False
+                            )
+                            if patch is not None:
+                                document = io.BytesIO(patch.encode())
+                                document.name = f"{report['attempt']}.patch"
+                                await self._app.bot.send_document(
+                                    chat_id=owner,
+                                    document=document,
+                                    caption="Verified patch",
+                                )
+                        elif text.split()[1:2] in (
                             ["capture"],
                             ["capture-status"],
                             ["capture-new"],
@@ -707,9 +775,25 @@ class NativeTelegram:
                         "entities": [],
                     },
                 }
+            admission = None
+            if (
+                not command.startswith("/")
+                and revision is None
+                and os.environ.get("EMURU_REPOSITORY_INTAKE") == "1"
+                and self.queue.repository_receipt(bot, uid)
+            ):
+                from emuru.projects.repository_admission import RepositoryAdmission
+
+                admission = RepositoryAdmission(
+                    home, vault, text, owner, bot, identity, uid
+                )
             token = self._revision_context.set(revision_context)
             try:
-                outcome = await self._execute_native(payload, session_key)
+                outcome = await self._execute_native(
+                    payload,
+                    session_key,
+                    **({"admission": admission} if admission else {}),
+                )
             finally:
                 self._revision_context.reset(token)
             if outcome.success:
@@ -724,9 +808,10 @@ class NativeTelegram:
                 db.execute("DELETE FROM active_request WHERE request_id=?", (identity,))
                 db.commit()
 
-    async def _execute_native(self, payload, session_key):
+    async def _execute_native(self, payload, session_key, *, admission=None):
         app, adapter = self._app, self._app.adapter
         with self._turn_scope(payload["update_id"], session_key) as turn:
+            turn.repository_admission = admission
             try:
                 self._receipts._load_receipts(adapter, app.bot.id)
                 if f"{app.bot.id}:{payload['update_id']}" in adapter._seen_update_ids:
@@ -751,8 +836,18 @@ class NativeTelegram:
                     )
                 if not turn.failed and not any("proposal_id" in p for p in previews):
                     turn.buffering = False
-                    for endpoint, data, args, kwargs in turn.buffered:
-                        await app.bot._post(endpoint, data, *args, **kwargs)
+                    result = (
+                        admission.commit(turn.deadline)
+                        if admission is not None
+                        else None
+                    )
+                    if result is not None:
+                        await app.bot.send_message(
+                            chat_id=self.queue.owner_id, text=result
+                        )
+                    else:
+                        for endpoint, data, args, kwargs in turn.buffered:
+                            await app.bot._post(endpoint, data, *args, **kwargs)
             except TimeoutError:
                 return TurnResult(False, "turn_timeout", interrupted=True)
             except Exception as error:
@@ -793,6 +888,22 @@ class NativeTelegram:
                     + json.dumps(outcomes)
                     + ". Telegram delivery failed or is unknown; no mutation replayed."
                 )
+            if (
+                control_result is None
+                and not outcomes
+                and os.environ.get("EMURU_REPOSITORY_INTAKE") == "1"
+            ):
+                from emuru.projects.repository_intent import status as repository_status
+
+                try:
+                    report = repository_status(
+                        home, str(uid), self.queue.owner_id, self.identity()[0]
+                    )
+                except (ValueError, OSError):
+                    pass
+                else:
+                    if report["outcome"] == "awaiting_confirmation":
+                        text = f"Repository preview for request {uid} is awaiting confirmation. Recover it with /project repository-status {uid}."
         with self._turn_scope(uid, notice=True):
             await self._app.bot.send_message(chat_id=self.queue.owner_id, text=text)
 
@@ -803,6 +914,18 @@ class NativeTelegram:
         turn.agent = agent
         agent._emuru_telegram_turn = turn
         return True
+
+    def install_inference_guard(self, agent_class):
+        from emuru.hermes.inference import install_guard
+
+        tools = ()
+        if os.environ.get("EMURU_REPOSITORY_INTAKE") == "1":
+            from emuru.projects.repository_admission import TOOLS
+
+            tools = TOOLS
+        install_guard(
+            agent_class, permitted=self.inference_permitted, extra_tools=tools
+        )
 
     def install_tool_guard(self, tool_executor):
         """Pinned shared dispatch seam: guard every actual tool, even within a batch."""
@@ -817,6 +940,8 @@ class NativeTelegram:
                 self.queue.mark_tools_started(self.identity()[0], turn.uid)
                 if not turn.open or time.monotonic() >= turn.deadline:
                     raise RuntimeError("Owner turn ended; tool execution rejected")
+                if turn.repository_admission is not None:
+                    return turn.repository_admission.dispatch(ref.name, execute, args)
                 return execute(args)
 
             return dispatch(agent, state, ref, execute=checked, **kwargs)
@@ -1137,6 +1262,16 @@ class NativeTelegram:
 
         async def checked_result(runner, *args, **kwargs):
             turn = turn_for()
+            if turn.repository_admission is not None:
+                history = kwargs["history"] if "history" in kwargs else args[2]
+                session_id = kwargs["session_id"] if "session_id" in kwargs else args[4]
+                from emuru.projects.repository_admission import PROVENANCE
+
+                turn.repository_admission.bind_history(history, session_id)
+                kwargs["persist_user_display_metadata"] = {
+                    **(kwargs.get("persist_user_display_metadata") or {}),
+                    PROVENANCE: turn.repository_admission.provenance,
+                }
             result = await native_run_agent(runner, *args, **kwargs)
             if isinstance(result, dict) and any(
                 isinstance(message, dict) and message.get("role") == "tool"
@@ -1369,6 +1504,25 @@ class NativeTelegram:
         async def ready_start(runner):
             if not vault_tools_ready():
                 raise HealthError("vault_mcp_not_ready")
+            if os.environ.get("EMURU_REPOSITORY_INTAKE") == "1":
+                from hermes_cli.config import load_config_readonly
+                from hermes_cli.plugins import discover_plugins
+                from hermes_cli.tools_config import _get_platform_tools
+                from tools.registry import registry
+
+                from emuru.hermes.profile import REPOSITORY_TOOLSET
+                from emuru.projects.repository_admission import registered
+
+                discover_plugins()
+                settings = load_config_readonly()
+                if (
+                    self.mutation_target is None
+                    or not registered(registry)
+                    or REPOSITORY_TOOLSET
+                    not in _get_platform_tools(settings, "telegram")
+                    or REPOSITORY_TOOLSET in _get_platform_tools(settings, "cli")
+                ):
+                    raise HealthError("repository_admission_tools_not_ready")
             result = await runner_start(runner)
             if not result:
                 raise HealthError("native_start_failed")

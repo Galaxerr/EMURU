@@ -1,0 +1,118 @@
+{
+  "date": "2026-11-24",
+  "scope": "Guarded Telegram offset, acknowledgement and worker claim with synthetic Telegram transport",
+  "runtime": {
+    "hermes_commit": "7157422022ff06f3e632d1dd394ee1253b17ad37",
+    "telegram_sdk": "22.8",
+    "image": "emuru:ticket01-native-381e6fa7dc7b",
+    "pinned_checkout_and_source_hashes_verified": true,
+    "docker_network": "none"
+  },
+  "invocations_from_pinned_hermes_checkout": [
+    ".venv/bin/python <emuru>/tests/fixtures/telegram-intake-hook.py",
+    ".venv/bin/python <emuru>/tests/fixtures/telegram-intake-hook.py <absolute-emuru-root>"
+  ],
+  "source_sha256": {
+    "tests/fixtures/telegram-intake-hook.py": "2d51b83c874009736c1327c1017e5c39ddb569d51cc07546611c4d1a9e7c9d3b",
+    "src/emuru/telegram/native.py": "299f655cfb3dde77097b044a8d417b71e0d4e6fb669e8d0005577d47804f61e2",
+    "src/emuru/telegram/queue.py": "c25e7efc5949d6762593be0f95c6ba2785b0876336a0fb8b9d68625c1708b4b0",
+    "src/emuru/telegram/worker.py": "a00433dfb80b1f0d3a4d277745b1d99a05bd3caa90959ab7f458122600804507"
+  },
+  "supported_hook": {
+    "telegram_offsets_through_confirmation": [
+      0,
+      18
+    ],
+    "hook_calls_at_confirmation": 0,
+    "redelivered_on_restart": false,
+    "registered_hook_identity": [
+      42,
+      42,
+      7,
+      17
+    ],
+    "qualified_for_durable_admission": false
+  },
+  "guarded_admission": {
+    "exit_code": 0,
+    "fault": "SIGKILL followed by a fresh process on the same SQLite directory and synthetic server state",
+    "faults": {
+      "before_commit": {
+        "observed_sqlite_state_before_recovery": "absent",
+        "observed_terminal_state": "completed",
+        "worker_dispatches": 1,
+        "events": [
+          "fetched",
+          "fetched",
+          "confirmed",
+          "sent",
+          "confirmed",
+          "claimed"
+        ]
+      },
+      "after_commit": {
+        "observed_sqlite_state_before_recovery": "receipt_pending",
+        "observed_terminal_state": "completed",
+        "worker_dispatches": 1,
+        "events": [
+          "fetched",
+          "fetched",
+          "confirmed",
+          "sent",
+          "confirmed",
+          "claimed"
+        ]
+      },
+      "offset_confirmed": {
+        "observed_sqlite_state_before_recovery": "receipt_pending",
+        "observed_terminal_state": "completed",
+        "worker_dispatches": 1,
+        "events": [
+          "fetched",
+          "confirmed",
+          "sent",
+          "claimed"
+        ]
+      },
+      "receipt_uncertain": {
+        "observed_sqlite_state_before_recovery": "receipt_sending",
+        "observed_terminal_state": "failed",
+        "worker_dispatches": 0,
+        "events": [
+          "fetched",
+          "confirmed",
+          "sent",
+          "notice"
+        ]
+      },
+      "receipt_confirmed": {
+        "observed_sqlite_state_before_recovery": "receipt_delivered",
+        "observed_terminal_state": "completed",
+        "worker_dispatches": 1,
+        "events": [
+          "fetched",
+          "confirmed",
+          "sent",
+          "claimed"
+        ]
+      },
+      "after_claim": {
+        "observed_sqlite_state_before_recovery": "started",
+        "observed_terminal_state": "interrupted",
+        "worker_dispatches": 1,
+        "events": [
+          "fetched",
+          "confirmed",
+          "sent",
+          "confirmed",
+          "claimed",
+          "notice"
+        ]
+      }
+    }
+  },
+  "limitations": [
+    "The worker dispatch seam used a deterministic callback. Repository inference and Git HEAD ordering were exercised separately.",
+    "The guarded path qualifies the offset and receipt durability boundary. Native contextual repository resolution remains open."
+  ]
+}

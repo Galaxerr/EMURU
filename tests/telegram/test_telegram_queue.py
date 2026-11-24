@@ -830,5 +830,56 @@ def test_native_recovery_acknowledges_legacy_queued_text_once(tmp_path, policy):
     q.recover(receive=True)
     assert q.claim_receipt(7) is None
     assert q.claim(7)["update_id"] == 2
+    assert not q.repository_receipt(7, 2)
     assert diagnostics(path)["health"] == []
     q.close()
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        {},
+        {"forward_origin": {}},
+        {"entities": [{"type": "blockquote"}]},
+        {"entities": [{"type": "pre"}]},
+        {"entities": [{"type": "code"}]},
+        {"reply_to_message": {}},
+    ],
+)
+def test_repository_receipt_binds_original_update_across_restart(
+    tmp_path, policy, origin
+):
+    path = tmp_path / "queue.sqlite3"
+    raw = update(1, "Fix the parser")
+    raw["message"].update(origin)
+    queue = TelegramQueue(path, policy, 42, clock=lambda: 100000)
+    assert queue.stage(7, [raw], receive=True) == ["queued"]
+    assert queue.db.execute("SELECT error_code FROM updates").fetchone()[0] == (
+        "receipt_pending"
+    )
+    assert queue.claim(7) is None
+    queue.close()
+
+    queue = TelegramQueue(path, policy, 42, clock=lambda: 100000)
+    queue.recover(receive=True)
+    assert queue.stage(7, [raw], receive=True) == ["queued"]
+    receipt = queue.claim_receipt(7)
+    assert receipt["update_id"] == 1
+    queue.finish_receipt(receipt["sequence"], delivered=True)
+    queue.close()
+
+    queue = TelegramQueue(path, policy, 42, clock=lambda: 100000)
+    queue.recover(receive=True)
+    assert queue.claim_receipt(7) is None
+    assert queue.claim(7, session_key="owner")["text"] == "Fix the parser"
+    assert queue.repository_receipt(7, 1) is (not origin)
+    assert not queue.repository_receipt(8, 1)
+    assert diagnostics(path)["health"] == []
+    queue.close()
+
+    queue = TelegramQueue(path, policy, 42, clock=lambda: 100000)
+    queue.recover(receive=True)
+    assert not queue.repository_receipt(7, 1)
+    assert queue.stage(7, [raw], receive=True) == ["interrupted"]
+    assert queue.claim(7) is None
+    queue.close()

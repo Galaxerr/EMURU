@@ -57,13 +57,49 @@ _SCHEMA = f"""CREATE TABLE IF NOT EXISTS updates (
     UNIQUE (bot_id, update_id))"""
 
 
+REPOSITORY_CONFIRM = "repository-confirm"
+REPOSITORY_CONTROLS = {
+    "repository-enroll",
+    "repository-revoke",
+    "repository-cancel",
+    REPOSITORY_CONFIRM,
+}
+
+
+def repository_origin(message, *, embedded_code=False):
+    """Only original, unquoted owner text can carry repository authority."""
+    entities = message.get("entities", [])
+    untrusted = {"blockquote", "expandable_blockquote"}
+    if embedded_code:
+        untrusted.update(("code", "pre"))
+    return (
+        "forward_origin" not in message
+        and "reply_to_message" not in message
+        and isinstance(entities, list)
+        and all(
+            isinstance(entity, dict) and entity.get("type") not in untrusted
+            for entity in entities
+        )
+    )
+
+
+def confirmed_repository_claim(db, bot, update, owner):
+    return db.execute(
+        "SELECT session_key FROM updates JOIN repository_origins USING (sequence) "
+        "WHERE bot_id=? AND update_id=? AND user_id=? AND chat_id=? "
+        "AND state='started' AND confirmed=1",
+        (bot, update, owner, owner),
+    ).fetchone()
+
+
 def project_control(text):
     fields = text.split()
     return (
         len(fields) >= 2
         and fields[0].split("@")[0] == "/project"
         and fields[1]
-        in {
+        in REPOSITORY_CONTROLS
+        | {
             "hold",
             "continue",
             "cancel",
@@ -467,9 +503,15 @@ def admit_update(update, owner_id, settings, now, bot_username="", bot_id=None):
             or command[2]
             and command[2].lower() != bot_username.lower()
             or command is not None
-            and command[1] in {"apply", "cancel", "reject", "revise", "project"}
+            and command[1] in {"apply", "cancel", "reject", "revise", "project", "stop"}
             and msg.get("forward_origin")
         ):
+            return None
+        if (
+            command[1] == "stop"
+            or command[1] == "project"
+            and REPOSITORY_CONTROLS.intersection(text.split()[1:2])
+        ) and not repository_origin(msg):
             return None
         entities = [
             {"type": "bot_command", "offset": 0, "length": len(text.split()[0])}
@@ -584,6 +626,10 @@ class TelegramQueue:
                     "CREATE TABLE IF NOT EXISTS turn_effects (sequence INTEGER PRIMARY KEY, tools_started INTEGER NOT NULL)"
                 )
                 self.db.execute(
+                    "CREATE TABLE IF NOT EXISTS repository_origins "
+                    "(sequence INTEGER PRIMARY KEY, confirmed INTEGER NOT NULL DEFAULT 0)"
+                )
+                self.db.execute(
                     "CREATE INDEX IF NOT EXISTS pending_updates ON updates(bot_id,state,sequence)"
                 )
                 self.db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
@@ -631,6 +677,9 @@ class TelegramQueue:
         self.db.execute(
             "DELETE FROM turn_effects WHERE sequence NOT IN (SELECT sequence FROM updates)"
         )
+        self.db.execute(
+            "DELETE FROM repository_origins WHERE sequence NOT IN (SELECT sequence FROM updates)"
+        )
 
     def stage(self, bot, updates, bot_username="", *, receive=False):
         """Commit a whole fetched batch in returned order, or none. Return admission states."""
@@ -641,6 +690,7 @@ class TelegramQueue:
         with self.transaction():
             self._prune(now)
             for raw in updates:
+                original = type(raw) is dict and type(raw.get("message")) is dict
                 # The raw boundary normalizes Telegram data; callers may also supply
                 # the small trusted envelope directly, never a forwarded identity.
                 if type(raw) is dict and "bot_id" in raw:
@@ -692,7 +742,8 @@ class TelegramQueue:
                 if pending_count >= self.settings["max_pending_updates"]:
                     raise QueueFull("Telegram durable queue is full; intake stopped")
                 msg = payload["message"]
-                self.db.execute(
+                needs_receipt = receive and not msg["text"].startswith("/")
+                sequence = self.db.execute(
                     """INSERT INTO updates(bot_id,update_id,chat_id,user_id,message_id,
                     message_date,received_at,state,text,error_code) VALUES(?,?,?,?,?,?,?,'queued',?,?)""",
                     (
@@ -704,11 +755,23 @@ class TelegramQueue:
                         msg["date"],
                         int(now),
                         msg["text"],
-                        "receipt_pending"
-                        if receive and not msg["text"].startswith("/")
-                        else None,
+                        "receipt_pending" if needs_receipt else None,
                     ),
+                ).lastrowid
+                confirms_repository = (
+                    project_control(msg["text"])
+                    and msg["text"].split()[1] == REPOSITORY_CONFIRM
                 )
+                if (
+                    receive
+                    and original
+                    and (needs_receipt or confirms_repository)
+                    and repository_origin(raw["message"], embedded_code=True)
+                ):
+                    self.db.execute(
+                        "INSERT INTO repository_origins(sequence,confirmed) VALUES (?,?)",
+                        (sequence, int(confirms_repository)),
+                    )
                 pending_count += 1
                 states.append("queued")
         return states
@@ -732,6 +795,11 @@ class TelegramQueue:
                     (row["sequence"],),
                 )
             return row
+
+    def repository_receipt(self, bot, update):
+        return (
+            confirmed_repository_claim(self.db, bot, update, self.owner_id) is not None
+        )
 
     def finish_receipt(self, sequence, *, delivered):
         if delivered:
@@ -837,6 +905,11 @@ class TelegramQueue:
                     "UPDATE updates SET state='started',session_key=?,error_code=NULL WHERE sequence=? AND state='queued'",
                     (route, row["sequence"]),
                 )
+                if row["error_code"] == "receipt_delivered":
+                    self.db.execute(
+                        "UPDATE repository_origins SET confirmed=1 WHERE sequence=?",
+                        (row["sequence"],),
+                    )
                 self.db.execute(
                     "INSERT INTO turn_effects(sequence,tools_started) VALUES(?,0)",
                     (row["sequence"],),

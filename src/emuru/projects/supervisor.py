@@ -102,7 +102,32 @@ def _locked(home, *, write=False):
 
 def _validate_continuation_record(value, records):
     kind = value.get("kind")
-    if kind in {
+    if kind == "repository-stop":
+        from emuru.projects.repository_authority import validate_stop
+
+        validate_stop(value, records)
+    elif kind in {"repository-intent", "repository-preview"}:
+        from emuru.projects.repository_intent import PREVIEW, validate_record
+
+        validate_record(value, records, before_card=kind == PREVIEW)
+    elif kind == "repository-intent-refused":
+        from emuru.projects.repository_intent import validate_refusal
+
+        validate_refusal(value, records)
+    elif kind == "repository-stage":
+        from emuru.projects.repository_lifecycle import validate_record
+
+        validate_record(value, records)
+    elif kind in {
+        "repository-policy",
+        "repository-revoke",
+        "repository-reservation",
+        "repository-cancel",
+    }:
+        from emuru.projects.repository_authority import validate_record
+
+        validate_record(value, records)
+    elif kind in {
         "binding-intent",
         "task-binding",
         "dependency-binding",
@@ -362,7 +387,11 @@ def _append(folder, records, size, value, *, emergency=False):
         **value,
     }
     if value["kind"] in {"stage", "coder-stage", "reviewer-stage"}:
+        from emuru.projects.repository_lifecycle import pending
         from emuru.projects.supervisor_scout import validate_record
+
+        if value["phase"] == "admitted" and pending(records):
+            raise ValueError("Repository launcher owns the active dispatcher claim.")
 
         if value["kind"] in {"coder-stage", "reviewer-stage"}:
             from emuru.projects.supervisor_coder import validate_record
