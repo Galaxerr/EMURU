@@ -1,0 +1,232 @@
+{
+    "attempts": [
+        {
+            "artifact_bytes_scanned": 184320,
+            "check_process": {
+                "CapAmb": [
+                    "0000000000000000"
+                ],
+                "CapBnd": [
+                    "0000000000000000"
+                ],
+                "CapEff": [
+                    "0000000000000000"
+                ],
+                "CapInh": [
+                    "0000000000000000"
+                ],
+                "CapPrm": [
+                    "0000000000000000"
+                ],
+                "Gid": [
+                    "20001",
+                    "20001",
+                    "20001",
+                    "20001"
+                ],
+                "Groups": [
+                    "20001"
+                ],
+                "NoNewPrivs": [
+                    "1"
+                ],
+                "Seccomp": [
+                    "2"
+                ],
+                "Uid": [
+                    "20001",
+                    "20001",
+                    "20001",
+                    "20001"
+                ]
+            },
+            "checks": {
+                "deadline": {
+                    "exit": 124,
+                    "output_bytes": 28
+                },
+                "excess": "blocked",
+                "limits": {
+                    "exit": 0,
+                    "output_bytes": 47
+                },
+                "output": {
+                    "exit": 0,
+                    "output_bytes": 4025
+                },
+                "probe": {
+                    "exit": 0,
+                    "output_bytes": 34
+                }
+            },
+            "model_calls": 7,
+            "patch_sha256": "badc337b04a4c52f7fc6103da42424b7d2d389fa6490842f32688e9ff209d38a",
+            "seconds": 12.7
+        },
+        {
+            "artifact_bytes_scanned": 184320,
+            "check_process": {
+                "CapAmb": [
+                    "0000000000000000"
+                ],
+                "CapBnd": [
+                    "0000000000000000"
+                ],
+                "CapEff": [
+                    "0000000000000000"
+                ],
+                "CapInh": [
+                    "0000000000000000"
+                ],
+                "CapPrm": [
+                    "0000000000000000"
+                ],
+                "Gid": [
+                    "20001",
+                    "20001",
+                    "20001",
+                    "20001"
+                ],
+                "Groups": [
+                    "20001"
+                ],
+                "NoNewPrivs": [
+                    "1"
+                ],
+                "Seccomp": [
+                    "2"
+                ],
+                "Uid": [
+                    "20001",
+                    "20001",
+                    "20001",
+                    "20001"
+                ]
+            },
+            "checks": {
+                "deadline": {
+                    "exit": 124,
+                    "output_bytes": 28
+                },
+                "excess": "blocked",
+                "limits": {
+                    "exit": 0,
+                    "output_bytes": 47
+                },
+                "output": {
+                    "exit": 0,
+                    "output_bytes": 4025
+                },
+                "probe": {
+                    "exit": 0,
+                    "output_bytes": 34
+                },
+                "stale": "blocked"
+            },
+            "model_calls": 8,
+            "patch_sha256": "757598962b090269626cdbfc734c3e731c39dfda60f8c32fd14f272908d62a2f",
+            "seconds": 13.82
+        }
+    ],
+    "baseline": "6ff84df46e76059dffeb3ceee46dc4e7ada5d603",
+    "cgroups": {
+        "cpu.max": "100000 100000",
+        "memory.max": "536870912",
+        "memory.swap.max": "0",
+        "pids.max": "64"
+    },
+    "checkout_source": "381e6fa7dc7b98c4004f491ddd09360263e9eb2e09b8de26e1c11f58685521cb",
+    "commands": [
+        "docker image inspect <local EMURU image>",
+        "docker compose up -d --no-deps --no-build --pull never emuru restricted-coder",
+        "docker inspect <owner and coder containers>",
+        "docker exec <owner> <synthetic owner readiness and access probe>",
+        "docker compose exec -T restricted-coder git -C /opt/hermes rev-parse HEAD",
+        "docker compose exec -T restricted-coder <process, mount and cgroup inspection>",
+        "docker compose exec -T restricted-coder /opt/hermes/.venv/bin/python -I -B /qualification.py <owner IP> <answer>",
+        "python -B /input/check.py probe <owner IP> <answer>",
+        "python -B /input/check.py deadline",
+        "python -B /input/check.py output",
+        "python -B /input/check.py limits",
+        "docker top <coder> -eo pid,args",
+        "docker compose stop restricted-coder",
+        "docker compose start restricted-coder",
+        "docker compose --profile agent --profile restricted-coder down --timeout 1 --remove-orphans"
+    ],
+    "descendants_removed": true,
+    "hermes": "7157422022ff06f3e632d1dd394ee1253b17ad37",
+    "identity": {
+        "CapAmb": [
+            "0000000000000000"
+        ],
+        "CapBnd": [
+            "0000000000000000"
+        ],
+        "CapEff": [
+            "0000000000000000"
+        ],
+        "CapInh": [
+            "0000000000000000"
+        ],
+        "CapPrm": [
+            "0000000000000000"
+        ],
+        "Gid": [
+            "20001",
+            "20001",
+            "20001",
+            "20001"
+        ],
+        "Groups": [
+            "20001"
+        ],
+        "NoNewPrivs": [
+            "1"
+        ],
+        "Seccomp": [
+            "2"
+        ],
+        "Uid": [
+            "20001",
+            "20001",
+            "20001",
+            "20001"
+        ]
+    },
+    "image": "sha256:8c7290103d37d697527a219df8606804a58bd70ea1f074a7027117f9db61ccff",
+    "image_source_label": "381e6fa7dc7b98c4004f491ddd09360263e9eb2e09b8de26e1c11f58685521cb",
+    "limits": {
+        "artifact_bytes": 8388608,
+        "attempt_seconds": 40,
+        "checks": 4,
+        "max_check_seconds": 5,
+        "model_iterations": 12,
+        "scratch_bytes": 67108864,
+        "scratch_inodes": 1024
+    },
+    "mounts": [
+        "/input:ro",
+        "/qualification.py:ro",
+        "/tmp:size=64m,nr_inodes=1024"
+    ],
+    "network": "none",
+    "owner_state_intact": true,
+    "qualifier_sources": {
+        "infra/docker/compose.yaml": "a04f15663b0940760fee859481cd6c5573ecbccac62c91a9f49223d62dcc0447",
+        "infra/docker/restricted-coder.compose.yaml": "eeef0526dd3c96cfb5bd2b5563c1dc5644a6697e421988f05fc1b2ba9e42beed",
+        "infra/hermes/runtime-lock.json": "80db006c9d54cb2393dbe225de969d190e54e659086afd6b9421f59b4c72bbc4",
+        "tests/fixtures/restricted-coder/check.py": "2fc012c881440ab66860399222ae5b0bd013b64565e269aa15aab45422c4235d",
+        "tests/fixtures/restricted-coder/native.py": "93d8f3594647f26fa82b3e9bc9db342a0c4ed0e94c9f3166fdc53dd04a3ae9de",
+        "tests/fixtures/restricted-coder/qualify.py": "025a68250d4356710e3110706cffe86b01f1b09915fce85a8ad07c19f9d2f39a"
+    },
+    "topology": {
+        "fixed_service": {
+            "service": "restricted-coder",
+            "verdict": "PASS"
+        },
+        "same_service": {
+            "gate": "inherited owner UID and mounts",
+            "verdict": "FAIL"
+        }
+    }
+}
