@@ -36,8 +36,7 @@ histories, vault bindings and deployment metadata. If state already exists, use
    Groq is the picker's development candidate default. Use
    `--provider groq --primary openai/gpt-oss-120b`; use `--provider ollama`
    explicitly for the previous cloud route. See the bounded qualification and
-   remaining limits in
-   [offline development verification](DEVELOPMENT.md#offline-development-verification).
+   remaining limits in [release acceptance](releases/v0.6.0-acceptance.md).
    Keep the
    key exclusively in the owner-owned mode-0600 workspace `.env`. Groq launch
    uses a temporary mode-0600 secret on verified `/dev/shm` tmpfs, mounted only
@@ -647,9 +646,7 @@ There is no supported systemd runtime or rollback path.
 
 ## Run tests
 
-For isolated deterministic checks without provider access, see
-[offline development verification](DEVELOPMENT.md). DEV PASS does not replace
-live qualification or release acceptance.
+Offline checks complement live qualification and release acceptance.
 
 Use [README's checks](../README.md#development) for routine development. For synthetic
 MCP and offline profile/transport contracts:

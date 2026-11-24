@@ -137,6 +137,5 @@ runtime, gateway, lifecycle and rollback without a live Telegram poller.
 - [ARCHITECTURE](docs/ARCHITECTURE.md): repository map, state and safety boundaries.
 - [v0.6.0 release acceptance](docs/releases/v0.6.0-acceptance.md): technical
   and live qualification, owner acceptance and release gates.
-- [Development verification](docs/DEVELOPMENT.md): offline checks and qualification boundaries.
 - [Milestone roadmap](docs/plans/EMURU-v0.6.0-implementation-plan.md): M1–M9 design and acceptance criteria.
 - [Deployment backlog](docs/deployment-backlog.md): future permanent-host setup and recovery tooling.
