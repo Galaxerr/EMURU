@@ -692,7 +692,10 @@ def test_registry_adapter_starts_consumer_and_drains_ingress(
         assert b.effects == ["factory request"]
         assert b.queue.status() == {"completed": 1}
         assert b.execution.identity()[0] == b.bot.id == 7
-        assert b.network == [("sendMessage", {"chat_id": 42, "text": "native reply"})]
+        assert b.network == [
+            ("sendMessage", {"chat_id": 42, "text": "Request 20 received."}),
+            ("sendMessage", {"chat_id": 42, "text": "native reply"}),
+        ]
         await adapter.disconnect()
 
     asyncio.run(check())
@@ -912,7 +915,7 @@ def test_new_is_fifo_control_without_model_and_preserves_old_transcript(boundary
             ("after boundary", "B1"),
         ]
         assert runner.model_histories[-1][2] == []
-        assert b.network[2] == (
+        assert b.network[5] == (
             "sendMessage",
             {
                 "chat_id": 42,
@@ -929,7 +932,7 @@ def test_new_is_fifo_control_without_model_and_preserves_old_transcript(boundary
         await b.bot.get_updates()
         await b.app.process_update(b.bot.batch[0])
         await asyncio.sleep(0)
-        assert runner.resets == 1 and len(b.network) == 4
+        assert runner.resets == 1 and len(b.network) == 7
         await b.bridge.stop()
 
     asyncio.run(check())
@@ -2089,3 +2092,116 @@ def test_continuation_binding_inspect_transport_readonly_unicode(
     assert len(parts) > 1
     assert sum(part.count("😀") for part in parts) == 4000
     assert all(len(part.encode("utf-16-le")) // 2 <= 4096 for part in parts)
+
+
+@pytest.mark.parametrize(
+    "text", ["Fix the parser in my project.", "How does binary search work?"]
+)
+def test_owner_text_receipt_precedes_native_model_call(boundary, text):
+    b = boundary
+
+    async def check():
+        b.bot.batch = [
+            b.Update(raw(1, text, owner_id=43)),
+            b.Update(raw(2, text)),
+            b.Update(raw(2, text)),
+        ]
+        await b.bot.get_updates()
+        assert b.effects == []
+        assert b.network == [
+            ("sendMessage", {"chat_id": 42, "text": "Request 2 received."})
+        ]
+        await b.bot.get_updates()
+        assert len(b.network) == 1
+        assert await b.bridge.once()
+        assert b.effects == [text]
+        assert b.adapter.runner.model_histories == [(text, "A", [])]
+        assert not await b.bridge.once()
+
+    asyncio.run(check())
+
+
+def test_receipt_failure_blocks_execution_and_reports_cause(boundary):
+    b = boundary
+
+    async def check():
+        b.bot.fail_send = True
+        b.bot.batch = [b.Update(raw(1, "Create a Python REST API"))]
+        await b.bot.get_updates()
+        assert b.queue.status() == {"failed": 1}
+        b.bot.fail_send = False
+        assert await b.bridge.once()
+        assert b.network[-1][1]["text"] == (
+            "Could not confirm delivery of the receipt for request 1. Execution did not start."
+        )
+        assert not await b.bridge.once()
+        assert not b.effects
+
+    asyncio.run(check())
+
+
+def test_slow_receipt_keeps_poll_and_local_stop_available(boundary, monkeypatch):
+    b = boundary
+    waiting, release = asyncio.Event(), asyncio.Event()
+    send = b.bot.send_message
+
+    async def slow_send(*args, **kwargs):
+        if kwargs["text"].startswith("Request "):
+            waiting.set()
+            await release.wait()
+        return await send(*args, **kwargs)
+
+    async def check():
+        monkeypatch.setattr(b.bot, "send_message", slow_send)
+        b.bot.batch = [b.Update(raw(1, "Fix the authentication bug"))]
+        await asyncio.wait_for(b.bot.get_updates(), 1)
+        await asyncio.wait_for(waiting.wait(), 1)
+        assert not await b.bridge.once()
+        b.bot.batch = [b.Update(raw(2, "/stop"))]
+        await asyncio.wait_for(b.bot.get_updates(), 1)
+        await b.app.process_update(b.bot.batch[0])
+        assert b.queue.status() == {"queued": 1, "completed": 1}
+        assert not b.effects
+        b.bridge.start()
+        try:
+            release.set()
+            await asyncio.wait_for(b.started.wait(), 1)
+            assert b.adapter.runner.model_histories == [
+                ("Fix the authentication bug", "A", [])
+            ]
+        finally:
+            await b.bridge.stop(grace=1)
+
+    asyncio.run(check())
+
+
+def test_later_receipt_does_not_block_acknowledged_turn(boundary, monkeypatch):
+    b = boundary
+    waiting, release = asyncio.Event(), asyncio.Event()
+    send = b.bot.send_message
+
+    async def slow_send(*args, **kwargs):
+        if kwargs["text"] == "Request 2 received.":
+            waiting.set()
+            await release.wait()
+        return await send(*args, **kwargs)
+
+    async def check():
+        monkeypatch.setattr(b.bot, "send_message", slow_send)
+        b.bot.batch = [b.Update(raw(1, "First question")), b.Update(raw(2, "wait"))]
+        await b.bot.get_updates()
+        await asyncio.wait_for(waiting.wait(), 1)
+        b.bridge.start()
+        try:
+            await asyncio.wait_for(b.started.wait(), 1)
+            assert b.effects == ["First question"]
+            b.started.clear()
+            release.set()
+            await asyncio.wait_for(b.started.wait(), 1)
+            assert b.effects == ["First question", "wait"]
+        finally:
+            release.set()
+            b.release.set()
+            await b.bridge.stop(grace=1)
+
+    asyncio.run(check())

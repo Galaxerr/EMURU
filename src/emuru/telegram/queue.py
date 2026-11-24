@@ -41,6 +41,7 @@ ERROR_CODES = frozenset(
         "consumer_exited",
         "consumer_not_running",
         "status_reply_failed",
+        "receipt_failed",
     }
 )
 PROCESS_HEALTH_CODES = ERROR_CODES | {"consumer_running"}
@@ -207,7 +208,7 @@ def diagnostics(path: Path, *, process_health=(), health_file: Path | None = Non
             health = {
                 _receipt_error(raw)
                 for (raw,) in db.execute(
-                    "SELECT DISTINCT error_code FROM updates WHERE error_code IS NOT NULL"
+                    "SELECT DISTINCT error_code FROM updates WHERE error_code IS NOT NULL AND state != 'queued'"
                 )
             }
         health.update(_process_health(process_health))
@@ -631,7 +632,7 @@ class TelegramQueue:
             "DELETE FROM turn_effects WHERE sequence NOT IN (SELECT sequence FROM updates)"
         )
 
-    def stage(self, bot, updates, bot_username=""):
+    def stage(self, bot, updates, bot_username="", *, receive=False):
         """Commit a whole fetched batch in returned order, or none. Return admission states."""
         if type(bot) is not int or bot <= 0:
             raise ValueError("Invalid bot identity")
@@ -693,7 +694,7 @@ class TelegramQueue:
                 msg = payload["message"]
                 self.db.execute(
                     """INSERT INTO updates(bot_id,update_id,chat_id,user_id,message_id,
-                    message_date,received_at,state,text) VALUES(?,?,?,?,?,?,?,'queued',?)""",
+                    message_date,received_at,state,text,error_code) VALUES(?,?,?,?,?,?,?,'queued',?,?)""",
                     (
                         bot,
                         payload["update_id"],
@@ -703,13 +704,49 @@ class TelegramQueue:
                         msg["date"],
                         int(now),
                         msg["text"],
+                        "receipt_pending"
+                        if receive and not msg["text"].startswith("/")
+                        else None,
                     ),
                 )
                 pending_count += 1
                 states.append("queued")
         return states
 
-    def recover(self):
+    def claim_receipt(self, bot):
+        with self.transaction():
+            row = self.db.execute(
+                "SELECT sequence, update_id FROM updates WHERE bot_id=? AND user_id=? "
+                "AND chat_id=? AND state='queued' AND error_code='receipt_pending' "
+                "AND message_date>=? ORDER BY sequence LIMIT 1",
+                (
+                    bot,
+                    self.owner_id,
+                    self.owner_id,
+                    self.now() - self.settings["max_message_age_seconds"],
+                ),
+            ).fetchone()
+            if row:
+                self.db.execute(
+                    "UPDATE updates SET error_code='receipt_sending' WHERE sequence=?",
+                    (row["sequence"],),
+                )
+            return row
+
+    def finish_receipt(self, sequence, *, delivered):
+        if delivered:
+            self.db.execute(
+                "UPDATE updates SET error_code='receipt_delivered' WHERE sequence=? AND error_code='receipt_sending'",
+                (sequence,),
+            )
+        else:
+            self.db.execute(
+                "UPDATE updates SET state='failed',text=NULL,error_code='receipt_failed',"
+                "finished_at=? WHERE sequence=? AND error_code='receipt_sending'",
+                (int(self.now()), sequence),
+            )
+
+    def recover(self, *, receive=False):
         """Lock before changing any crash-interrupted claims. Never requeue them."""
         if self._lock_fd is None:
             self._lock_fd = os.open(
@@ -725,6 +762,16 @@ class TelegramQueue:
         os.fchmod(self._lock_fd, PRIVATE_FILE_MODE)
         fcntl.flock(self._lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with self.transaction():
+            if receive:
+                self.db.execute(
+                    "UPDATE updates SET error_code='receipt_pending' WHERE state='queued' "
+                    "AND error_code IS NULL AND substr(text,1,1) != '/'"
+                )
+            self.db.execute(
+                "UPDATE updates SET state='failed',text=NULL,error_code='receipt_failed',finished_at=? "
+                "WHERE state='queued' AND error_code='receipt_sending'",
+                (int(self.now()),),
+            )
             self.db.execute(
                 """UPDATE updates SET state='interrupted',text=NULL,
                 error_code='restart_interrupted',finished_at=? WHERE state='started'""",
@@ -781,18 +828,25 @@ class TelegramQueue:
                         (state, int(now), row["sequence"]),
                     )
                     continue
+                if row["error_code"] in {"receipt_pending", "receipt_sending"}:
+                    return None
                 route = session_key(payload) if callable(session_key) else session_key
                 if route is not None and (type(route) is not str or not route):
                     raise ValueError("Invalid native session route")
                 self.db.execute(
-                    "UPDATE updates SET state='started',session_key=? WHERE sequence=? AND state='queued'",
+                    "UPDATE updates SET state='started',session_key=?,error_code=NULL WHERE sequence=? AND state='queued'",
                     (route, row["sequence"]),
                 )
                 self.db.execute(
                     "INSERT INTO turn_effects(sequence,tools_started) VALUES(?,0)",
                     (row["sequence"],),
                 )
-                return {**dict(row), "state": "started", "session_key": route}
+                return {
+                    **dict(row),
+                    "state": "started",
+                    "session_key": route,
+                    "error_code": None,
+                }
 
     def mark_tools_started(self, bot, uid):
         """Commit before dispatch, including executor threads; unknown effects stay unsafe."""
@@ -806,6 +860,11 @@ class TelegramQueue:
             db.commit()
 
     def terminal_notice(self, bot, uid):
+        failure = self.db.execute(
+            "SELECT error_code FROM updates WHERE bot_id=? AND update_id=?", (bot, uid)
+        ).fetchone()
+        if failure and _receipt_error(failure[0]) == "receipt_failed":
+            return f"Could not confirm delivery of the receipt for request {uid}. Execution did not start."
         row = self.db.execute(
             "SELECT tools_started FROM turn_effects JOIN updates USING(sequence) "
             "WHERE bot_id=? AND update_id=?",

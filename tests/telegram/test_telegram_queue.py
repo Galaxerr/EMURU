@@ -787,3 +787,48 @@ def test_untrusted_reply_cannot_become_an_apply_command(policy, mismatch):
         payload, 42, policy, 100000, "emuru", None if mismatch == "bot_id" else 7
     )
     assert result is None
+
+
+def test_receipt_recovery_distinguishes_pending_and_uncertain_delivery(
+    tmp_path, policy
+):
+    path = tmp_path / "queue.sqlite3"
+    q = TelegramQueue(path, policy, 42, clock=lambda: 100000)
+    q.stage(7, [update(1), update(2)], receive=True)
+    assert q.claim_receipt(7)["update_id"] == 1
+    q.close()
+
+    q = TelegramQueue(path, policy, 42, clock=lambda: 100000)
+    q.recover()
+    assert q.claim_report(7)["update_id"] == 1
+    assert q.claim(7) is None
+    pending = q.claim_receipt(7)
+    assert pending["update_id"] == 2
+    q.finish_receipt(pending["sequence"], delivered=True)
+    assert q.claim(7)["update_id"] == 2
+    q.close()
+
+
+def test_native_recovery_acknowledges_legacy_queued_text_once(tmp_path, policy):
+    path = tmp_path / "queue.sqlite3"
+    q = TelegramQueue(path, policy, 42, clock=lambda: 100000)
+    q.stage(7, [update(1, "/new"), update(2)])
+    q.close()
+
+    q = TelegramQueue(path, policy, 42, clock=lambda: 100000)
+    q.recover(receive=True)
+    command = q.claim(7)
+    assert command["update_id"] == 1
+    q.finish(command["sequence"], True)
+    assert q.claim(7) is None
+    receipt = q.claim_receipt(7)
+    assert receipt["update_id"] == 2
+    q.finish_receipt(receipt["sequence"], delivered=True)
+    q.close()
+
+    q = TelegramQueue(path, policy, 42, clock=lambda: 100000)
+    q.recover(receive=True)
+    assert q.claim_receipt(7) is None
+    assert q.claim(7)["update_id"] == 2
+    assert diagnostics(path)["health"] == []
+    q.close()

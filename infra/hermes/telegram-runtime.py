@@ -343,7 +343,7 @@ def main():
         owner,
         lock_fd=fd,
     )
-    queue.recover()
+    queue.recover(receive=True)
 
     execution = native.NativeTelegram(queue, ROOT, **guard_classes)
     from agent import tool_executor

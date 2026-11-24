@@ -152,6 +152,7 @@ class NativeTelegram:
     def __init__(self, queue, root, *, app=None, turn_timeout=600, **classes):
         if not 0 < turn_timeout <= 600:
             raise ValueError("Owner turn timeout must be positive and at most 600s")
+        self._receipt_task = None
         self.turn_timeout = turn_timeout
         self.queue, self.root = queue, root
         self._app, self._runner = None, None
@@ -203,7 +204,29 @@ class NativeTelegram:
             raise HealthError("consumer_not_running")
         return self._app.bot.id, self._app.bot.username or ""
 
+    async def _deliver_receipts(self, bot):
+        while not self.worker._stopping and (row := self.queue.claim_receipt(bot.id)):
+            try:
+                async with asyncio.timeout(self.turn_timeout):
+                    with self._turn_scope(row["update_id"], notice=True):
+                        await bot.send_message(
+                            chat_id=self.queue.owner_id,
+                            text=f"Request {row['update_id']} received.",
+                        )
+            except Exception:  # noqa: BLE001 -- SDK details may contain credentials
+                self.queue.finish_receipt(row["sequence"], delivered=False)
+            else:
+                self.queue.finish_receipt(row["sequence"], delivered=True)
+            self.worker.wake()
+
+    def _start_receipts(self, bot):
+        if self._receipt_task is None or self._receipt_task.done():
+            if self._receipt_task is not None:
+                self._receipt_task.result()
+            self._receipt_task = asyncio.create_task(self._deliver_receipts(bot))
+
     async def wait_ready(self):
+        self._start_receipts(self._app.bot)
         # Native startup recovery has its own inbound buffer. Never claim into it.
         while getattr(self._runner, "_startup_restore_in_progress", False):
             await asyncio.sleep(0.1)
@@ -890,6 +913,7 @@ class NativeTelegram:
                     bot.id,
                     (json.loads(u.to_json()) for u in updates),
                     bot.username or "",
+                    receive=True,
                 )
             except Exception:  # noqa: BLE001 -- fail closed before native acknowledgement
                 logger.error("EMURU Telegram queue persistence failed; intake stopped")
@@ -897,6 +921,8 @@ class NativeTelegram:
                 raise RuntimeError(
                     "Telegram queue persistence failed; intake stopped"
                 ) from None
+            self._start_receipts(bot)
+            await asyncio.sleep(0)
             if self.mutation_target is not None:
                 from emuru.projects.results import is_capture_status
                 from emuru.vault import mutations
@@ -1304,6 +1330,9 @@ class NativeTelegram:
             except Exception:  # noqa: BLE001 -- admission is already closed
                 logger.warning("EMURU polling shutdown did not complete")
             await self.worker.stop(grace=self.turn_timeout)
+            if self._receipt_task is not None:
+                self._receipt_task.cancel()
+                await asyncio.gather(self._receipt_task, return_exceptions=True)
 
         if getattr(self, "_shutdown_task", None) is None:
             print("EMURU Telegram checkpoint: intake STOPPED", flush=True)
