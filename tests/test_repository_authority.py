@@ -375,3 +375,77 @@ def test_repository_status_requires_native_claim_before_executing(
     )
     native_run = 1
     assert repository_intent.status(home, "4", 42, 7)["outcome"] == "executing"
+
+
+@pytest.mark.parametrize("receive", [False, True])
+def test_publication_approval_requires_durable_original_message(
+    authority_profile, receive
+):
+    from emuru.projects.publication_owner import confirmed_request
+    from emuru.vault.mutations import activate_request
+
+    home, queue, _ = authority_profile
+    vault = home / "vault"
+    text = f"/project publish-approve {'a' * 64} ci-disabled"
+    assert queue.stage(7, [update(queue, 1, text)], receive=receive) == ["queued"]
+    row = queue.claim(7)
+    request, _ = begin_request(home, vault, 42, 7, 1, text, fresh=True)
+    activate_request(home, request, queue.path, 7, 1)
+    if receive:
+        assert confirmed_request(home, vault, text, 42, 7) == request
+        queue.finish(row["sequence"], True)
+        with pytest.raises(ValueError, match="claim is invalid"):
+            confirmed_request(home, vault, text, 42, 7)
+    else:
+        with pytest.raises(ValueError, match="original private owner message"):
+            confirmed_request(home, vault, text, 42, 7)
+
+
+def test_revoked_enrollment_refuses_fresh_publication_claim(
+    authority_profile, monkeypatch
+):
+    from contextlib import nullcontext
+
+    from emuru.projects import publication_owner
+    from emuru.projects.repository_lifecycle import KIND, NATIVE_ENGINE
+    from emuru.vault.mutations import activate_request
+
+    home, queue, binding = authority_profile
+    assert "enrolled" in control(
+        home, queue, 1, update(queue, 1, enroll(queue, binding))
+    )
+    revoke = '/project repository-revoke {"repository":"repo","policy":1}'
+    assert "revoked" in control(home, queue, 2, update(queue, 2, revoke))
+    attempt = "d" * 32
+    records = list(supervisor_lifecycle.snapshot(home)) + [
+        {
+            "kind": "repository-reservation",
+            "attempt": attempt,
+            "repository": "repo",
+            "policy": 1,
+            "intent": {"owner": 42, "bot": 7},
+        },
+        {"kind": KIND, "attempt": attempt, "phase": "claim", "engine": NATIVE_ENGINE},
+        {"kind": KIND, "attempt": attempt, "phase": "finished", "outcome": "completed"},
+    ]
+    monkeypatch.setattr(
+        publication_owner, "transaction", lambda home: nullcontext((records, None))
+    )
+    monkeypatch.setenv("EMURU_PUBLICATION_REPOSITORY", "repo")
+    sent = []
+
+    def call(message, **kwargs):
+        sent.append(message["kind"])
+        assert message["kind"] == "lookup"
+        return {"attempt": attempt}
+
+    monkeypatch.setattr(publication_owner, "call", call)
+    text = f"/project publish-approve {'a' * 64} ci-disabled"
+    vault = home / "vault"
+    assert queue.stage(7, [update(queue, 3, text)], receive=True) == ["queued"]
+    assert queue.claim(7)
+    request, _ = begin_request(home, vault, 42, 7, 3, text, fresh=True)
+    activate_request(home, request, queue.path, 7, 3)
+    with pytest.raises(ValueError, match="enrollment expired or was revoked"):
+        publication_owner.command(home, vault, text, 42, 7)
+    assert sent == ["lookup"]

@@ -720,6 +720,16 @@ class NativeTelegram:
                                 if terminal:
                                     finish_notice(folder, attempt)
                             result = ""
+                        elif queue_module.REPOSITORY_PUBLICATION_COMMANDS.intersection(
+                            text.split()[1:2]
+                        ):
+                            from emuru.projects.publication_owner import (
+                                command as publication_command,
+                            )
+
+                            result = await asyncio.to_thread(
+                                publication_command, home, vault, text, owner, bot
+                            )
                         elif repository_capture_command:
                             from emuru.projects.results import repository_capture
 
@@ -764,6 +774,9 @@ class NativeTelegram:
                     parts = (
                         mutations.message_parts(result, label="Project")
                         if text.split()[1:2] in (["inspect"], ["bind"])
+                        or queue_module.REPOSITORY_PUBLICATION_COMMANDS.intersection(
+                            text.split()[1:2]
+                        )
                         else [
                             result[offset : offset + 3500]
                             for offset in range(0, len(result), 3500)

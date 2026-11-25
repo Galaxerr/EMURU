@@ -11,6 +11,133 @@ qualified identities, hosted CI, genuine capture evidence and release gates.
 Package version `0.6.0` changes image provenance. Verify the matching
 source/image pair before deploying this checkout.
 
+## GitHub App identity qualification
+
+The read-only verifier is a host operator tool. Provision the key only for an
+approved verification window. Keep it outside the checkout, vault, application
+profile, launcher, and owner, inference, check and coder container mounts. The separate
+`emuru-publish` account must have no login shell, Docker access, or membership
+in any other service group. Never use the task-engine account for this purpose.
+
+1. On the trusted host, create the dedicated account if absent. Install the
+   verifier from the reviewed release artifact into a root-owned directory. Run
+   these commands as the host administrator after confirming the account and
+   directories are dedicated to this purpose.
+
+   ```bash
+   sudo useradd --system --user-group --no-create-home --home-dir /nonexistent \
+     --shell /usr/sbin/nologin emuru-publish
+   sudo install -d -o root -g root -m 0755 /etc/emuru /usr/local/libexec/emuru
+   sudo install -d -o root -g emuru-publish -m 0750 /etc/emuru/github-app
+   sudo install -o root -g root -m 0644 /absolute/path/to/reviewed/src/emuru/projects/github_app.py \
+     /usr/local/libexec/emuru/github-app-check.py
+   ```
+
+   Before installing a key, check `getent passwd emuru-publish`,
+   `id emuru-publish`, and `getent group emuru-publish`. Confirm the login shell
+   is `/usr/sbin/nologin`, the only group is `emuru-publish`, and its explicit
+   member list is empty. Confirm no other local account uses that primary GID.
+
+2. Create a private download directory with `mktemp -d` from the local trusted
+   host. In GitHub, open **Settings → Developer settings → GitHub Apps →
+   the configured App → General**. Record the numeric **App ID**. Generate a
+   private key and save it directly into the private directory using a browser
+   session without synced downloads. Keep the file out of chat,
+   environment variables, clipboard, shared storage, and logs. Use the actual
+   downloaded path in these commands.
+
+   ```bash
+   chmod 0600 /absolute/private/download/path/emuru-bot.private-key.pem
+   sudo install -o root -g emuru-publish -m 0440 -- \
+     /absolute/private/download/path/emuru-bot.private-key.pem \
+     /etc/emuru/github-app/private-key.pem
+   rm -- /absolute/private/download/path/emuru-bot.private-key.pem
+   ```
+
+3. Replace `123456` with the numeric **App ID**. The verifier checks the separately
+   pinned installation and bot user IDs. In the GitHub installation settings,
+   confirm the selected repositories. Replace `REPO_NAME` with a selected
+   repository's short name, repeating `--repository` for each repository authorized
+   for this check. Omit the flag to verify only the App, installation, and bot.
+
+   ```bash
+   sudo -u emuru-publish -g emuru-publish -- \
+     /usr/bin/env -i /usr/bin/python3 -I -B \
+     /usr/local/libexec/emuru/github-app-check.py --app-id 123456 --repository REPO_NAME
+   ```
+
+   The verifier prints IDs and visibility for the named repositories. It checks
+   installation membership with an App JWT, then uses a separate repository-scoped,
+   metadata-only installation token to check scope and fetch repository metadata.
+   It revokes each token before printing.
+   Review the full installation selection in GitHub settings. This command
+   verifies only the repositories named on the command line.
+
+4. At the end of the verification window, revoke the temporary App key in
+   GitHub and remove its host copy with
+   `sudo rm -- /etc/emuru/github-app/private-key.pem`.
+
+5. For rotation, pause credential use, put the replacement in the same directory
+   with the same ownership and mode, then rename it atomically over
+   `private-key.pem`. Run verification again before revoking the previous key
+   in GitHub. On suspected compromise, suspend the installation and revoke the
+   affected App key in GitHub immediately. Removing a key file does not revoke
+   tokens already issued.
+
+## Approved GitHub App publication
+
+Publication is disabled by default. Local coding and review require neither a
+GitHub installation nor its credentials. A separately authorized deployment
+can add `infra/docker/publication.compose.yaml` to the base Compose files.
+Configure one enrolled local repository identifier, short GitHub repository
+name and numeric repository ID with `EMURU_PUBLICATION_REPOSITORY`,
+`EMURU_PUBLICATION_GITHUB_REPOSITORY` and
+`EMURU_PUBLICATION_GITHUB_REPOSITORY_ID`. The App, selected installation,
+account and bot identities are pinned by the publisher. The owner creates any
+new remote and confirms its selected installation separately in GitHub.
+
+Prepare three dedicated host directories outside the source, vault and owner
+mounts. Configure `EMURU_PUBLICATION_SOCKET_DIR` with owner UID 20002, the
+owner application's primary GID, and mode `0750`. Configure
+`EMURU_PUBLICATION_STATE_DIR` with UID/GID 20002 and mode `0700`. Configure
+`EMURU_PUBLICATION_KEY_PARENT` with UID/GID 0 and mode `0755`. Inside it,
+`github-app/` must have UID 0, GID 20002 and mode `0750`; its
+`private-key.pem` must have UID 0, GID 20002 and mode `0440`. Reserve
+UID/GID 20002 for the publisher. The owner application mounts only the socket
+directory read-only. Preserve the private publication state across restart.
+
+1. From the original private owner chat, use `/project publish-push <attempt>
+   <branch>` for a completed native Git proposal. Check the reviewed commit,
+   destination and expected head in the preview. Verify the App has no
+   protection bypass and that privileged CI cannot run for this effect. Send
+   the exact new approval shown in the preview. An approved push cannot be
+   undone by EMURU.
+2. For PR creation, lock the published head against update and deletion,
+   with no bypass actors or upstream fetch-and-merge. Verify privileged CI is
+   disabled. Use `/project publish-pr <push-preview-digest> <base>` followed by
+   a newline and a JSON object with `title` and `body`. Check the displayed
+   commit, refs and text, then send the separate approval shown. GitHub's
+   create-PR API accepts a head branch name. The App checks active branch
+   rules and the exact commit immediately before requesting the PR. The
+   owner's authenticated approval confirms CI isolation and absence of bypass
+   actors, which the App's repository permissions do not expose.
+3. If a response is lost, request `/project publish-status <preview-digest>`.
+   The publisher reconciles the exact push activity or PR through the pinned
+   App. Uncertain effects fence further effects on the affected branch.
+   Status polling performs remote reads and never repeats the write.
+
+For a separately authorized rotation window, pause publication, install the
+replacement key atomically, and verify it under the publisher identity using
+the same Compose files and the following command.
+
+```bash
+docker compose exec -T publication /opt/emuru/.venv/bin/python -I -B   -m emuru.projects.publication_service verify-identity
+```
+
+After successful metadata-only verification, retire the old key in GitHub.
+An unconfirmed token revocation fences new credential use until the reported
+expiry. Suspend the installation in GitHub on suspected compromise.
+
 ## Container deployment
 
 **New installations only.** Before initialization, inspect existing profiles,

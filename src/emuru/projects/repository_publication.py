@@ -1,0 +1,355 @@
+"""Exact, one-use publication previews and the App publisher's effect journal."""
+
+import json
+import re
+import sqlite3
+import time
+from contextlib import closing
+
+from emuru.projects import github_app
+from emuru.projects.scout import (
+    MAX_FILE_BYTES,
+    MAX_FILES,
+    MAX_TOTAL_BYTES,
+    digest,
+    selected_path,
+)
+
+
+class PublicationError(ValueError):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise PublicationError(message)
+
+
+def branch_name(value):
+    require(
+        isinstance(value, str)
+        and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./-]{0,149}", value)
+        and not value.startswith("refs/")
+        and ".." not in value
+        and all(
+            part and not part.startswith(".") and not part.endswith((".", ".lock"))
+            for part in value.split("/")
+        ),
+        "Supply an exact branch name.",
+    )
+    return value
+
+
+def validate_binding(binding):
+    require(
+        type(binding) is dict
+        and binding.keys()
+        == {
+            "attempt",
+            "evidence",
+            "baseline",
+            "owner",
+            "bot",
+            "policy",
+            "policy_expires",
+            "seed",
+        }
+        and (
+            binding["seed"] is None
+            or type(binding["seed"]) is dict
+            and binding["seed"].keys() == {"commit", "repository"}
+            and isinstance(binding["seed"]["commit"], str)
+            and len(binding["seed"]["commit"]) < 512
+            and isinstance(binding["seed"]["repository"], str)
+            and re.fullmatch(r"[a-z][a-z0-9-]{0,63}", binding["seed"]["repository"])
+        )
+        and all(
+            isinstance(binding[k], str)
+            and re.fullmatch(rf"[0-9a-f]{{{size}}}", binding[k])
+            for k, size in (("attempt", 32), ("baseline", 40), ("evidence", 64))
+        )
+        and all(
+            type(binding[k]) is int and binding[k] > 0
+            for k in ("owner", "bot", "policy", "policy_expires")
+        ),
+        "Publication requires a bound reviewed repository result.",
+    )
+
+
+class Publisher:
+    def __init__(self, directory, remote, *, clock=time.time):
+        self.path = directory / "publication.sqlite"
+        self.remote = remote
+        self.clock = clock
+        with closing(self.connect()) as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS credential_hold (slot INTEGER PRIMARY KEY CHECK (slot=1), expires REAL NOT NULL)"
+            )
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS previews (
+                    id TEXT PRIMARY KEY, effect TEXT NOT NULL,
+                    changes TEXT NOT NULL, branch TEXT NOT NULL,
+                    preview_request TEXT NOT NULL UNIQUE,
+                    approval_request TEXT UNIQUE,
+                    receipt TEXT, state TEXT NOT NULL CHECK (state IN ('preview', 'uncertain', 'published'))
+                )
+            """)
+            self.discard_expired_payloads(db)
+
+    def discard_expired_payloads(self, db):
+        db.execute(
+            """
+            UPDATE previews SET changes='{}' WHERE state='preview' AND changes!='{}'
+            AND min(json_extract(effect, '$.issued') + 300, json_extract(effect, '$.policy_expires')) <= ?
+            """,
+            (self.clock(),),
+        )
+
+    def remote_call(self, operation, *args):
+        with closing(self.connect()) as db:
+            hold = db.execute(
+                "SELECT expires FROM credential_hold WHERE slot=1"
+            ).fetchone()
+        require(
+            not hold or self.clock() >= hold["expires"],
+            "Publication credentials are fenced after unconfirmed token revocation.",
+        )
+        try:
+            return operation(*args)
+        except github_app.TokenRevocationError as error:
+            with closing(self.connect()) as db:
+                db.execute(
+                    "INSERT INTO credential_hold VALUES (1, ?) ON CONFLICT(slot) DO UPDATE SET expires=max(expires, excluded.expires)",
+                    (error.expires,),
+                )
+            raise
+
+    def connect(self):
+        db = sqlite3.connect(self.path, isolation_level=None)
+        db.execute("PRAGMA max_page_count=16384")
+        db.execute("PRAGMA secure_delete=ON")
+        db.row_factory = sqlite3.Row
+        return db
+
+    def row(self, identifier):
+        require(
+            isinstance(identifier, str) and re.fullmatch(r"[0-9a-f]{64}", identifier),
+            "Supply the exact publication preview digest.",
+        )
+        with closing(self.connect()) as db:
+            row = db.execute(
+                "SELECT * FROM previews WHERE id=?", (identifier,)
+            ).fetchone()
+        require(row is not None, "Unknown publication preview.")
+        effect = json.loads(row["effect"])
+        require(
+            digest(effect) == identifier
+            and effect["repository_id"] == self.remote.repository_id
+            and effect["repository"] == f"{github_app.OWNER}/{self.remote.name}",
+            "Publication preview differs from the configured repository.",
+        )
+        return row, effect
+
+    def preview(self, binding, target, changes, request):
+        validate_binding(binding)
+        operation = target.get("operation")
+        with closing(self.connect()) as db:
+            self.discard_expired_payloads(db)
+            previous = db.execute(
+                "SELECT id FROM previews WHERE preview_request=?", (request,)
+            ).fetchone()
+        if previous is not None:
+            row, effect = self.row(previous["id"])
+            require(
+                {key: effect.get(key) for key in binding} == binding
+                and all(effect.get(key) == value for key, value in target.items())
+                and digest(changes) == effect["changes_sha256"],
+                "Publication request was already bound to another preview.",
+            )
+            return self.report(row, effect)
+        effect = (
+            binding
+            | target
+            | {
+                "issued": int(self.clock()),
+                "request_digest": digest(request),
+                "repository": f"{github_app.OWNER}/{self.remote.name}",
+                "repository_id": self.remote.repository_id,
+                "changes_sha256": digest(changes),
+                "actor": github_app.BOT,
+            }
+        )
+        if operation == "push":
+            require(set(target) == {"operation", "branch"}, "Unsupported push preview.")
+            branch_name(target["branch"])
+            require(
+                type(changes) is dict and 1 <= len(changes) <= MAX_FILES,
+                "Publication requires bounded reviewed file changes.",
+            )
+            require(
+                all(
+                    selected_path(name) == name
+                    and type(body) is str
+                    and "\x00" not in body
+                    and len(body.encode()) <= MAX_FILE_BYTES
+                    for name, body in changes.items()
+                )
+                and sum(len(body.encode()) for body in changes.values())
+                <= MAX_TOTAL_BYTES,
+                "Publication includes invalid reviewed file changes.",
+            )
+            effect.update(self.remote_call(self.remote.prepare_push, effect, changes))
+        elif operation == "pr":
+            require(
+                set(target) == {"operation", "base", "push", "title", "body"}
+                and not changes,
+                "Unsupported pull request preview.",
+            )
+            branch_name(target["base"])
+            row, push = self.row(target["push"])
+            require(
+                row["state"] == "published"
+                and push["operation"] == "push"
+                and target["base"] != push["branch"]
+                and {key: push.get(key) for key in binding} == binding,
+                "PR requires a verified push of this exact reviewed result.",
+            )
+            require(
+                isinstance(target["title"], str)
+                and re.fullmatch(r"[^\x00-\x1f\x7f]{1,200}", target["title"])
+                and target["title"] == target["title"].strip()
+                and isinstance(target["body"], str)
+                and "\x00" not in target["body"]
+                and len(target["body"].encode()) <= 6000,
+                "Supply the exact PR title and body.",
+            )
+            effect.update(branch=push["branch"], commit=push["commit"])
+            self.remote_call(self.remote.verify_locked_head, effect)
+        else:
+            raise PublicationError(
+                "Only branch push and pull request creation are supported."
+            )
+        identifier = digest(effect)
+        with closing(self.connect()) as db:
+            db.execute(
+                "INSERT INTO previews (id, effect, changes, branch, preview_request, state) VALUES (?, ?, ?, ?, ?, 'preview')",
+                (
+                    identifier,
+                    json.dumps(effect),
+                    json.dumps(changes),
+                    effect["branch"],
+                    request,
+                ),
+            )
+        return self.report(*self.row(identifier))
+
+    def approve(
+        self, identifier, binding, request, *, ci_disabled, head_locked, guard=None
+    ):
+        validate_binding(binding)
+        row, effect = self.row(identifier)
+        require(
+            {key: effect.get(key) for key in binding} == binding,
+            "Publication owner, enrollment or reviewed evidence changed.",
+        )
+        if row["state"] != "preview":
+            return self.report(row, effect)
+        require(
+            ci_disabled is True
+            and (effect["operation"] != "pr" or head_locked is True),
+            "Confirm CI is disabled and, for PR creation, that the head lock has no bypass actors.",
+        )
+        require(
+            request != row["preview_request"],
+            "Publication requires separate owner approval.",
+        )
+        require(
+            effect["issued"]
+            <= self.clock()
+            < min(effect["issued"] + 300, binding["policy_expires"]),
+            "Publication preview expired.",
+        )
+        changes = json.loads(row["changes"])
+        require(
+            digest(changes) == effect["changes_sha256"],
+            "Stored publication changes differ from the preview.",
+        )
+
+        def claim():
+            if guard is not None:
+                guard(identifier)
+            now = self.clock()
+            require(
+                effect["issued"]
+                <= now
+                < min(effect["issued"] + 300, binding["policy_expires"]),
+                "Publication preview expired.",
+            )
+            with closing(self.connect()) as db:
+                claimed = db.execute(
+                    """
+                    UPDATE previews SET approval_request=?, state='uncertain', changes='{}'
+                    WHERE id=? AND state='preview' AND approval_request IS NULL
+                    AND NOT EXISTS (
+                        SELECT 1 FROM previews WHERE branch=? AND state='uncertain'
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1 FROM previews WHERE preview_request=? OR approval_request=?
+                    )
+                    """,
+                    (request, identifier, effect["branch"], request, request),
+                )
+            require(
+                claimed.rowcount == 1,
+                "Publication already claimed or another effect on these refs is uncertain.",
+            )
+
+        try:
+            operation = (
+                self.remote.push
+                if effect["operation"] == "push"
+                else self.remote.pull_request
+            )
+            receipt = self.remote_call(operation, effect, changes, claim)
+        except Exception:
+            # A written claim is the irreversible boundary. Never retry the write.
+            current = self.row(identifier)
+            if current[0]["state"] == "uncertain":
+                return self.report(*current)
+            raise
+        return self.finish(identifier, receipt)
+
+    def finish(self, identifier, receipt):
+        if receipt is not None:
+            with closing(self.connect()) as db:
+                db.execute(
+                    "UPDATE previews SET state='published', receipt=?, changes='{}' WHERE id=? AND state='uncertain'",
+                    (json.dumps(receipt), identifier),
+                )
+        return self.report(*self.row(identifier))
+
+    def status(self, identifier, owner, bot):
+        row, effect = self.row(identifier)
+        require(
+            (effect["owner"], effect["bot"]) == (owner, bot),
+            "Unknown publication preview.",
+        )
+        if row["state"] == "uncertain":
+            try:
+                reconcile = (
+                    self.remote.find_push
+                    if effect["operation"] == "push"
+                    else self.remote.find_pr
+                )
+                return self.finish(identifier, self.remote_call(reconcile, effect))
+            except (OSError, PublicationError, github_app.QualificationError):
+                pass
+        return self.report(row, effect)
+
+    @staticmethod
+    def report(row, effect):
+        return effect | {
+            "id": row["id"],
+            "status": row["state"],
+            "receipt": json.loads(row["receipt"]) if row["receipt"] else None,
+        }

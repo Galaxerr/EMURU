@@ -65,6 +65,12 @@ REPOSITORY_CONTROLS = {
     REPOSITORY_CONFIRM,
 }
 
+REPOSITORY_PUBLICATION_COMMANDS = {
+    "publish-push",
+    "publish-pr",
+    "publish-approve",
+    "publish-status",
+}
 REPOSITORY_CAPTURE_COMMANDS = {"repository-capture", "repository-capture-new"}
 
 
@@ -512,9 +518,11 @@ def admit_update(update, owner_id, settings, now, bot_username="", bot_id=None):
         if (
             command[1] == "stop"
             or command[1] == "project"
-            and (REPOSITORY_CONTROLS | REPOSITORY_CAPTURE_COMMANDS).intersection(
-                text.split()[1:2]
-            )
+            and (
+                REPOSITORY_CONTROLS
+                | REPOSITORY_CAPTURE_COMMANDS
+                | REPOSITORY_PUBLICATION_COMMANDS
+            ).intersection(text.split()[1:2])
         ) and not repository_origin(msg):
             return None
         entities = [
@@ -762,9 +770,13 @@ class TelegramQueue:
                         "receipt_pending" if needs_receipt else None,
                     ),
                 ).lastrowid
+                fields = msg["text"].split(maxsplit=2)
                 confirms_repository = (
-                    project_control(msg["text"])
-                    and msg["text"].split()[1] == REPOSITORY_CONFIRM
+                    project_control(msg["text"]) and fields[1] == REPOSITORY_CONFIRM
+                ) or (
+                    len(fields) >= 2
+                    and fields[0].split("@")[0] == "/project"
+                    and fields[1] in REPOSITORY_PUBLICATION_COMMANDS
                 )
                 if (
                     receive

@@ -1,0 +1,455 @@
+"""Disposable publisher transport and durable approval tests."""
+
+import time
+
+import pytest
+
+from emuru.projects.github_app import QualificationError
+from emuru.projects.github_transport import ZERO
+from emuru.projects.repository_publication import Publisher
+
+COMMIT = "a" * 40
+BASELINE = "b" * 40
+BINDING = {
+    "attempt": "d" * 32,
+    "evidence": "e" * 64,
+    "baseline": BASELINE,
+    "owner": 12,
+    "bot": 34,
+    "policy": 56,
+    "policy_expires": 4102444800,
+    "seed": None,
+}
+
+
+class Endpoint:
+    name = "project"
+    repository_id = 72
+
+    def __init__(self):
+        self.pushed = 0
+        self.opened = 0
+        self.stale = False
+        self.lost = False
+
+    def prepare_push(self, effect, changes):
+        return {"expected": ZERO, "commit": COMMIT}
+
+    def push(self, effect, changes, claim):
+        if self.stale:
+            raise QualificationError("Publication branch head is stale.")
+        claim()
+        self.pushed += 1
+        if self.lost:
+            raise OSError("response lost")
+        return self.find_push(effect)
+
+    def find_push(self, effect):
+        return {"activity": 123, "actor": "emuru-bot[bot]"} if self.pushed else None
+
+    def verify_locked_head(self, effect):
+        if self.stale:
+            raise QualificationError(
+                "PR head requires active update and deletion restrictions."
+            )
+
+    def pull_request(self, effect, changes, claim):
+        self.verify_locked_head(effect)
+        claim()
+        self.opened += 1
+        if self.lost:
+            raise OSError("response lost")
+        return self.find_pr(effect)
+
+    def find_pr(self, effect):
+        return (
+            {"id": 234, "number": 5, "actor": "emuru-bot[bot]"} if self.opened else None
+        )
+
+
+@pytest.fixture
+def setup(tmp_path):
+    remote = Endpoint()
+    return Publisher(tmp_path, remote), remote, tmp_path
+
+
+def push_preview(publisher):
+    return publisher.preview(
+        BINDING,
+        {"operation": "push", "branch": "publication/fixture"},
+        {"app.py": "pass\n"},
+        "request-1",
+    )
+
+
+def approve(publisher, preview, request="request-2"):
+    return publisher.approve(
+        preview["id"],
+        BINDING,
+        request,
+        ci_disabled=True,
+        head_locked=preview["operation"] == "pr",
+    )
+
+
+def test_push_and_pr_require_separate_approvals_and_reconcile_after_restart(setup):
+    publisher, endpoint, state = setup
+    push = push_preview(publisher)
+    assert push["commit"] == COMMIT
+    endpoint.lost = True
+    assert approve(publisher, push)["status"] == "uncertain"
+    assert endpoint.pushed == 1
+
+    restarted = Publisher(state, endpoint)
+    assert restarted.status(push["id"], 12, 34)["status"] == "published"
+    assert approve(restarted, push)["status"] == "published"
+    assert endpoint.pushed == 1
+
+    pr = restarted.preview(
+        BINDING,
+        {
+            "operation": "pr",
+            "push": push["id"],
+            "base": "main",
+            "title": "Reviewed",
+            "body": "Exact\ntext",
+        },
+        {},
+        "request-3",
+    )
+    assert endpoint.opened == 0
+    with pytest.raises(ValueError):
+        approve(restarted, pr, "request-3")
+    assert approve(restarted, pr, "request-4")["status"] == "uncertain"
+    assert Publisher(state, endpoint).status(pr["id"], 12, 34)["receipt"]["number"] == 5
+    assert endpoint.opened == 1
+
+
+@pytest.mark.parametrize(
+    "mutation", ["bad-evidence", "bad-owner", "no-ci", "stale", "expired"]
+)
+def test_publication_refuses_changed_or_stale_authority(setup, monkeypatch, mutation):
+    publisher, endpoint, _ = setup
+    preview = push_preview(publisher)
+    binding = BINDING.copy()
+    ci_disabled = mutation != "no-ci"
+    if mutation == "bad-evidence":
+        binding["evidence"] = "f" * 64
+    if mutation == "bad-owner":
+        binding["owner"] += 1
+    if mutation == "stale":
+        endpoint.stale = True
+    if mutation == "expired":
+        monkeypatch.setattr(publisher, "clock", lambda: time.time() + 3600)
+    with pytest.raises((ValueError, QualificationError)):
+        publisher.approve(
+            preview["id"],
+            binding,
+            "request-2",
+            ci_disabled=ci_disabled,
+            head_locked=False,
+        )
+    assert endpoint.pushed == 0
+
+
+def test_workflow_and_ref_substitution_are_refused(setup):
+    publisher, endpoint, _ = setup
+    for branch, paths in (
+        ("refs/tags/fixture", {"app.py": "pass"}),
+        ("publication/fixture", {".github/workflows/build.yml": "bad"}),
+    ):
+        with pytest.raises(ValueError):
+            publisher.preview(
+                BINDING, {"operation": "push", "branch": branch}, paths, "request-1"
+            )
+    assert not endpoint.pushed
+
+
+@pytest.mark.parametrize("scenario", ["existing", "empty", "protected", "race"])
+def test_disposable_git_ref_and_bot_attribution(tmp_path, monkeypatch, scenario):
+    import os
+    import subprocess
+    from contextlib import nullcontext
+
+    from emuru.projects import github_app
+    from emuru.projects.github_transport import BOT_EMAIL, GitHub
+
+    work, remote, state = (tmp_path / d for d in ("work", "origin.git", "state"))
+    work.mkdir()
+    state.mkdir()
+    sentinel = "personal-credential-must-not-leak"
+    monkeypatch.setenv("GH_TOKEN", sentinel)
+    monkeypatch.setenv("SSH_AUTH_SOCK", sentinel)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "0")
+    run = subprocess.run
+
+    def git(*args, cwd=work):
+        return (
+            run(
+                ("/usr/bin/git", *args),
+                cwd=cwd,
+                check=True,
+                capture_output=True,
+                env={
+                    "PATH": "/usr/bin:/bin",
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CONFIG_GLOBAL": "/dev/null",
+                },
+            )
+            .stdout.decode()
+            .strip()
+        )
+
+    git("init", "-q", "-b", "main")
+    seed = None
+    if scenario == "empty":
+        (work / "README.md").write_text("# fixture\n")
+        git("add", "README.md")
+        git(
+            "-c",
+            "user.name=EMURU",
+            "-c",
+            "user.email=emuru@localhost",
+            "commit",
+            "-qm",
+            "Initialize local project",
+        )
+        seed = {
+            "repository": "fixture",
+            "commit": git("cat-file", "commit", "HEAD") + "\n",
+        }
+        git("init", "--bare", "-q", str(remote))
+    else:
+        (work / "app.py").write_text("before\n")
+        (work / ".gitattributes").write_text("app.py filter=untrusted\n")
+        git("add", "app.py", ".gitattributes")
+        git(
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "-qm",
+            "baseline",
+        )
+        git("clone", "-q", "--bare", str(work), str(remote))
+    baseline = git("rev-parse", "HEAD")
+    git("config", "credential.helper", f"!{sentinel}", cwd=remote)
+
+    traces = []
+    app_secret = "fixture_app_secret"
+
+    def isolated(args, **kwargs):
+        env = kwargs["env"] | {"GIT_ALLOW_PROTOCOL": "file"}
+        assert sentinel not in repr(env) + repr(args)
+        assert app_secret not in repr(env) + repr(args)
+        with open(f"/proc/self/fd/{kwargs['pass_fds'][0]}", "rb") as config:
+            assert b"extraHeader = Authorization: Basic" in config.read()
+        traces.append(args)
+        return run(args, **(kwargs | {"env": env}))
+
+    monkeypatch.setattr(subprocess, "run", isolated)
+
+    def endpoint(method, path, *, bearer, body, status):
+        assert (
+            method == "GET" and bearer == app_secret and body is None and status == 200
+        )
+        if "/rules/branches/" in path:
+            return [{"type": "update"}] if scenario == "protected" else []
+        assert "/activity?" in path
+        return [
+            {
+                "id": 42,
+                "before": ZERO,
+                "after": git("rev-parse", "refs/heads/publication/fixture", cwd=remote),
+                "ref": "refs/heads/publication/fixture",
+                "push_type": "branch_creation",
+                "pushed_at": "2099-01-01T00:00:00Z",
+                "pusher": {"id": github_app.BOT_ID, "login": github_app.BOT},
+            }
+        ]
+
+    transport = GitHub("project", 72, request=endpoint)
+    transport.url = remote.as_uri()
+    monkeypatch.setattr(transport, "token", lambda operation: nullcontext(app_secret))
+    publisher = Publisher(state, transport)
+    binding = BINDING | {"baseline": baseline, "seed": seed}
+    preview = publisher.preview(
+        binding,
+        {"operation": "push", "branch": "publication/fixture"},
+        {"app.py": "after\n"},
+        "request-1",
+    )
+    assert git("for-each-ref", "--format=%(refname)", cwd=remote) == (
+        "" if scenario == "empty" else "refs/heads/main"
+    )
+
+    def race(_):
+        if scenario == "race":
+            git("update-ref", "refs/heads/publication/fixture", baseline, cwd=remote)
+
+    if scenario == "protected":
+        with pytest.raises(QualificationError, match="protected branch"):
+            publisher.approve(
+                preview["id"],
+                binding,
+                "request-2",
+                ci_disabled=True,
+                head_locked=False,
+                guard=race,
+            )
+        assert not any("push" in args for args in traces)
+        return
+    result = publisher.approve(
+        preview["id"],
+        binding,
+        "request-2",
+        ci_disabled=True,
+        head_locked=False,
+        guard=race,
+    )
+    if scenario == "race":
+        assert result["status"] == "uncertain"
+        assert (
+            git("rev-parse", "refs/heads/publication/fixture", cwd=remote) == baseline
+        )
+        assert len([args for args in traces if "push" in args]) == 1
+        return
+    assert result["receipt"] == {"activity": 42, "actor": github_app.BOT}
+    commit = preview["commit"]
+    assert git("rev-parse", "refs/heads/publication/fixture", cwd=remote) == commit
+    assert git(
+        "show", "-s", "--format=%P%n%an <%ae>%n%cn <%ce>", commit, cwd=remote
+    ).splitlines() == [
+        baseline,
+        f"{github_app.BOT} <{BOT_EMAIL}>",
+        f"{github_app.BOT} <{BOT_EMAIL}>",
+    ]
+    assert git("show", f"{commit}:app.py", cwd=remote) == "after"
+    assert len([args for args in traces if "push" in args]) == 1
+    assert not os.path.exists(work / sentinel)
+
+
+def test_unconfirmed_token_revocation_fences_fresh_approval_across_restart(
+    setup, monkeypatch
+):
+    from emuru.projects.github_app import TokenRevocationError
+
+    publisher, endpoint, state = setup
+    push = push_preview(publisher)
+    expires = time.time() + 100
+
+    def revoke_failed(effect, changes, claim):
+        raise TokenRevocationError(expires)
+
+    monkeypatch.setattr(endpoint, "push", revoke_failed)
+    with pytest.raises(TokenRevocationError):
+        approve(publisher, push)
+    restarted = Publisher(state, endpoint)
+    with pytest.raises(ValueError, match="credentials are fenced"):
+        approve(restarted, push)
+    assert endpoint.pushed == 0
+
+
+@pytest.mark.parametrize(
+    "defect", ["unlocked", "allow-fetch", "stale", "lost", "actor"]
+)
+def test_pr_transport_requires_locked_exact_head_and_reconciles_exact_actor(
+    monkeypatch, defect
+):
+    from contextlib import nullcontext
+    from datetime import UTC, datetime
+    from urllib.parse import parse_qs, urlsplit
+
+    from emuru.projects import github_app, github_transport
+
+    payload = {
+        "head": "publication/fixture",
+        "base": "main",
+        "title": "Reviewed fix",
+        "body": "exact\nbody",
+        "maintainer_can_modify": False,
+    }
+    row = {
+        "id": 100,
+        "number": 1,
+        "head": {"ref": payload["head"], "sha": COMMIT, "repo": {"id": 72}},
+        "base": {"ref": payload["base"], "repo": {"id": 72}},
+        "title": payload["title"],
+        "body": payload["body"],
+        "user": {"id": github_app.BOT_ID, "login": github_app.BOT},
+        "created_at": datetime.now(UTC).isoformat(),
+    }
+    accepted = False
+    token_scopes = []
+
+    def endpoint(method, path, *, bearer, body, status):
+        nonlocal accepted
+        if "/rules/branches/" in path:
+            assert bearer == "read"
+            if defect == "unlocked":
+                return [{"type": "deletion"}]
+            return [
+                {
+                    "type": "update",
+                    "parameters": {
+                        "update_allows_fetch_and_merge": defect == "allow-fetch"
+                    },
+                },
+                {"type": "deletion"},
+            ]
+        if method == "GET":
+            params = parse_qs(urlsplit(path).query)
+            assert params == {
+                "state": ["all"],
+                "head": ["Galaxerr:publication/fixture"],
+                "base": ["main"],
+            }
+            return [row] if accepted else []
+        assert path == "/repos/Galaxerr/project/pulls" and method == "POST"
+        assert bearer == "pr" and status == 201 and body == payload
+        accepted = True
+        if defect == "lost":
+            raise OSError("disposable response lost")
+        if defect == "actor":
+            row["user"]["id"] = 99
+        return row
+
+    remote = github_transport.GitHub("project", 72, request=endpoint)
+    monkeypatch.setattr(github_transport, "isolated_git", lambda *_: nullcontext(None))
+
+    def token(operation):
+        token_scopes.append(operation)
+        return nullcontext(operation)
+
+    monkeypatch.setattr(remote, "token", token)
+    monkeypatch.setattr(
+        remote,
+        "head",
+        lambda _, branch: BASELINE if branch == "main" or defect == "stale" else COMMIT,
+    )
+    effect = {
+        "branch": payload["head"],
+        "base": payload["base"],
+        "title": payload["title"],
+        "body": payload["body"],
+        "commit": COMMIT,
+        "issued": int(time.time()),
+    }
+    claimed = []
+
+    def claim():
+        assert not claimed
+        claimed.append(True)
+
+    with pytest.raises((QualificationError, OSError)):
+        remote.pull_request(effect, {}, claim)
+    assert accepted == (defect in {"lost", "actor"})
+    assert bool(claimed) == accepted
+    if accepted:
+        assert remote.find_pr(effect) == (
+            {"number": 1, "id": 100, "actor": github_app.BOT}
+            if defect == "lost"
+            else None
+        )
+        assert token_scopes[-1] == "pr-read"

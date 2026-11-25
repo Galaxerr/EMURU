@@ -35,6 +35,7 @@ BUILD_FILES = (
     "infra/docker/coder.compose.yaml",
     "infra/docker/restricted-coder.compose.yaml",
     "infra/docker/repository-dispatch.compose.yaml",
+    "infra/docker/publication.compose.yaml",
     "infra/docker/deployment-lock.json",
     "tests/fixtures/hermes-vault",
     "tests/telegram/native_session_case.py",
