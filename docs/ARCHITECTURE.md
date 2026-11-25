@@ -5,7 +5,7 @@ stdio MCP, and accepts owner-private Telegram text. Markdown is durable knowledg
 native sessions are conversation history. Neither trains model weights.
 
 Current milestone is **v0.6.0 / M9**. The
-[release acceptance record](releases/v0.6.0-acceptance.md) lists the technical
+[release acceptance record](releases/v0.6.1-implementation.md#v060-acceptance-record) lists the technical
 and live results, the owner's acceptance, and the qualified source and image.
 
 ```text
@@ -50,7 +50,7 @@ when their Docker client dies. No model capability is qualified by this mileston
 The inherited M4 coding path is qualified on disposable data. Native Hermes
 inference exposes exactly `coder_read`, `coder_write` and `coder_check`. A separate
 trusted host dispatcher controls disposable offline check containers. Approval does not establish runtime security or compatibility. The
-[release acceptance record](releases/v0.6.0-acceptance.md#acceptance-criteria) records actual evidence.
+[release acceptance record](releases/v0.6.1-implementation.md#acceptance-criteria) records actual evidence.
 
 The controller exports approved committed UTF-8 files under their original paths.
 The task workspace has no Git metadata, branch, commit or task HEAD. Mediated
@@ -268,6 +268,6 @@ README-only edits change image provenance even when runtime code is unchanged.
 Re-verify the image/source pair for a future build or deployment; do not relabel an
 old image. Keep private runtime state, histories, credentials and real notes out of Git.
 
-The [v0.6.0 acceptance record](releases/v0.6.0-acceptance.md) records the release gates.
+The [v0.6.0 acceptance record](releases/v0.6.1-implementation.md#v060-acceptance-record) records the release gates.
 Permanent-host setup, encrypted backup/restore, migration, operational recovery,
 cutover and reboot evidence belong to the [deployment backlog](deployment-backlog.md).

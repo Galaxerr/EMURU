@@ -9,7 +9,7 @@ verified result capture. Continue existing projects in dependency
 order through bounded, owner-approved batches. One coder and one independent
 reviewer run at a time. Each verified result capture requires separate approval.
 
-The [release acceptance record](docs/releases/v0.6.0-acceptance.md) lists
+The [release acceptance record](docs/releases/v0.6.1-implementation.md#v060-acceptance-record) lists
 the technical and live evidence, owner acceptance, and candidate identities.
 Verify the source fingerprint and matching image before deployment.
 
@@ -79,7 +79,7 @@ candidate does not enable automatic local inference.
 
 The v0.6.0 disposable qualification used six Groq Free-plan requests for one
 synthetic coding task and independent review. Authenticated private Telegram
-capture and exact application passed. See [live qualification](docs/releases/v0.6.0-acceptance.md#live-qualification).
+capture and exact application passed. See [live qualification](docs/releases/v0.6.1-implementation.md#live-qualification).
 
 For a **new installation**, follow [container deployment](docs/RUNBOOK.md#container-deployment)
 to select the route, initialize private state and install guidance. Existing
@@ -135,7 +135,7 @@ runtime, gateway, lifecycle and rollback without a live Telegram poller.
 
 - [RUNBOOK](docs/RUNBOOK.md): setup, daily operation and troubleshooting.
 - [ARCHITECTURE](docs/ARCHITECTURE.md): repository map, state and safety boundaries.
-- [v0.6.0 release acceptance](docs/releases/v0.6.0-acceptance.md): technical
+- [v0.6.0 release acceptance](docs/releases/v0.6.1-implementation.md#v060-acceptance-record): technical
   and live qualification, owner acceptance and release gates.
 - [Milestone roadmap](docs/plans/EMURU-v0.6.0-implementation-plan.md): M1–M9 design and acceptance criteria.
 - [Deployment backlog](docs/deployment-backlog.md): future permanent-host setup and recovery tooling.

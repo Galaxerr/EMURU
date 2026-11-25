@@ -6,7 +6,7 @@ with [README](../README.md). Permanent-host certification is tracked separately 
 [the deployment backlog](deployment-backlog.md).
 
 Current milestone is **v0.6.0 / M9**. Execution remains opt-in and disabled by
-default. See the [release acceptance record](releases/v0.6.0-acceptance.md) for
+default. See the [release acceptance record](releases/v0.6.1-implementation.md#v060-acceptance-record) for
 qualified identities, hosted CI, genuine capture evidence and release gates.
 Package version `0.6.0` changes image provenance. Verify the matching
 source/image pair before deploying this checkout.
@@ -36,7 +36,7 @@ histories, vault bindings and deployment metadata. If state already exists, use
    Groq is the picker's development candidate default. Use
    `--provider groq --primary openai/gpt-oss-120b`; use `--provider ollama`
    explicitly for the previous cloud route. See the bounded qualification and
-   remaining limits in [release acceptance](releases/v0.6.0-acceptance.md).
+   remaining limits in [release acceptance](releases/v0.6.1-implementation.md#v060-acceptance-record).
    Keep the
    key exclusively in the owner-owned mode-0600 workspace `.env`. Groq launch
    uses a temporary mode-0600 secret on verified `/dev/shm` tmpfs, mounted only
@@ -667,7 +667,7 @@ It requires Docker, pinned infrastructure images and a built acceptance image
 (`emuru:latest` or `EMURU_TEST_IMAGE`); see [CI](../.github/workflows/ci.yml) for preparation.
 It owns the native suite and wake/update/rollback drill; do not also run `wake-check.py`
 in the same pass. Live provider checks are opt-in. See the
-[release acceptance record](releases/v0.6.0-acceptance.md) for qualification and
+[release acceptance record](releases/v0.6.1-implementation.md#v060-acceptance-record) for qualification and
 candidate identities.
 MCP integration tests need local socket IPC; sandbox `EPERM` requires a permitted
 rerun, not increased timeouts or skipped tests.
