@@ -44,10 +44,16 @@ CASES = {
     3: (FOLLOWUP, ["repo"], "resolved"),
     4: ("Fix unknown's parser", ["unknown"], "unknown"),
     5: ("Fix either repo or beta", ["repo", "beta"], "ambiguous"),
-    6: (PASTED, [], "resolved"),
+    6: (PASTED, None, None),
     7: ("Fix repo now", ["repo"], "unavailable"),
     8: ("Fix the parser", [], "resolved"),
-    9: ("Fix missing's parser", [], "resolved"),
+    9: ("Fix missing's parser", ["repo"], "unknown"),
+    10: ("Edit repo's private.py", ["repo"], "resolved"),
+    11: ("Push repo to GitHub", ["repo"], "resolved"),
+}
+PROPOSED = {
+    10: SCOPE | {"read": ["app.py", "private.py"], "write": ["private.py"]},
+    11: SCOPE | {"operations": ["check", "edit", "push"]},
 }
 
 
@@ -212,11 +218,11 @@ async def qualify(home):
             elif len(tool_results) == 1 and expected == "resolved":
                 assert tool_results[-1]["status"] == expected, tool_results
                 assert tool_results[-1]["allowed_scope"] == SCOPE
-                call = (admission.PREPARE, SCOPE)
+                call = (admission.PREPARE, PROPOSED.get(active, SCOPE))
             else:
                 call = None
                 assert [result["status"] for result in tool_results] == (
-                    ["resolved", "prepared"]
+                    ["resolved", "refused" if active == 11 else "prepared"]
                     if expected == "resolved"
                     else [expected]
                     if expected
@@ -361,58 +367,22 @@ async def qualify(home):
                 "entities": [{"type": "blockquote", "offset": 0, "length": len(text)}]
             }
             await turn(uid, text, **(entity if uid == 7 else {}))
-        assert not any(event[0] == "head" for event in events)
-        records = supervisor_lifecycle.snapshot(home)
-        assert not any(row["kind"] == repository_intent.KIND for row in records)
-        confirmations = {
-            uid: contents.splitlines()[-1]
-            for operation, uid, *detail in events
-            if operation == "send"
-            and (contents := detail[0]).startswith("Confirm repository work in repo.")
-        }
-        assert sorted(confirmations) == [3, 6, 8, 9]
-        await turn(101, "/project repository-status 6")
-        assert any(
-            event[0] == "send"
-            and event[1] == 101
-            and event[2].splitlines()[-1] == confirmations[6]
-            for event in events
-        )
-        await turn(
-            102, confirmations[6][:-1] + ("1" if confirmations[6][-1] == "0" else "0")
-        )
-        assert not any(event[0] == "head" for event in events)
-        append = supervisor._append
-
-        def fail_after_card(folder, records, size, value, **kwargs):
-            if value["kind"] == repository_intent.KIND:
-                raise OSError("synthetic outage after card creation")
-            return append(folder, records, size, value, **kwargs)
-
-        supervisor._append = fail_after_card
-        try:
-            await turn(103, confirmations[3], terminal="failed")
-        finally:
-            supervisor._append = append
-        assert not any(
-            row["kind"] == repository_intent.KIND
-            for row in supervisor_lifecycle.snapshot(home)
-        )
-        await turn(104, confirmations[3])
-        await turn(108, confirmations[8])
-        await turn(109, confirmations[3])
         assert [event for event in events if event[0] == "head"] == [
-            ("head", 103, "repo"),
-            ("head", 104, "repo"),
-            ("head", 108, "repo"),
+            ("head", 3, "repo"),
+            ("head", 8, "repo"),
         ]
-        intents = [
-            row
-            for row in supervisor_lifecycle.snapshot(home)
-            if row["kind"] == repository_intent.KIND
-        ]
+        records = supervisor_lifecycle.snapshot(home)
+        intents = [row for row in records if row["kind"] == repository_intent.KIND]
         assert [row["intent"]["goal"] for row in intents] == [FOLLOWUP, CASES[8][0]]
-        assert [row["confirmation"]["update"] for row in intents] == [104, 108]
+        assert not any(row["kind"] == repository_intent.PREVIEW for row in records)
+        for intent in intents:
+            uid = intent["intent"]["update"]
+            assert "confirmation" not in intent
+            sent = [event[2] for event in events if event[:2] == ("send", uid)]
+            assert sent == [
+                f"Request {uid} received.",
+                f"Planning repository attempt {intent['attempt']}.",
+            ]
         assert len({row["native_session"] for row in intents}) == 1
         transcript = runner.session_store.load_transcript(intents[0]["native_session"])
         anchors = {
@@ -423,8 +393,9 @@ async def qualify(home):
             if row["role"] == "user"
         }
         assert {2, 3, 8} <= anchors and 7 not in anchors
-        for uid in (4, 5):
+        for uid in (4, 5, 9):
             assert ("send", uid, "Choose one enrolled repository: repo.") in events
+        assert ("send", 10, admission.REFUSAL) in events
         print(
             json.dumps(
                 {
@@ -433,13 +404,10 @@ async def qualify(home):
                     "known_followup_and_implicit_default": [
                         r["intent"]["update"] for r in intents
                     ],
-                    "no_source_probe": sorted(CASES),
-                    "confirmed_before_source_probe": [
-                        row["confirmation"]["update"] for row in intents
-                    ],
-                    "model_mistakes_contained": [6, 9],
-                    "preview_recovered_by_request_number": 6,
-                    "interrupted_card_handoff_recovered": [103, 104],
+                    "no_source_probe": sorted(set(CASES) - {3, 8}),
+                    "owner_requests_per_attempt": 1,
+                    "intermediate_approvals": 0,
+                    "operator_commands_per_attempt": 0,
                     "model_calls": sum(event[0] == "model" for event in events),
                 }
             )

@@ -195,7 +195,9 @@ def confirmation_message(value):
     )
 
 
-def stage(home, vault, intent, plan, *, policy_generation, native_session, deadline):
+def admit(
+    home, vault, root, intent, plan, *, policy_generation, native_session, deadline
+):
     verified = intake(
         home,
         vault,
@@ -205,15 +207,20 @@ def stage(home, vault, intent, plan, *, policy_generation, native_session, deadl
         intent["request"],
         intent["update"],
     )
-    if verified != intent or type(plan) is not dict or set(plan) != PLAN:
+    if (
+        verified != intent
+        or type(plan) is not dict
+        or set(plan) != PLAN
+        or not authority._scope(plan["scope"])
+    ):
         raise ValueError(
-            "Repository preview must select one enrolled repository and task scope."
+            "Repository intent must select one enrolled repository and task scope."
         )
     attempt = hashlib.sha256(("repository:" + intent["request"]).encode()).hexdigest()[
         :32
     ]
     value = {
-        "kind": PREVIEW,
+        "kind": KIND,
         "repository": plan["repository"],
         "scope": plan["scope"],
         "attempt": attempt,
@@ -223,28 +230,18 @@ def stage(home, vault, intent, plan, *, policy_generation, native_session, deadl
     }
     with supervisor._locked(home, write=True) as (parent, size, marker):
         records, size = supervisor._records(parent, size, marker)
-        require_admission(records)
-        policy = authority._active(records, value["repository"])
-        if (
-            not policy
-            or time.time() >= policy["expires"]
-            or time.monotonic() >= deadline
-        ):
-            raise ValueError("Repository authority expired before preview.")
-        # The final digest has the same length once journal headers are attached.
-        if len(confirmation_message(value)) > 3500:
+        if time.monotonic() >= deadline or value["scope"]["providers"] != [
+            os.environ.get("EMURU_REPOSITORY_PROVIDER")
+        ]:
             raise ValueError(
-                "Repository confirmation exceeds Telegram's preview limit."
+                "Repository deadline or provider changed before admission."
             )
-        record, _ = supervisor._append(
-            Path(home) / "emuru-projects/supervisor", records, size, value
-        )
-    return confirmation_message(record)
+        _admit(home, root, records, size, value)
+    return f"Planning repository attempt {attempt}."
 
 
 def confirm(home, vault, root, text, owner, bot, request, update):
     """Only a fresh original private owner command can promote a preview."""
-    from emuru.projects.board import repository_card, require_repository_card
     from emuru.projects.supervisor_controls import authenticate
 
     if not authority._token(request, "[0-9a-f]{32}"):
@@ -282,10 +279,6 @@ def confirm(home, vault, root, text, owner, bot, request, update):
             )
         if any(r["kind"] == KIND and r["attempt"] == attempt for r in records):
             return message
-        require_admission(records)
-        policy = authority._active(records, preview["repository"])
-        if not policy or time.time() >= policy["expires"]:
-            raise ValueError("Repository enrollment expired or was revoked.")
         if preview["scope"]["providers"] != [
             os.environ.get("EMURU_REPOSITORY_PROVIDER")
         ]:
@@ -302,25 +295,33 @@ def confirm(home, vault, root, text, owner, bot, request, update):
                 "preview": digest(preview),
             },
         }
-        validate_record(
-            value | {"schema": 1, "generation": len(records) + 1, "previous": None},
-            records,
-            before_card=True,
-        )
-        value["baseline"] = selected_head(home, policy)
-        if time.time() >= policy["expires"]:
-            raise ValueError("Repository authority expired before admission.")
-        try:
-            value["task"] = repository_card(home, root, value)
-            require_repository_card(home, value)
-            supervisor._append(
-                Path(home) / "emuru-projects/supervisor", records, size, value
-            )
-        except (ValueError, OSError, sqlite3.Error) as error:
-            raise OSError(
-                "Repository card or intent persistence is uncertain."
-            ) from error
+        _admit(home, root, records, size, value)
     return message
+
+
+def _admit(home, root, records, size, value):
+    from emuru.projects.board import repository_card, require_repository_card
+
+    require_admission(records)
+    validate_record(
+        value | {"schema": 1, "generation": len(records) + 1, "previous": None},
+        records,
+        before_card=True,
+    )
+    policy = authority._active(records, value["repository"])
+    if time.time() >= policy["expires"]:
+        raise ValueError("Repository enrollment expired.")
+    value["baseline"] = selected_head(home, policy)
+    if time.time() >= policy["expires"]:
+        raise ValueError("Repository authority expired before admission.")
+    try:
+        value["task"] = repository_card(home, root, value)
+        require_repository_card(home, value)
+        supervisor._append(
+            Path(home) / "emuru-projects/supervisor", records, size, value
+        )
+    except (ValueError, OSError, sqlite3.Error) as error:
+        raise OSError("Repository card or intent persistence is uncertain.") from error
 
 
 def materialize(home, provider):

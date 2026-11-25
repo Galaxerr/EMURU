@@ -169,10 +169,10 @@ class RepositoryAdmission:
         self.plan = {"repository": self.selected[0], "scope": scope}
         return {
             "status": "prepared",
-            "message": "The gateway will show the owner this plan for confirmation before repository access.",
+            "message": "The gateway will check the plan against standing repository authority.",
         }
 
-    def commit(self, deadline):
+    def commit(self, root, deadline):
         if self.plan is None:
             return self.choice if not self.other_tool else None
         if time.monotonic() >= deadline:
@@ -180,9 +180,10 @@ class RepositoryAdmission:
         home, vault, *_ = self.owner_turn
         try:
             intent = repository_intent.intake(*self.owner_turn)
-            return repository_intent.stage(
+            return repository_intent.admit(
                 home,
                 vault,
+                root,
                 intent,
                 self.plan,
                 policy_generation=self.selected[1],

@@ -1,16 +1,24 @@
 """Offline owner admission, journal replay, narrowing, and revocation."""
 
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
+from emuru.projects import (
+    board,
+    repository_admission,
+    repository_intent,
+    supervisor,
+    supervisor_controls,
+    supervisor_lifecycle,
+)
 from emuru.projects import repository_authority as authority
-from emuru.projects import supervisor, supervisor_controls, supervisor_lifecycle
 from emuru.projects.scout import digest
 from emuru.telegram.queue import TelegramQueue, load_telegram_settings
-from emuru.vault.mutations import begin_request, finish_request
+from emuru.vault.mutations import begin_request, finish_request, journal
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPE = {
@@ -116,6 +124,77 @@ def test_only_direct_durable_owner_control_can_enroll(authority_profile):
     with pytest.raises(ValueError, match="incompatible"):
         supervisor_lifecycle.check_compatible(home, home)
     supervisor_lifecycle.check_compatible(home, ROOT)
+
+
+def test_standing_repository_admission(authority_profile, monkeypatch):
+    home, queue, binding = authority_profile
+    assert "enrolled" in control(
+        home, queue, 1, update(queue, 1, enroll(queue, binding))
+    )
+    monkeypatch.setenv("EMURU_REPOSITORY_PROVIDER", "approved")
+    effects = []
+
+    def head(home, policy):
+        effects.append(policy["repository"])
+        return "a" * 40
+
+    monkeypatch.setattr(repository_intent, "selected_head", head)
+    monkeypatch.setattr(board, "repository_card", lambda *_: "t_abcd")
+    monkeypatch.setattr(board, "require_repository_card", lambda *_: None)
+
+    for uid, goal, scope in (
+        (2, "Edit private.py in repo", SCOPE | {"read": ["app.py", "private.py"]}),
+        (3, "Push repo", SCOPE | {"operations": ["check", "edit", "push"]}),
+        (4, "Fix total in repo", SCOPE),
+    ):
+        payload = update(queue, uid, goal)
+        assert queue.stage(7, [payload], receive=True) == ["queued"]
+        assert queue.claim(7) is None
+        receipt = queue.claim_receipt(7)
+        queue.finish_receipt(receipt["sequence"], delivered=True)
+        row = queue.claim(7)
+        vault = home / "vault"
+        request, _ = begin_request(home, vault, 42, 7, uid, goal, fresh=True)
+        with journal(home) as db:
+            db.execute(
+                "INSERT INTO active_request VALUES (1,?,?,?,?)",
+                (request, str(queue.path), 7, uid),
+            )
+            db.commit()
+        admission = repository_admission.RepositoryAdmission(
+            home, vault, goal, 42, 7, request, uid
+        )
+        admission.bind_history((), "synthetic-session")
+        assert admission.resolve(["repo"], "current")["status"] == "resolved"
+        prepared = admission.prepare(scope)
+        deadline = time.monotonic() + 10
+        result = admission.commit(ROOT, deadline)
+        if uid == 4:
+            assert prepared["status"] == "prepared"
+            assert result.startswith("Planning repository attempt ")
+            assert admission.commit(ROOT, deadline) == repository_admission.REFUSAL
+        else:
+            assert not effects
+            if uid == 3:
+                assert prepared["status"] == "refused" and result is None
+            else:
+                assert result == repository_admission.REFUSAL
+        with journal(home) as db:
+            db.execute("DELETE FROM active_request")
+            db.commit()
+        finish_request(home, request)
+        queue.finish(row["sequence"], True)
+        assert queue.stage(7, [payload], receive=True) == ["completed"]
+
+    assert effects == ["repo"]
+    records = supervisor_lifecycle.snapshot(home)
+    assert [record["kind"] for record in records] == [
+        "repository-policy",
+        repository_intent.KIND,
+    ]
+    assert records[-1]["intent"]["update"] == 4
+    assert records[-1]["baseline"] == "a" * 40
+    assert "confirmation" not in records[-1]
 
 
 def test_reservations_are_narrow_atomic_and_fenced_by_revocation(authority_profile):

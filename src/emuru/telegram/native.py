@@ -837,7 +837,7 @@ class NativeTelegram:
                 if not turn.failed and not any("proposal_id" in p for p in previews):
                     turn.buffering = False
                     result = (
-                        admission.commit(turn.deadline)
+                        admission.commit(self.root, turn.deadline)
                         if admission is not None
                         else None
                     )
