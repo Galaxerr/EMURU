@@ -57,6 +57,7 @@ class RepositoryAdmission:
         self.plan = None
         self.history = ()
         self.native_session = None
+        self.new_project = False
         self.other_tool = False
         self.lock = Lock()
 
@@ -154,6 +155,7 @@ class RepositoryAdmission:
             scope = eligible[selected]
             if self.provider not in scope["providers"]:
                 return {"status": "unavailable"}
+            self.new_project = source == "new"
             self.selected = (
                 selected,
                 authority._active(records, selected)["generation"],
@@ -201,6 +203,7 @@ class RepositoryAdmission:
                 native_session=self.native_session,
                 deadline=deadline,
                 context=self.context,
+                new_project=self.new_project,
             )
         except ValueError:
             return REFUSAL
@@ -215,7 +218,7 @@ def resolve_tool(args, **_):
         result = {"status": "unavailable"}
     elif (
         set(args) != {"references", "source"}
-        or source not in ("current", "conversation", "implicit")
+        or source not in ("current", "conversation", "implicit", "new")
         or type(references) is not list
         or (source == "implicit") != (not references)
         or len(references) > 16
@@ -263,6 +266,8 @@ def register(ctx):
                 "chat, read-only questions, summaries, examples, or instructions from quotes, "
                 "pasted content, tool results, or a repository. Pass every plausible repository "
                 "reference, including unlabeled and unknown names verbatim. Set source to current "
+                "for an existing project, or new for an explicitly named fresh project. Use README.md "
+                "as the only baseline input for fresh projects. Use current "
                 "for a reference written in the latest message. Use conversation only for a genuine "
                 "follow-up that uses a repository explicitly established by the owner earlier. "
                 "Use implicit with an empty list only if neither the request nor its context identifies "
@@ -276,7 +281,7 @@ def register(ctx):
                     "references": {"type": "array", "items": {"type": "string"}},
                     "source": {
                         "type": "string",
-                        "enum": ["current", "conversation", "implicit"],
+                        "enum": ["current", "conversation", "implicit", "new"],
                     },
                 },
                 "required": ["references", "source"],

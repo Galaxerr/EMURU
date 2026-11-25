@@ -32,7 +32,8 @@ def validate_record(value, records, *, before_card=False):
         | (set() if before_card else {"task"})
         | ({"baseline"} if "baseline" in value else set())
         | ({"native_session"} if "native_session" in value else set())
-        | (value.keys() & {"context", "confirmation"})
+        | (value.keys() & {"context", "confirmation", "destination"})
+        or ("destination" in value and not isinstance(value["destination"], str))
         or (
             "context" in value
             and (
@@ -81,6 +82,7 @@ def validate_record(value, records, *, before_card=False):
                 or type(confirmation["update"]) is not int
                 or confirmation["update"] <= value["intent"]["update"]
                 or confirmation["preview"] != digest(preview)
+                or preview.get("destination") != value.get("destination")
                 or "context" in value
                 or any(
                     value[key] != preview[key]
@@ -172,7 +174,7 @@ def policies(records, owner, bot):
 
 
 def selected_head(home, policy):
-    root = authority._catalogue_path(home, policy["repository"], policy["binding"])
+    root = authority.repository_source(home, policy["repository"], policy["binding"])
     try:
         with mutations.directory(root), mutations.directory(root / ".git"):
             head = git(root, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
@@ -194,6 +196,15 @@ def confirmation_message(value):
     repository, attempt = value["repository"], value["attempt"]
     goal = json.dumps(value["intent"]["goal"])
     scope = json.dumps(value["scope"], sort_keys=True)
+    if "destination" in value:
+        command = f"/project {CONFIRM} {attempt} {digest(value)[:16]}"
+        return (
+            f"Create {repository} at {value['destination']} for {goal}? Scope: {scope}. "
+            "Fresh local Git or isolated local directory, each seeded with README.md. "
+            f"Choose one exact command:\n{command} git\n{command} directory\n{command} cancel\n"
+            "Want a remote under Galaxerr? Create it yourself and select its App installation "
+            "separately. Local enrollment and later publication each require separate authority."
+        )
     return (
         f"Confirm repository work in {repository}.\n"
         f"Your original request: {goal}\n"
@@ -214,6 +225,7 @@ def admit(
     native_session,
     deadline,
     context=None,
+    new_project=False,
 ):
     verified = intake(
         home,
@@ -254,6 +266,35 @@ def admit(
             raise ValueError(
                 "Repository deadline or provider changed before admission."
             )
+        if new_project:
+            require_admission(records)
+            policy = authority._active(records, value["repository"])
+            if (
+                not policy
+                or policy["generation"] != policy_generation
+                or policy["expires"] <= time.time()
+            ):
+                raise ValueError("Fresh destination policy unavailable.")
+            path = authority._catalogue_path(
+                home, value["repository"], policy["binding"]
+            )
+            with mutations.directory(path.parent) as parent:
+                mutations.private_directory(parent)
+                if os.path.lexists(path):
+                    return "Project destination already exists. Choose a fresh destination."
+            if set(plan["scope"]["read"]) - set(plan["scope"]["create"]) != {
+                "README.md"
+            }:
+                raise ValueError(
+                    "Fresh projects require README.md as the only baseline input."
+                )
+            preview, _ = supervisor._append(
+                Path(home) / "emuru-projects/supervisor",
+                records,
+                size,
+                value | {"kind": PREVIEW, "destination": str(path)},
+            )
+            return confirmation_message(preview)
         _admit(home, root, records, size, value)
     return f"Planning repository attempt {attempt}."
 
@@ -271,14 +312,14 @@ def confirm(home, vault, root, text, owner, bot, request, update):
 
     fields = text.split()
     if (
-        len(fields) != 4
+        len(fields) not in {4, 5}
         or fields[0].split("@")[0] != "/project"
         or fields[1] != CONFIRM
         or not authority._token(fields[2], "[0-9a-f]{32}")
         or not authority._token(fields[3], "[0-9a-f]{16}")
     ):
         raise ValueError(f"Use /project {CONFIRM} <attempt> <confirmation>.")
-    attempt, confirmation = fields[2:]
+    attempt, confirmation = fields[2:4]
     message = f"Planning repository attempt {attempt}. Use /project repository-status {attempt} to check progress."
     with supervisor._locked(home, write=True) as (parent, size, marker):
         records, size = supervisor._records(parent, size, marker)
@@ -295,8 +336,45 @@ def confirm(home, vault, root, text, owner, bot, request, update):
             raise ValueError(
                 "No matching repository preview for this owner confirmation."
             )
+        if ("destination" in preview) != (len(fields) == 5):
+            raise ValueError("Choose the exact destination and mode from the preview.")
+        if any(
+            r["kind"] == "repository-cancel" and r["attempt"] == attempt
+            for r in records
+        ):
+            raise ValueError("Project choice cancelled.")
+        mode = fields[4] if len(fields) == 5 else None
+        if mode:
+            from emuru.projects.repository_destination import initialize, read_choice
+
+            choice = read_choice(home, preview["repository"])
+            if choice and choice["attempt"] == attempt and choice["mode"] != mode:
+                raise ValueError(
+                    f"Project choice already recorded as {choice['mode']}."
+                )
         if any(r["kind"] == KIND and r["attempt"] == attempt for r in records):
             return message
+        if mode == "cancel":
+            kind = "repository-cancel"
+            supervisor._append(
+                Path(home) / "emuru-projects/supervisor",
+                records,
+                size,
+                {
+                    "kind": kind,
+                    "repository": preview["repository"],
+                    "attempt": attempt,
+                    "request": request,
+                    "owner": owner,
+                    "bot": bot,
+                    "text_hash": hashlib.sha256(text.encode()).hexdigest(),
+                    "response": authority._response(kind, len(records) + 1),
+                },
+                emergency=True,
+            )
+            return "Project choice cancelled."
+        if authority.stopped(records, preview):
+            raise ValueError("Project choice stopped.")
         if preview["scope"]["providers"] != [
             os.environ.get("EMURU_REPOSITORY_PROVIDER")
         ]:
@@ -313,6 +391,29 @@ def confirm(home, vault, root, text, owner, bot, request, update):
                 "preview": digest(preview),
             },
         }
+        if "destination" in preview:
+            require_admission(records)
+            policy = authority._active(records, preview["repository"])
+            if (
+                not policy
+                or policy["generation"] != preview["policy"]
+                or policy["expires"] <= time.time()
+            ):
+                raise ValueError("Fresh destination policy unavailable.")
+            path = authority._catalogue_path(
+                home, policy["repository"], policy["binding"]
+            )
+            if str(path) != preview["destination"]:
+                raise ValueError("Selected destination changed.")
+            try:
+                initialize(
+                    home, path, policy["repository"], mode, request, attempt=attempt
+                )
+                value["baseline"] = read_choice(home, policy["repository"])["baseline"]
+            except FileExistsError as error:
+                raise ValueError(
+                    "Project destination already exists. Choose a fresh destination."
+                ) from error
         _admit(home, root, records, size, value)
     return message
 
@@ -329,7 +430,10 @@ def _admit(home, root, records, size, value):
     policy = authority._active(records, value["repository"])
     if time.time() >= policy["expires"]:
         raise ValueError("Repository enrollment expired.")
-    value["baseline"] = selected_head(home, policy)
+    head = selected_head(home, policy)
+    if value.get("baseline", head) != head:
+        raise ValueError("Selected project baseline changed before admission.")
+    value["baseline"] = head
     if time.time() >= policy["expires"]:
         raise ValueError("Repository authority expired before admission.")
     try:
@@ -456,6 +560,8 @@ def status(home, attempt, owner, bot):
         intent = matches[-1]
         attempt = intent["attempt"]
         if intent["kind"] == PREVIEW:
+            if authority.stopped(records, intent):
+                return {"attempt": attempt, "outcome": "cancelled"}
             policy = authority._active(records, intent["repository"])
             if (
                 not policy

@@ -289,7 +289,7 @@ class Journal:
         from emuru.vault.mutations import directory
 
         active = authority._active(records, grant["repository"])
-        root = authority._catalogue_path(
+        root = authority.repository_source(
             self.home, grant["repository"], active["binding"]
         )
         with directory(root), directory(root / ".git"):

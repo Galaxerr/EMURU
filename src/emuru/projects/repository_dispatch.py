@@ -386,7 +386,7 @@ def dispatch(home, root, provider, complete, socket_path):
                 and runner.checks >= len(contracts)
             ):
                 with connect(socket_path, deadline) as retry:
-                    evidence, _ = checked_edit(
+                    evidence, edited = checked_edit(
                         runner,
                         retry,
                         before,
@@ -398,6 +398,13 @@ def dispatch(home, root, provider, complete, socket_path):
                 verdict = runner.review(evidence, context)
             if not verdict["accepted"]:
                 raise ValueError("Independent repository review requested changes.")
+            if "destination" in intent:
+                from emuru.projects.repository_destination import retain_workspace
+
+                with runner.gate():
+                    evidence["workspace"] = retain_workspace(
+                        home, attempt, edited, evidence["candidate"]
+                    )
             journal.finish(
                 attempt,
                 fingerprint,

@@ -128,3 +128,66 @@ def qualify(home, root, repo, intents):
     assert (repo / "app.py").read_text() == "owner dirty bytes\n"
     assert (repo / "outside.txt").read_text() == "owner outside scope\n"
     print("Ticket 03 guarded owner turn, native edit/check, independent rework: PASS")
+
+
+def qualify_api(home, root, attempt):
+    from pathlib import Path
+
+    from emuru.projects.repository_intent import status
+
+    code = """def handle(method, path):
+    if path != "/health":
+        return [404, {}]
+    if method != "GET":
+        return [405, {}]
+    return [200, {"status": "ok"}]
+"""
+
+    @contextmanager
+    def complete(body, provider, deadline):
+        messages = body["messages"]
+        message = {"role": "assistant", "content": "done"}
+        reason = "stop"
+        if body.get("tools"):
+            count = sum(msg["role"] == "tool" for msg in messages)
+            script = [
+                ("write_file", {"path": "app.py", "content": code}),
+                (CHECK_TOOL, {"name": "api"}),
+            ]
+            if count < len(script):
+                tool, args = script[count]
+                reason = "tool_calls"
+                message.update(
+                    content=None,
+                    tool_calls=[
+                        {
+                            "type": "function",
+                            "id": f"api-{count}",
+                            "function": {"name": tool, "arguments": json.dumps(args)},
+                        }
+                    ],
+                )
+        else:
+            proposal = json.loads(messages[-1]["content"])["proposal"]
+            assert proposal["checks"]["api"]["exit"] == 0
+            message["content"] = json.dumps(
+                {
+                    "accepted": True,
+                    "reason": "Checked API contract.",
+                    "candidate": proposal["candidate"],
+                }
+            )
+        yield lambda: {
+            "id": "fixture",
+            "object": "chat.completion",
+            "model": "emuru",
+            "created": 0,
+            "choices": [{"index": 0, "message": message, "finish_reason": reason}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+    passed = cycle(home, root, "approved", complete=complete)
+    report = status(home, attempt, 42, 7)
+    assert passed and report["outcome"] == "completed", report
+    assert (Path(report["workspace"]) / "app.py").read_text() == code
+    assert report["changed"] == ["app.py"]

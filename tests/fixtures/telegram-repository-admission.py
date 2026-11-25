@@ -30,6 +30,12 @@ SCOPE = {
     "checks": ["unit"],
     "providers": ["approved"],
 }
+NEW_SCOPE = SCOPE | {
+    "read": ["README.md", "app.py"],
+    "write": [],
+    "create": ["app.py"],
+    "checks": ["api"],
+}
 DISPATCH = os.environ.get("EMURU_FIXTURE_REPOSITORY_DISPATCH") == "1"
 LIMITS = {
     "runs": 1,
@@ -224,11 +230,18 @@ async def qualify(home):
                 source = (
                     "conversation" if active == 3 else "current" if refs else "implicit"
                 )
+                if active >= 20:
+                    source = "new"
                 call = (admission.RESOLVE, {"references": refs, "source": source})
             elif len(tool_results) == 1 and expected == "resolved":
                 assert tool_results[-1]["status"] == expected, tool_results
-                assert tool_results[-1]["allowed_scope"] == SCOPE
-                call = (admission.PREPARE, PROPOSED.get(active, SCOPE))
+                assert tool_results[-1]["allowed_scope"] == (
+                    NEW_SCOPE if active >= 20 else SCOPE
+                )
+                call = (
+                    admission.PREPARE,
+                    PROPOSED.get(active, NEW_SCOPE if active >= 20 else SCOPE),
+                )
             else:
                 call = None
                 assert [result["status"] for result in tool_results] == (
@@ -317,6 +330,18 @@ async def qualify(home):
     (projects / "repository-checks.json").write_text(
         json.dumps(
             {
+                "api": {
+                    "path": "app.py",
+                    "function": "handle",
+                    "cases": [
+                        {
+                            "args": ["GET", "/health"],
+                            "expected": [200, {"status": "ok"}],
+                        },
+                        {"args": ["GET", "/missing"], "expected": [404, {}]},
+                        {"args": ["POST", "/health"], "expected": [405, {}]},
+                    ],
+                },
                 "unit": {
                     "path": "app.py",
                     "function": "total",
@@ -422,6 +447,52 @@ async def qualify(home):
             module = importlib.util.module_from_spec(fixture)
             fixture.loader.exec_module(module)
             await asyncio.to_thread(module.qualify, home, ROOT, repo, intents)
+            for index, mode in enumerate(("cancel", "git", "directory", "existing")):
+                uid = 20 + 4 * index
+                name = f"api-{mode}"
+                dest = home / name
+                catalogue = projects / "repository-catalogue.json"
+                catalogue.write_text(
+                    json.dumps(json.loads(catalogue.read_text()) | {name: str(dest)})
+                )
+                if mode == "existing":
+                    dest.mkdir()
+                await turn(
+                    uid,
+                    "/project repository-enroll "
+                    + json.dumps(
+                        {
+                            "repository": name,
+                            "binding": digest([name, str(dest)]),
+                            "scope": NEW_SCOPE,
+                            "per_task": LIMITS,
+                            "total": LIMITS,
+                            "expires": int(queue.now()) + 120,
+                        }
+                    ),
+                )
+                goal = f"Create a new Python health API named {name}. Return 200 for GET /health, 405 for other methods and 404 for unknown paths."
+                CASES[uid + 1] = (goal, [name], "resolved")
+                await turn(uid + 1, goal)
+                sent = [event[2] for event in events if event[:2] == ("send", uid + 1)]
+                if mode == "existing":
+                    assert (
+                        list(dest.iterdir()) == [] and "fresh destination" in sent[-1]
+                    ), sent
+                    continue
+                assert not dest.exists() and "Galaxerr" in sent[-1], sent
+                command = next(
+                    line for line in sent[-1].splitlines() if line.endswith(" " + mode)
+                )
+                await turn(uid + 2, command)
+                attempt = command.split()[2]
+                if mode == "cancel":
+                    assert not dest.exists()
+                    await turn(uid + 3, command.rsplit(" ", 1)[0] + " git")
+                    assert not dest.exists()
+                    continue
+                assert (dest / ".git").exists() == (mode == "git")
+                await asyncio.to_thread(module.qualify_api, home, ROOT, attempt)
         print(
             json.dumps(
                 {
@@ -448,4 +519,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         home = Path(directory) / "profiles/emuru"
         home.mkdir(parents=True)
-        asyncio.run(asyncio.wait_for(qualify(home), timeout=90))
+        asyncio.run(asyncio.wait_for(qualify(home), timeout=240 if DISPATCH else 90))

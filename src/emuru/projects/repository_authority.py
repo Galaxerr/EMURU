@@ -150,6 +150,12 @@ def _catalogue_path(home, repository, binding):
     return root
 
 
+def repository_source(home, repository, binding):
+    from emuru.projects.repository_destination import source_path
+
+    return source_path(home, _catalogue_path(home, repository, binding), repository)
+
+
 def checks_catalogue(home, names):
     from emuru.projects.coder_runtime import _read_private
     from emuru.projects.repository_checks import valid_contract
@@ -221,7 +227,8 @@ def validate_record(value, records):
                 (
                     r
                     for r in records
-                    if r["kind"] == "repository-intent" and r["attempt"] == attempt
+                    if r["kind"] in {"repository-preview", "repository-intent"}
+                    and r["attempt"] == attempt
                 ),
                 None,
             )
@@ -466,7 +473,8 @@ def stopped(records, task):
         (
             r
             for r in records
-            if r["kind"] == "repository-intent" and r["attempt"] == attempt
+            if r["kind"] in {"repository-preview", "repository-intent"}
+            and r["attempt"] == attempt
         ),
         None,
     )
@@ -512,7 +520,10 @@ def owner_stop(home, vault, text, owner, bot, request, update):
         work = [
             r
             for r in records
-            if r["kind"] == "repository-intent"
+            if (
+                r["kind"] == "repository-intent"
+                or (r["kind"] == "repository-preview" and "destination" in r)
+            )
             and (r["intent"]["owner"], r["intent"]["bot"]) == (owner, bot)
             and not stopped(records, r)
             and not any(
@@ -576,7 +587,9 @@ def export_reservation(home, staging_root, attempt, grant_digest):
             records, _ = supervisor._records(parent, size, marker)
             grant = require_reservation(records, attempt, grant_digest)
             policy = _active(records, grant["repository"])
-            return grant, _catalogue_path(home, grant["repository"], policy["binding"])
+            return grant, repository_source(
+                home, grant["repository"], policy["binding"]
+            )
 
     grant, repo = authorized_root()
     staging_root = private_path(staging_root)
@@ -614,7 +627,7 @@ def export_reservation(home, staging_root, attempt, grant_digest):
             records, _ = supervisor._records(parent, size, marker)
             require_reservation(records, attempt, grant_digest)
             policy = _active(records, grant["repository"])
-            if _catalogue_path(home, grant["repository"], policy["binding"]) != repo:
+            if repository_source(home, grant["repository"], policy["binding"]) != repo:
                 raise ValueError("Repository catalogue changed during export.")
             stage.rename(destination)
     return destination
