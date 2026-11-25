@@ -134,7 +134,8 @@ def _schema(path):
 
 
 def check_state(home, *, allow_proposal_upgrade=False, target_root=None):
-    check_review_state(home, target_root or Path(__file__).resolve().parents[2])
+    target_root = Path(target_root or Path(__file__).resolve().parents[2])
+    check_review_state(home, target_root)
     upgrade = False
     queue = home / "emuru-telegram/queue.sqlite3"
     if queue.exists():
@@ -150,11 +151,33 @@ def check_state(home, *, allow_proposal_upgrade=False, target_root=None):
                 raise ValueError("Queue migration requires explicit approval")
     journal = home / "emuru-mutations/mutations.sqlite"
     if journal.exists():
-        from emuru.vault.mutations import journal as open_journal
+        from emuru.vault import mutations
+
+        with _database_snapshot(journal) as db:
+            mutations.check_capture_metadata(db)
+            has_captures = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='project_result_captures'"
+            ).fetchone()
+            repository_captures = (
+                has_captures
+                and db.execute(
+                    "SELECT 1 FROM project_result_captures WHERE json_extract(binding, '$.schema')=? LIMIT 1",
+                    (mutations.REPOSITORY_CAPTURE_SCHEMA,),
+                ).fetchone()
+            )
+        if repository_captures:
+            target = target_root / "src/emuru/vault/mutations.py"
+            if (
+                not target.is_file()
+                or "REPOSITORY_CAPTURE_SCHEMA = 2\n" not in target.read_text()
+            ):
+                raise ValueError(
+                    "Repository capture state incompatible; preserve newest state and refuse rollback."
+                )
 
         with tempfile.TemporaryDirectory() as temporary:
             reference = Path(temporary)
-            with open_journal(reference):
+            with mutations.journal(reference):
                 pass
             actual = _schema(journal)
             expected = _schema(reference / "emuru-mutations/mutations.sqlite")

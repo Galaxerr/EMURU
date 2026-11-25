@@ -143,6 +143,7 @@ class Attempt:
         self.checks = grant["limits"]["checks"]
         self.output = grant["limits"]["output_bytes"]
         self.results = {}
+        self.changed = []
         self.observations = []
         self.reviews = []
         self.deadline = grant["deadline_ns"] / 1_000_000_000
@@ -206,7 +207,9 @@ class Attempt:
                 if name not in contracts or self.checks <= 0:
                     raise ValueError("Repository check outside grant or budget.")
                 files = msg["files"]
-                candidate(before, files, self.grant["scope"], require_change=False)
+                self.changed, _ = candidate(
+                    before, files, self.grant["scope"], require_change=False
+                )
                 frozen = digest(files)
                 contract = contracts[name]
                 self.checks -= 1
@@ -229,6 +232,7 @@ class Attempt:
             elif set(msg) == {"files"}:
                 final = msg["files"]
                 changed, patch = candidate(before, final, self.grant["scope"])
+                self.changed = changed
                 self.charge(patch)
                 final_id = digest(final)
                 if any(
@@ -373,6 +377,7 @@ def dispatch(home, root, provider, complete, socket_path):
                 socket_path, contract, source, deadline
             ),
         )
+        workspace = None
         try:
             contracts = journal.checks(attempt, fingerprint)
             before = journal.export(attempt, fingerprint)
@@ -398,13 +403,13 @@ def dispatch(home, root, provider, complete, socket_path):
                 verdict = runner.review(evidence, context)
             if not verdict["accepted"]:
                 raise ValueError("Independent repository review requested changes.")
-            if "destination" in intent:
-                from emuru.projects.repository_destination import retain_workspace
+            from emuru.projects.repository_destination import retain_workspace
 
-                with runner.gate():
-                    evidence["workspace"] = retain_workspace(
-                        home, attempt, edited, evidence["candidate"]
-                    )
+            runner.charge(edited)
+            with runner.gate():
+                workspace = retain_workspace(
+                    home, attempt, edited, evidence["candidate"]
+                )
             journal.finish(
                 attempt,
                 fingerprint,
@@ -412,6 +417,7 @@ def dispatch(home, root, provider, complete, socket_path):
                 evidence
                 | {
                     "head": grant["head"],
+                    "workspace": workspace,
                     "review": verdict,
                     "review_history": runner.reviews,
                     "check_history": runner.observations,
@@ -434,6 +440,8 @@ def dispatch(home, root, provider, complete, socket_path):
                     "reason": reason
                     if reason in reasons
                     else "Native repository execution refused.",
+                    "changed": runner.changed,
+                    **({"workspace": workspace} if workspace else {}),
                     "checks": runner.results,
                     "check_history": runner.observations,
                     "review_history": runner.reviews,

@@ -190,6 +190,9 @@ def load_policy(home: Path) -> dict:
     return policy
 
 
+REPOSITORY_CAPTURE_SCHEMA = 2
+
+
 def validate_capture_binding(raw, key):
     """Require the complete versioned identity before admitting or reading linkage."""
     from emuru.projects.scout import digest
@@ -214,14 +217,23 @@ def validate_capture_binding(raw, key):
     }
     try:
         binding = json.loads(raw)
+        schema = binding.get("schema") if isinstance(binding, dict) else None
+        run_fields = {"coder_run", "review_run"}
+        if schema == REPOSITORY_CAPTURE_SCHEMA:
+            patterns = {
+                "owner": patterns["owner"],
+                "bot": patterns["bot"],
+                "attempt": r"[0-9a-f]{32}",
+                "evidence_sha256": r"[0-9a-f]{64}",
+                "diff_sha256": r"[0-9a-f]{64}",
+            }
+            run_fields = set()
         valid = (
             isinstance(raw, str)
             and len(raw.encode()) <= 4096
-            and isinstance(binding, dict)
-            and set(binding)
-            == set(patterns) | {"schema", "vault", "coder_run", "review_run"}
-            and type(binding["schema"]) is int
-            and binding["schema"] == 1
+            and type(schema) is int
+            and schema in {1, REPOSITORY_CAPTURE_SCHEMA}
+            and set(binding) == set(patterns) | {"schema", "vault"} | run_fields
             and all(
                 isinstance(binding[k], str) and re.fullmatch(p, binding[k])
                 for k, p in patterns.items()
@@ -232,9 +244,12 @@ def validate_capture_binding(raw, key):
             and os.path.abspath(binding["vault"]) == binding["vault"]
             and all(
                 type(binding[k]) is int and 1 <= binding[k] <= 10**19 - 1
-                for k in ("coder_run", "review_run")
+                for k in run_fields
             )
-            and binding["coder_run"] != binding["review_run"]
+            and (
+                schema == REPOSITORY_CAPTURE_SCHEMA
+                or binding["coder_run"] != binding["review_run"]
+            )
             and digest(binding) == key
         )
     except (ValueError, TypeError):
@@ -1659,7 +1674,7 @@ def prepare_result_capture(
                 "Inconsistent capture metadata; authenticated request mismatch."
             )
         previous = db.execute(
-            "SELECT proposal_id,binding,generation,request_id FROM project_result_captures WHERE completion_key=? ORDER BY generation",
+            "SELECT proposal_id,binding,generation,request_id,anchor FROM project_result_captures WHERE completion_key=? ORDER BY generation",
             (key,),
         ).fetchall()
         generation = 1
@@ -1670,6 +1685,16 @@ def prepare_result_capture(
             replay = next((row for row in previous if row[3] == request), None)
             latest = replay or previous[-1]
             preview = _preview(db, latest[0])
+            if identity_binding["schema"] == REPOSITORY_CAPTURE_SCHEMA and (
+                preview["path"],
+                latest[4],
+            ) != (
+                path,
+                anchor,
+            ):
+                raise ValueError(
+                    "This result is already bound to a different capture target."
+                )
             if (
                 replay
                 or not renew

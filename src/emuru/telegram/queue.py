@@ -65,6 +65,8 @@ REPOSITORY_CONTROLS = {
     REPOSITORY_CONFIRM,
 }
 
+REPOSITORY_CAPTURE_COMMANDS = {"repository-capture", "repository-capture-new"}
+
 
 def repository_origin(message, *, embedded_code=False):
     """Only original, unquoted owner text can carry repository authority."""
@@ -510,7 +512,9 @@ def admit_update(update, owner_id, settings, now, bot_username="", bot_id=None):
         if (
             command[1] == "stop"
             or command[1] == "project"
-            and REPOSITORY_CONTROLS.intersection(text.split()[1:2])
+            and (REPOSITORY_CONTROLS | REPOSITORY_CAPTURE_COMMANDS).intersection(
+                text.split()[1:2]
+            )
         ) and not repository_origin(msg):
             return None
         entities = [

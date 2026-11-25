@@ -542,7 +542,7 @@ def validate_refusal(value, records):
 
 def status(home, attempt, owner, bot):
     from emuru.projects.coder_runtime import _read_private
-    from emuru.projects.repository_lifecycle import history
+    from emuru.projects.repository_lifecycle import NATIVE_ENGINE, history
     from emuru.projects.scout import digest
 
     if not authority._token(attempt, "(?:[0-9a-f]{32}|[0-9]{1,19})"):
@@ -572,6 +572,7 @@ def status(home, attempt, owner, bot):
             return {
                 "attempt": attempt,
                 "outcome": "awaiting_confirmation",
+                "request": intent["intent"]["update"],
                 "preview": confirmation_message(intent),
             }
         events = history(records, attempt)
@@ -588,7 +589,18 @@ def status(home, attempt, owner, bot):
             )
             if digest(evidence) != final["evidence"]:
                 raise ValueError("Repository evidence digest differs.")
-            return {"attempt": attempt, "outcome": final["outcome"], **evidence}
+            if not isinstance(evidence, dict):
+                raise ValueError("Invalid repository evidence.")
+            if final["outcome"] != "completed":
+                evidence.pop("patch", None)
+            evidence.pop("native_evidence_sha256", None)
+            if final["outcome"] == "completed" and events[0]["engine"] == NATIVE_ENGINE:
+                evidence["native_evidence_sha256"] = final["evidence"]
+            return evidence | {
+                "attempt": attempt,
+                "outcome": final["outcome"],
+                "request": intent["intent"]["update"],
+            }
         if any(
             r["kind"] == "repository-intent-refused" and r["attempt"] == attempt
             for r in records
@@ -596,6 +608,7 @@ def status(home, attempt, owner, bot):
             return {
                 "attempt": attempt,
                 "outcome": "failed",
+                "request": intent["intent"]["update"],
                 "reason": "repository authority, budget or baseline unavailable",
             }
         grant = reservation(records, attempt)
@@ -605,14 +618,25 @@ def status(home, attempt, owner, bot):
                 authority.require_reservation(records, attempt, digest(grant))
             except ValueError:
                 restricted = True
+        executing = bool(events)
+        if executing and not restricted and events[0]["engine"] == NATIVE_ENGINE:
+            from emuru.projects.board import require_repository_card
+
+            try:
+                require_repository_card(home, intent, claimed=True)
+            except (ValueError, OSError):
+                executing = False
         return {
             "attempt": attempt,
+            "request": intent["intent"]["update"],
             "outcome": (
                 "stopping; awaiting teardown proof"
                 if restricted and events
                 else "interrupted"
                 if restricted
                 else "executing"
+                if executing
+                else "awaiting claim verification"
                 if events
                 else "planning"
             ),
@@ -654,19 +678,5 @@ def claim_notice(home, owner, bot):
             )
         except FileExistsError:
             continue
-        report = status(home, attempt, owner, bot)
-        if report["outcome"] == "completed":
-            detail = ", ".join(report["changed"])[:1200]
-            checks = ", ".join(report["checks"])
-            message = f"Repository attempt {attempt} completed. Changed {detail}. Passed checks {checks}."
-        else:
-            message = (
-                f"Repository attempt {attempt} {report['outcome']}. {report['reason']}."
-            )
-        return (
-            update,
-            message + f" Use /project repository-status {attempt} for evidence.",
-            folder,
-            attempt,
-        )
+        return update, status(home, attempt, owner, bot), folder, attempt
     return None

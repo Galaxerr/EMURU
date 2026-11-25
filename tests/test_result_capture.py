@@ -403,3 +403,101 @@ def test_continuation_capture_index_recovery_and_applied_history(
     later = note.read_bytes(), note.stat().st_mtime_ns
     assert apply(capture_scope, preview)["outcome"] == "applied"
     assert (note.read_bytes(), note.stat().st_mtime_ns) == later
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_repository_capture_exact_approval_and_index_only_retry(
+    capture_scope, monkeypatch, stale
+):
+    from telegram_helpers import update
+
+    from emuru.projects import repository_intent
+    from emuru.vault import indexer
+    from emuru.vault import mutations as m
+
+    home, vault, queue, _ = capture_scope
+    attempt = "a" * 32
+    path = "10_Projects/repository.md"
+    note = vault / path
+    anchor = "- [ ] Fix total"
+    before = f"# Repository\n{anchor}\n  - Existing detail\n"
+    note.write_text(before)
+    report = {
+        "attempt": attempt,
+        "outcome": "completed",
+        "patch": "+return 2\n",
+        "native_evidence_sha256": "b" * 64,
+    }
+
+    def status(_home, selected, owner, bot):
+        assert (selected, owner, bot) == (attempt, 42, 7)
+        return report
+
+    def capture(uid, operation="repository-capture"):
+        text = f"/project {operation} {attempt} {path}\nanchor: {anchor}"
+        queue.stage(7, [update(uid, text)])
+        queue.claim(7)
+        request, _ = m.begin_request(home, vault, 42, 7, uid, text, fresh=True)
+        m.activate_request(home, request, queue.path, 7, uid)
+        return results.repository_capture(home, vault, text, 42, 7)
+
+    def approve(preview):
+        m.record_preview(
+            home, preview["proposal_id"], preview["approval_digest"], complete=True
+        )
+        with results.application_guard(home, vault, preview["proposal_id"]):
+            return m.apply_proposal(
+                home,
+                vault,
+                preview["proposal_id"],
+                preview["approval_digest"],
+                writers_paused=True,
+                owner=42,
+                bot=7,
+                application_request=m.authenticated_request(home, vault),
+            )
+
+    monkeypatch.setattr(repository_intent, "status", status)
+    queue.finish(1, True)
+    preview = capture(2)
+    assert preview["outcome"] == "proposed" and note.read_text() == before
+    queue.finish(2, True)
+    assert capture(3) == preview
+    update_id = 3
+    if stale:
+        before += "Later human edit\n"
+        note.write_text(before)
+        with pytest.raises(ValueError, match="(?i)stale"):
+            approve(preview)
+        assert note.read_text() == before
+        queue.finish(3, True)
+        renewed = capture(4, "repository-capture-new")
+        assert renewed["proposal_id"] != preview["proposal_id"]
+        preview, update_id = renewed, 4
+
+    original_index = indexer.index_vault
+    monkeypatch.setattr(indexer, "index_vault", lambda *args: {"incomplete": True})
+    assert approve(preview)["outcome"] == "index_pending"
+    after = note.read_bytes(), note.stat().st_mtime_ns
+    assert after[0].count(b"Verified repository proposal") == 1
+    assert b"  - Existing detail\n" in after[0]
+    if stale:
+        assert after[0].endswith(b"Later human edit\n")
+
+    def unavailable(*args):
+        pytest.fail("Historical capture must reopen from its receipt.")
+
+    monkeypatch.setattr(repository_intent, "status", unavailable)
+    monkeypatch.setattr(indexer, "index_vault", original_index)
+    assert m.recover_proposals(home, vault)[0]["outcome"] == "applied"
+    queue.finish(update_id, True)
+    assert capture(update_id + 1)["outcome"] == "applied"
+    assert (note.read_bytes(), note.stat().st_mtime_ns) == after
+
+    from emuru import deployment
+
+    database = home / "emuru-mutations/mutations.sqlite"
+    capture_bytes = database.read_bytes()
+    with pytest.raises(ValueError, match="incompatible"):
+        deployment.check_state(home, target_root=home / "older-release")
+    assert database.read_bytes() == capture_bytes

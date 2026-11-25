@@ -235,12 +235,10 @@ class NativeTelegram:
                 )
                 if item is None:
                     break
-                update, message, folder, attempt = item
+                update, report, folder, attempt = item
                 async with asyncio.timeout(self.turn_timeout):
                     with self._turn_scope(update, notice=True):
-                        await bot.send_message(
-                            chat_id=self.queue.owner_id, text=message
-                        )
+                        await self._present_repository_report(bot, report)
                 _write_new(folder, f"{attempt}.delivered", b"delivered")
         except Exception:  # noqa: BLE001 -- unknown egress is never retried
             logger.warning(
@@ -339,6 +337,88 @@ class NativeTelegram:
                 "Vault operator refused application; check owner binding, complete preview, policy, paused writers and current revision."
             )
         return json.loads(output)
+
+    async def _present_repository_report(self, bot, report):
+        from emuru.vault.mutations import message_parts
+
+        owner = self.queue.owner_id
+        outcome, attempt = report["outcome"], report["attempt"]
+        lines = [
+            f"Repository request {report.get('request', attempt)} — {outcome.replace('_', ' ')}."
+        ]
+        if report.get("preview"):
+            lines.append(report["preview"])
+        if report.get("reason"):
+            lines.append(report["reason"])
+        if outcome in {"completed", "failed", "interrupted"}:
+            workspace = report.get("workspace")
+            lines.append(
+                f"Workspace: {workspace}" if workspace else "No retained workspace."
+            )
+            changed = ", ".join(report.get("changed", ()))
+            if changed:
+                label = "Changed files" if outcome == "completed" else "Partial changes"
+                lines.append(f"{label}: {changed}")
+            checks = report.get("check_history")
+            if checks is None:
+                checks = [
+                    fact | {"check": name}
+                    for name, fact in report.get("checks", {}).items()
+                ]
+            if not checks:
+                lines.append("No recorded checks.")
+            for fact in checks:
+                if "command" in fact and "exit" in fact:
+                    command = " ".join(fact["command"])
+                    lines.append(f"{fact['check']}: exit {fact['exit']} — {command}")
+                else:
+                    lines.append(f"{fact['check']}: historical check result recorded.")
+        for number, review in enumerate(report.get("review_history", ()), 1):
+            if review.get("accepted") is False:
+                lines.append(f"Independent review {number} requested changes.")
+        if outcome == "completed":
+            lines.extend(
+                (
+                    "Independent review accepted. Applying to your checkout requires separate approval.",
+                )
+            )
+            if report.get("native_evidence_sha256"):
+                lines.append(
+                    f"Optional vault capture: /project repository-capture {attempt} <note path>, followed by an anchor: line."
+                )
+        for part in message_parts("\n".join(lines), label="Repository"):
+            await bot.send_message(chat_id=owner, text=part, parse_mode=None)
+        if outcome != "completed" or not (patch := report.get("patch")):
+            return
+
+        full = patch.encode("utf-8")
+        units = patch.encode("utf-16-le")
+        label = "Verified unified diff\n"
+        oversized = len(units) // 2 + len(label) > 4096
+        if oversized:
+            label = "Verified unified diff excerpt — complete patch attached\n"
+            patch = units[: 2 * (4096 - len(label))].decode(
+                "utf-16-le", errors="ignore"
+            )
+        # Telegram pre entities preserve literal backticks without a markup parser.
+        entity = {
+            "type": "pre",
+            "language": "diff",
+            "offset": len(label),
+            "length": len(patch.encode("utf-16-le")) // 2,
+        }
+        await bot.send_message(
+            chat_id=owner,
+            text=label + patch,
+            parse_mode=None,
+            api_kwargs={"entities": [entity]},
+        )
+        if oversized:
+            document = io.BytesIO(full)
+            document.name = f"{attempt}.patch"
+            await bot.send_document(
+                chat_id=owner, document=document, caption="Complete verified patch"
+            )
 
     async def _present_previews(self, previews):
         from emuru.vault import mutations
@@ -578,6 +658,9 @@ class NativeTelegram:
                 if command == "/propose-new" and len(text.split(maxsplit=1)) == 2
                 else text
             )
+        repository_capture_command = command == "/project" and bool(
+            queue_module.REPOSITORY_CAPTURE_COMMANDS.intersection(text.split()[1:2])
+        )
         identity, repeated = started_request or mutations.begin_request(
             home,
             vault,
@@ -587,6 +670,7 @@ class NativeTelegram:
             request_text,
             # Native controls are new actions; update IDs still prevent replay.
             fresh=command == "/propose-new"
+            or repository_capture_command
             or (command.startswith("/") and command not in controls),
         )
         mutations.activate_request(home, identity, self.queue.path, bot, uid)
@@ -604,18 +688,19 @@ class NativeTelegram:
                             report = status(
                                 home, text.split(maxsplit=2)[-1], owner, bot
                             )
-                            patch = report.pop("patch", None)
-                            result = report.get("preview") or json.dumps(
-                                report, ensure_ascii=False
-                            )
-                            if patch is not None:
-                                document = io.BytesIO(patch.encode())
-                                document.name = f"{report['attempt']}.patch"
-                                await self._app.bot.send_document(
-                                    chat_id=owner,
-                                    document=document,
-                                    caption="Verified patch",
+                            await self._present_repository_report(self._app.bot, report)
+                            result = ""
+                        elif repository_capture_command:
+                            from emuru.projects.results import repository_capture
+
+                            preview = repository_capture(home, vault, text, owner, bot)
+                            if preview["outcome"] == "proposed":
+                                await self._present_previews([preview])
+                                result = (
+                                    "Code verified; awaiting separate note approval."
                                 )
+                            else:
+                                result = f"Vault capture {preview['outcome']}. Note: {preview['path']}."
                         elif text.split()[1:2] in (
                             ["capture"],
                             ["capture-status"],
@@ -1315,7 +1400,8 @@ class NativeTelegram:
             ]
 
         async def guarded_post(bot, endpoint, data=None, *args, **kwargs):
-            data = data or {}
+            # PTB merges api_kwargs before transport. Validate the same effective payload.
+            data = (data or {}) | (kwargs.pop("api_kwargs", None) or {})
             if endpoint == "getUpdates" and (
                 not polling_request.get()
                 or self.worker.intake_failed

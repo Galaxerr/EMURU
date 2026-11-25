@@ -453,7 +453,7 @@ def repository_card_binding(intent):
     return tenant, key, body
 
 
-def require_repository_card(home, intent, *, run=None):
+def require_repository_card(home, intent, *, run=None, claimed=False):
     """Recheck the exact card and, after claim, its native run ownership."""
     tenant, key, body = repository_card_binding(intent)
     with mutations._read_database(Path(home) / "emuru-projects/kanban.db") as db:
@@ -462,6 +462,10 @@ def require_repository_card(home, intent, *, run=None):
             "FROM tasks WHERE tenant=? AND idempotency_key=? ORDER BY id LIMIT 2",
             (tenant, key),
         ).fetchall()
+    if claimed:
+        run = matches[0][-1] if len(matches) == 1 else None
+        if type(run) is not int or run <= 0:
+            raise ValueError("Native repository claim has no verified run.")
     status, claim, run_id = (
         ("blocked", None, None)
         if run is None

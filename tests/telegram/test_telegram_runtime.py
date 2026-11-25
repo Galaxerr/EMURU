@@ -68,8 +68,11 @@ def boundary(tmp_path, policy, runtime, monkeypatch):
         async def send_message(self, chat_id, text, **kwargs):
             if text.startswith(("I can’t reach", "I couldn’t finish")):
                 reports.append(1)
+            api_kwargs = kwargs.pop("api_kwargs", None)
             return await self._post(
-                "sendMessage", {"chat_id": chat_id, "text": text, **kwargs}
+                "sendMessage",
+                {"chat_id": chat_id, "text": text, **kwargs},
+                api_kwargs=api_kwargs,
             )
 
         async def send_document(self, chat_id, document, **kwargs):
@@ -2205,3 +2208,76 @@ def test_later_receipt_does_not_block_acknowledged_turn(boundary, monkeypatch):
             await b.bridge.stop(grace=1)
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    "added",
+    ["small", "😀 & <x>", "```", "😀" * 3000],
+    ids=["small", "unicode", "fence", "oversized"],
+)
+def test_repository_status_delivers_exact_patch_privately(
+    boundary, tmp_path, monkeypatch, added
+):
+    from emuru.projects import repository_intent
+
+    b = boundary
+    home, vault = tmp_path / "profile", tmp_path / "vault"
+    home.mkdir(mode=0o700)
+    vault.mkdir()
+    b.execution.mutation_target = (home, vault)
+    patch = f"--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+{added}\n"
+    attempt = "a" * 32
+
+    def status(home, identity, owner, bot):
+        assert (identity, owner, bot) == (attempt, 42, 7)
+        return {
+            "attempt": attempt,
+            "outcome": "completed",
+            "patch": patch,
+            "workspace": "/private/workspace",
+            "changed": ["app.py"],
+            "checks": {"unit": {"exit": 0, "command": ["python", "check"]}},
+        }
+
+    monkeypatch.setattr(repository_intent, "status", status)
+    command = "/project repository-status " + attempt
+    b.queue.stage(7, [raw(1, command, owner_id=99), raw(2, command)], "emuru")
+    asyncio.run(b.bridge.once())
+    messages = [data for endpoint, data in b.network if endpoint == "sendMessage"]
+    documents = [data for endpoint, data in b.network if endpoint == "sendDocument"]
+    assert all(data["chat_id"] == 42 for data in messages + documents)
+    summary = "\n".join(data["text"] for data in messages)
+    assert all(
+        s in summary
+        for s in ("completed", "/private/workspace", "app.py", "unit", "exit 0")
+    )
+    snippets = [data for data in messages if data.get("entities")]
+    assert len(snippets) == 1
+    snippet = snippets[0]
+    entity = snippet["entities"][0]
+    encoded = snippet["text"].encode("utf-16-le")
+    start = 2 * entity["offset"]
+    content = encoded[start : start + 2 * entity["length"]].decode("utf-16-le")
+    assert entity["type"] == "pre" and entity["language"] == "diff"
+    if len(added) > 100:
+        assert "excerpt" in snippet["text"].lower()
+        assert patch.startswith(content)
+        assert [doc["document"] for doc in documents] == [patch.encode()]
+    else:
+        assert content.encode() == patch.encode()
+        assert not documents
+    assert all(len(data["text"].encode("utf-16-le")) <= 8192 for data in messages)
+
+
+def test_repository_patch_guard_checks_effective_recipient(boundary):
+    async def send():
+        with (
+            boundary.execution._turn_scope(1, notice=True),
+            pytest.raises(RuntimeError, match="Telegram egress rejected"),
+        ):
+            await boundary.bot.send_message(
+                chat_id=42, text="private patch", api_kwargs={"chat_id": 99}
+            )
+
+    asyncio.run(send())
+    assert not boundary.network

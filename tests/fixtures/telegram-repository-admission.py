@@ -179,13 +179,15 @@ async def qualify(home):
         GatewayRunner,
     )
 
-    events, errors = [], []
+    events, errors, patch_messages = [], [], []
     active = None
 
     async def post(_bot, endpoint, data=None, **_):
         if endpoint == "sendMessage":
             assert data["chat_id"] == 42
             events.append(("send", active, data["text"]))
+            if data.get("entities"):
+                patch_messages.append(data)
             return {
                 "message_id": 1000 + len(events),
                 "date": int(queue.now()),
@@ -447,6 +449,15 @@ async def qualify(home):
             module = importlib.util.module_from_spec(fixture)
             fixture.loader.exec_module(module)
             await asyncio.to_thread(module.qualify, home, ROOT, repo, intents)
+            first = repository_intent.status(home, intents[0]["attempt"], 42, 7)
+            await execution._deliver_receipts(bot)
+            assert len(patch_messages) == 1
+            patch_delivery = patch_messages[0]
+            assert patch_delivery["text"] == "Verified unified diff\n" + first["patch"]
+            assert patch_delivery["entities"][0]["language"] == "diff"
+            assert any("exit 1" in event[2] for event in events if event[0] == "send")
+            await execution._deliver_receipts(bot)
+            assert len(patch_messages) == 1
             for index, mode in enumerate(("cancel", "git", "directory", "existing")):
                 uid = 20 + 4 * index
                 name = f"api-{mode}"

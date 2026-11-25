@@ -196,6 +196,10 @@ def test_standing_repository_admission(authority_profile, monkeypatch):
     assert records[-1]["baseline"] == "a" * 40
     assert "confirmation" not in records[-1]
 
+    assert repository_intent.status(home, "4", 42, 7)["outcome"] == "planning"
+    with pytest.raises(ValueError, match="No bound"):
+        repository_intent.status(home, "4", 42, 8)
+
     monkeypatch.setattr(repository_intent, "selected_head", lambda *_: "b" * 40)
     monkeypatch.setattr(
         authority, "bound_checks", lambda *_: {"unit": {"path": "app.py"}}
@@ -329,3 +333,44 @@ def test_export_uses_committed_blobs_and_fences_stale_or_revoked_work(
     with pytest.raises(ValueError, match="revoked"):
         authority.export_reservation(home, staging, interrupted, grant)
     assert list(staging.iterdir()) == [output]
+
+
+def test_repository_status_requires_native_claim_before_executing(
+    authority_profile, monkeypatch
+):
+    from contextlib import contextmanager
+
+    from emuru.projects.repository_lifecycle import KIND, NATIVE_ENGINE
+
+    home, _, _ = authority_profile
+    attempt = "a" * 32
+    intent = {
+        "kind": repository_intent.KIND,
+        "attempt": attempt,
+        "intent": {"owner": 42, "bot": 7, "update": 4},
+    }
+    records = [intent]
+    native_run = None
+
+    @contextmanager
+    def transaction(selected):
+        assert selected == home
+        yield records, None
+
+    def require_card(selected, submitted, *, claimed=False):
+        assert selected == home and submitted == intent and claimed
+        if native_run is None:
+            raise ValueError("Missing native run")
+
+    monkeypatch.setattr(repository_intent, "transaction", transaction)
+    monkeypatch.setattr(board, "require_repository_card", require_card)
+    assert repository_intent.status(home, "4", 42, 7)["outcome"] == "planning"
+    records.append(
+        {"kind": KIND, "attempt": attempt, "phase": "claim", "engine": NATIVE_ENGINE}
+    )
+    assert (
+        repository_intent.status(home, "4", 42, 7)["outcome"]
+        == "awaiting claim verification"
+    )
+    native_run = 1
+    assert repository_intent.status(home, "4", 42, 7)["outcome"] == "executing"
