@@ -32,7 +32,14 @@ def validate_record(value, records, *, before_card=False):
         | (set() if before_card else {"task"})
         | ({"baseline"} if "baseline" in value else set())
         | ({"native_session"} if "native_session" in value else set())
-        | ({"confirmation"} if "confirmation" in value else set())
+        | (value.keys() & {"context", "confirmation"})
+        or (
+            "context" in value
+            and (
+                not isinstance(value["context"], str)
+                or not 0 < len(value["context"].encode()) <= authority.MAX_GOAL_BYTES
+            )
+        )
         or (
             "native_session" in value
             and not authority._token(value["native_session"], r"[a-zA-Z0-9_-]{1,100}")
@@ -54,7 +61,7 @@ def validate_record(value, records, *, before_card=False):
         raise ValueError("Invalid repository intent receipt.")
     if value["kind"] == PREVIEW:
         if (
-            any(key in value for key in ("confirmation", "baseline"))
+            any(key in value for key in ("confirmation", "baseline", "context"))
             or "native_session" not in value
         ):
             raise ValueError("Invalid repository preview.")
@@ -74,6 +81,7 @@ def validate_record(value, records, *, before_card=False):
                 or type(confirmation["update"]) is not int
                 or confirmation["update"] <= value["intent"]["update"]
                 or confirmation["preview"] != digest(preview)
+                or "context" in value
                 or any(
                     value[key] != preview[key]
                     for key in (
@@ -196,7 +204,16 @@ def confirmation_message(value):
 
 
 def admit(
-    home, vault, root, intent, plan, *, policy_generation, native_session, deadline
+    home,
+    vault,
+    root,
+    intent,
+    plan,
+    *,
+    policy_generation,
+    native_session,
+    deadline,
+    context=None,
 ):
     verified = intake(
         home,
@@ -227,6 +244,7 @@ def admit(
         "intent": verified,
         "native_session": native_session,
         "policy": policy_generation,
+        **({"context": context} if context is not None else {}),
     }
     with supervisor._locked(home, write=True) as (parent, size, marker):
         records, size = supervisor._records(parent, size, marker)
@@ -376,8 +394,6 @@ def materialize(home, provider):
                 raise ValueError("Selected repository HEAD changed before reservation.")
         limits = policy["per_task"] | {
             "runs": 1,
-            "model_iterations": 2,
-            "checks": len(selected["scope"]["checks"]),
         }
         authority.reserve(
             home,

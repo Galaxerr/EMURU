@@ -1,0 +1,28 @@
+services:
+  emuru:
+    environment:
+      EMURU_REPOSITORY_INTAKE: "1"
+      EMURU_REPOSITORY_PROVIDER: ${EMURU_REPOSITORY_PROVIDER:?}
+    volumes:
+      - type: bind
+        source: ${EMURU_REPOSITORY_SOCKET_DIR:?}
+        target: /run/emuru-coder
+        read_only: true
+        bind: {create_host_path: false}
+    depends_on:
+      restricted-coder: {condition: service_healthy}
+  restricted-coder:
+    entrypoint: [/opt/hermes/.venv/bin/python, -I, -B, /opt/emuru/infra/hermes/repository-coder.py]
+    environment:
+      EMURU_REPOSITORY_OWNER_UID: ${EMURU_UID:?}
+      EMURU_REPOSITORY_OWNER_GID: ${EMURU_GID:?}
+    volumes:
+      - type: bind
+        source: ${EMURU_REPOSITORY_SOCKET_DIR:?}
+        target: /run/emuru-coder
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD, test, -S, /run/emuru-coder/dispatch.sock]
+      interval: 2s
+      timeout: 1s
+      retries: 5

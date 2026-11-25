@@ -51,6 +51,7 @@ class RepositoryAdmission:
         self.owner_turn = (home, vault, text, owner, bot, request, update)
         self.provider = os.environ.get("EMURU_REPOSITORY_PROVIDER")
         self.selected = None
+        self.context = None
         self.resolution_started = False
         self.choice = None
         self.plan = None
@@ -136,6 +137,16 @@ class RepositoryAdmission:
                     mentions(message, selected) for message in evidence
                 ):
                     return self.choose("unknown", eligible)
+                if source == "conversation":
+                    self.context = next(
+                        (
+                            message
+                            for message in reversed(evidence)
+                            if mentions(message, selected)
+                            and 0 < len(message.encode()) <= authority.MAX_GOAL_BYTES
+                        ),
+                        None,
+                    )
             elif source == "implicit" and len(eligible) == 1:
                 selected = next(iter(eligible))
             else:
@@ -189,6 +200,7 @@ class RepositoryAdmission:
                 policy_generation=self.selected[1],
                 native_session=self.native_session,
                 deadline=deadline,
+                context=self.context,
             )
         except ValueError:
             return REFUSAL

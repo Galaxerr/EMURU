@@ -1,0 +1,43 @@
+#!/bin/bash
+# Run guarded Telegram, pinned Hermes and the restricted checker without network or credentials.
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+image=${1:-emuru:ticket02-qualification}
+exchange=$(mktemp -d)
+coder="emuru-dispatch-fixture-${exchange##*.}"
+owner_uid=$(id -u)
+owner_gid=$(id -g)
+cleanup() {
+    docker rm -f "$coder" >/dev/null 2>&1 || true
+    if [[ -S "$exchange/dispatch.sock" ]]; then
+        unlink "$exchange/dispatch.sock"
+    fi
+    rmdir "$exchange"
+}
+trap cleanup EXIT
+chmod 1733 "$exchange"
+
+common=(
+    --pull=never --network none --ipc none --read-only --cap-drop ALL
+    --security-opt no-new-privileges
+    --tmpfs /tmp:rw,noexec,nodev,nosuid,size=64m,nr_inodes=1024,mode=1777
+    --mount "type=bind,src=$root/src,dst=/opt/emuru/src,readonly"
+    --mount "type=bind,src=$root/infra/hermes,dst=/opt/emuru/infra/hermes,readonly"
+    --entrypoint /opt/hermes/.venv/bin/python -e HOME=/tmp
+)
+docker run -d --init --name "$coder" "${common[@]}" \
+    --user 20001:20001 --pids-limit 64 --memory 512m --memory-swap 512m --cpus 1 \
+    -e "EMURU_REPOSITORY_OWNER_UID=$owner_uid" -e "EMURU_REPOSITORY_OWNER_GID=$owner_gid" \
+    --mount "type=bind,src=$exchange,dst=/run/emuru-coder" \
+    "$image" -I -B /opt/emuru/infra/hermes/repository-coder.py >/dev/null
+for _ in {1..100}; do
+    [[ ! -S "$exchange/dispatch.sock" ]] || break
+    sleep 0.1
+done
+[[ -S "$exchange/dispatch.sock" ]]
+docker run --rm "${common[@]}" --user "$owner_uid:$owner_gid" \
+    --mount "type=bind,src=$exchange,dst=/run/emuru-coder,readonly" \
+    --mount "type=bind,src=$root/tests/fixtures/telegram-repository-admission.py,dst=/opt/emuru/tests/fixtures/telegram-repository-admission.py,readonly" \
+    --mount "type=bind,src=$root/tests/fixtures/repository-dispatch.py,dst=/opt/emuru/tests/fixtures/repository-dispatch.py,readonly" \
+    -e EMURU_FIXTURE_REPOSITORY_DISPATCH=1 \
+    "$image" -I -B /opt/emuru/tests/fixtures/telegram-repository-admission.py /opt/emuru

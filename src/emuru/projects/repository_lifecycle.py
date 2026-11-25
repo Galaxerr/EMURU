@@ -1,4 +1,4 @@
-"""Durable repository attempt ownership and container effect receipts."""
+"""Durable repository attempt ownership and historical effect receipts."""
 
 import re
 from contextlib import contextmanager
@@ -9,6 +9,7 @@ from emuru.projects import supervisor
 from emuru.projects.scout import digest, git
 
 SCHEMA = 1
+NATIVE_ENGINE = "native-coder"
 KIND = "repository-stage"
 STAGES = ("infer", "review", "check")
 HEADER = {"schema", "generation", "previous", "kind"}
@@ -20,6 +21,7 @@ PHASES = {
     "starting": set(),
     "model": {"stage"},
     "observed": {"output"},
+    "native-verified": {"output"},
     "removed": set(),
     "finished": {"outcome", "evidence"},
 }
@@ -60,6 +62,14 @@ def validate_record(value, records):
     last = events[-1]["phase"] if events else None
     if grant is None or value["grant"] != digest(grant):
         raise ValueError("Repository stage grant binding changed.")
+    if (
+        events
+        and events[0]["engine"] == NATIVE_ENGINE
+        and phase not in {"native-verified", "finished"}
+    ):
+        raise ValueError(
+            "Native repository work cannot record legacy launcher effects."
+        )
     if phase == "claim":
         valid = (
             last is None
@@ -103,6 +113,12 @@ def validate_record(value, records):
             and last == ("starting" if current["stage"] == "check" else "model")
             and authority._token(value["output"], "[0-9a-f]{64}")
         )
+    elif phase == "native-verified":
+        valid = (
+            last == "claim"
+            and events[0]["engine"] == NATIVE_ENGINE
+            and authority._token(value["output"], "[0-9a-f]{64}")
+        )
     elif phase == "removed":
         valid = last in {
             "creating",
@@ -114,10 +130,12 @@ def validate_record(value, records):
         }
     else:
         valid = (
-            last in {"claim", "removed"}
+            last in {"claim", "removed", "native-verified"}
             and value["outcome"] in {"completed", "failed", "interrupted"}
             and (
                 value["outcome"] != "completed"
+                or last == "native-verified"
+                and events[-1]["output"] == value["evidence"]
                 or [r["stage"] for r in events if r["phase"] == "creating"]
                 == ["infer", "review", *(["check"] * len(grant["scope"]["checks"]))]
                 and sum(r["phase"] == "observed" for r in events)
@@ -152,9 +170,37 @@ def transaction(home, *, write=False):
         yield records, append
 
 
+def require_native_evidence(grant, contracts, evidence):
+    from emuru.projects.repository_checks import check_evidence
+
+    candidate = evidence.get("candidate")
+    review = evidence.get("review", {})
+    checks = evidence.get("checks", {})
+    if (
+        evidence.get("head") != grant["head"]
+        or not authority._token(candidate, "[0-9a-f]{64}")
+        or not evidence.get("patch")
+        or not evidence.get("changed")
+        or not set(evidence["changed"])
+        <= set(grant["scope"]["write"] + grant["scope"]["create"])
+        or review.get("accepted") is not True
+        or review.get("candidate") != candidate
+        or set(checks) != set(grant["scope"]["checks"])
+        or any(
+            check.get("candidate") != candidate
+            or type(check.get("exit")) is not int
+            or check["exit"] != 0
+            or not check_evidence(contracts[name], check.get("cases"))
+            for name, check in checks.items()
+        )
+    ):
+        raise ValueError("Repository completion lacks bound independent evidence.")
+
+
 class Journal:
     def __init__(self, home, engine):
         self.home, self.engine = Path(home), engine
+        self.native_run = None
 
     def binding(self, attempt):
         with transaction(self.home) as (records, _):
@@ -211,7 +257,7 @@ class Journal:
         with transaction(self.home, write=phase is not None) as (records, append):
             grant = authority.require_reservation(records, attempt, fingerprint)
             self.require_card(records, attempt)
-            if phase in {"sending", "starting"}:
+            if self.engine == NATIVE_ENGINE or phase in {"sending", "starting"}:
                 self.require_baseline(records, grant)
             if phase == "claim":
                 from emuru.projects.supervisor_scout import unresolved
@@ -266,7 +312,10 @@ class Journal:
             raise ValueError(
                 "Repository attempt lacks an acknowledged native card."
             ) from None
-        require_repository_card(self.home, intent)
+        if self.native_run is None:
+            require_repository_card(self.home, intent)
+        else:
+            require_repository_card(self.home, intent, run=self.native_run)
 
     def export(self, attempt, fingerprint):
         import tempfile
@@ -282,7 +331,7 @@ class Journal:
             )
             info = inspect_snapshot(snapshot)
             return {
-                row["path"]: (snapshot / str(i)).read_text()
+                row["path"]: (snapshot / str(i)).read_bytes().decode()
                 for i, row in enumerate(info["files"])
             }
 
@@ -303,9 +352,11 @@ class Journal:
             if outcome == "completed":
                 grant = authority.require_reservation(records, attempt, fingerprint)
                 self.require_baseline(records, grant)
-                authority.bound_checks(
+                contracts = authority.bound_checks(
                     self.home, authority._active(records, grant["repository"])
                 )
+                if self.engine == NATIVE_ENGINE:
+                    require_native_evidence(grant, contracts, evidence)
             # The digest selects immutable bytes; orphan evidence is never a result.
             data = encoded(evidence)
             evidence_id = digest(evidence)
@@ -316,6 +367,28 @@ class Journal:
                 path = folder / f"{attempt}-{evidence_id}.json"
                 if not path.exists():
                     _write_new(folder, path.name, data)
+            if outcome == "completed" and self.engine == NATIVE_ENGINE:
+                append(attempt, fingerprint, "native-verified", output=evidence_id)
+            else:
+                append(
+                    attempt,
+                    fingerprint,
+                    "finished",
+                    outcome=outcome,
+                    evidence=evidence_id,
+                )
+                return
+        self._finish_native(attempt, fingerprint, evidence_id)
+
+    def _finish_native(self, attempt, fingerprint, evidence_id):
+        with transaction(self.home, write=True) as (records, append):
+            grant = authority.require_reservation(records, attempt, fingerprint)
+            self.require_card(records, attempt)
+            self.require_baseline(records, grant)
             append(
-                attempt, fingerprint, "finished", outcome=outcome, evidence=evidence_id
+                attempt,
+                fingerprint,
+                "finished",
+                outcome="completed",
+                evidence=evidence_id,
             )

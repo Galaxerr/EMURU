@@ -196,6 +196,17 @@ def test_standing_repository_admission(authority_profile, monkeypatch):
     assert records[-1]["baseline"] == "a" * 40
     assert "confirmation" not in records[-1]
 
+    monkeypatch.setattr(repository_intent, "selected_head", lambda *_: "b" * 40)
+    monkeypatch.setattr(
+        authority, "bound_checks", lambda *_: {"unit": {"path": "app.py"}}
+    )
+    repository_intent.materialize(home, "approved")
+    assert repository_intent.status(home, "4", 42, 7)["outcome"] == "failed"
+    assert all(
+        record["kind"] != "repository-reservation"
+        for record in supervisor_lifecycle.snapshot(home)
+    )
+
 
 def test_reservations_are_narrow_atomic_and_fenced_by_revocation(authority_profile):
     home, queue, binding = authority_profile

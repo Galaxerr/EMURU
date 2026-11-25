@@ -189,12 +189,16 @@ def load_grant(path):
 
 def source_diff(before, after):
     import difflib
+    from io import StringIO
 
     result = []
     for name in sorted(after):
+        if name not in before and not after[name]:
+            result.append(f"diff --git a/{name} b/{name}\nnew file mode 100644\n")
+            continue
         for line in difflib.unified_diff(
-            before.get(name, b"").decode("utf-8").splitlines(keepends=True),
-            after[name].decode("utf-8").splitlines(keepends=True),
+            StringIO(before.get(name, b"").decode("utf-8"), newline="\n").readlines(),
+            StringIO(after[name].decode("utf-8"), newline="\n").readlines(),
             fromfile="a/" + name if name in before else "/dev/null",
             tofile="b/" + name,
         ):
