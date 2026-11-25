@@ -2,6 +2,8 @@
 
 import json
 import os
+import select
+import signal
 import socket
 import subprocess
 import sys
@@ -207,11 +209,73 @@ def worker(channel, request, folder):
     channel.send({"files": snapshot()})
 
 
+def run_scoped(command, request, channel, *, seconds, capture=False, **kwargs):
+    """Drain the subprocess group before acknowledging an effect or disconnect."""
+    deadline = time.monotonic() + seconds
+    peer = select.poll()
+    peer.register(
+        channel.connection, select.POLLRDHUP | select.POLLHUP | select.POLLERR
+    )
+    with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as stdout:
+        stdin.write(encoded(request))
+        stdin.seek(0)
+        with subprocess.Popen(
+            command,
+            stdin=stdin,
+            stdout=stdout if capture else subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            **kwargs,
+        ) as process:
+            try:
+                while not os.waitid(
+                    os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT
+                ):
+                    if time.monotonic() >= deadline or peer.poll(50):
+                        break
+            finally:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+            stopped_by = time.monotonic() + 2
+            while True:
+                try:
+                    os.killpg(process.pid, 0)
+                except ProcessLookupError:
+                    break
+                if time.monotonic() >= stopped_by:
+                    # Exiting the container also stops its PID namespace.
+                    os._exit(1)
+                time.sleep(0.02)
+            stdout.seek(0)
+            return process.returncode, stdout.read(262145) if capture else b""
+
+
 def handle(connection, uid, gid, slots):
     try:
         with connection:
             channel = RepositoryChannel(connection, uid, gid, time.monotonic() + 15)
             request = channel.receive()
+            if request == {"drain": True}:
+                # Owner-side dispatcher serialization prevents a new job during drain.
+                if not slots.acquire(timeout=10):
+                    raise TimeoutError("Repository worker drain unproven.")
+                try:
+                    # A detached session can leave the original process group.
+                    # The dedicated service has its own PID namespace.
+                    stopped_by = time.monotonic() + 2
+                    while {
+                        int(pid) for pid in os.listdir("/proc") if pid.isdecimal()
+                    } - {1, os.getpid()}:
+                        if time.monotonic() >= stopped_by:
+                            raise TimeoutError("Repository namespace drain unproven.")
+                        time.sleep(0.02)
+                    channel.send({"clean": True})
+                finally:
+                    slots.release()
+                return
             channel.deadline = request["deadline"]
             remaining = channel.deadline - time.monotonic()
             if not 0 < remaining <= 600:
@@ -220,24 +284,24 @@ def handle(connection, uid, gid, slots):
                 verification = request["verify"]
                 if not valid_contract(verification["contract"]):
                     raise ValueError("Invalid verification contract.")
-                process = subprocess.run(
+                exit_code, output = run_scoped(
                     CHECK_COMMAND,
-                    input=encoded(verification),
-                    capture_output=True,
-                    timeout=min(remaining, LIMITS["check_seconds"]),
-                    check=False,
+                    verification,
+                    channel,
+                    capture=True,
+                    seconds=min(remaining, LIMITS["check_seconds"]),
                 )
                 channel.send(
                     {
-                        "exit": process.returncode,
-                        "cases": json.loads(process.stdout)
-                        if process.returncode == 0
+                        "exit": exit_code,
+                        "cases": json.loads(output)
+                        if exit_code == 0 and len(output) <= 262144
                         else None,
                     }
                 )
             elif request.get("edit") is True:
                 with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-                    subprocess.run(
+                    run_scoped(
                         [
                             sys.executable,
                             "-I",
@@ -246,7 +310,8 @@ def handle(connection, uid, gid, slots):
                             str(connection.fileno()),
                             temporary,
                         ],
-                        input=encoded(request),
+                        request,
+                        channel,
                         env=os.environ
                         | {
                             "HERMES_HOME": f"{temporary}/hermes",
@@ -255,10 +320,7 @@ def handle(connection, uid, gid, slots):
                         },
                         pass_fds=(connection.fileno(),),
                         cwd=temporary,
-                        timeout=remaining,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        check=False,
+                        seconds=remaining,
                     )
                 channel.send({"clean": True})
     except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
@@ -291,8 +353,8 @@ def main():
         path.chmod(0o666)
         server.listen(1)
         while True:
-            slots.acquire()
             connection, _ = server.accept()
+            slots.acquire()
             Thread(
                 target=handle, args=(connection, uid, gid, slots), daemon=True
             ).start()

@@ -2243,6 +2243,8 @@ def test_repository_status_delivers_exact_patch_privately(
     command = "/project repository-status " + attempt
     b.queue.stage(7, [raw(1, command, owner_id=99), raw(2, command)], "emuru")
     asyncio.run(b.bridge.once())
+    assert b.queue.stage(7, [raw(2, command)], "emuru") == ["completed"]
+    assert repository_intent.notice_state(home, attempt) == "delivered"
     messages = [data for endpoint, data in b.network if endpoint == "sendMessage"]
     documents = [data for endpoint, data in b.network if endpoint == "sendDocument"]
     assert all(data["chat_id"] == 42 for data in messages + documents)

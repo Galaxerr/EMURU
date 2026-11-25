@@ -1,5 +1,6 @@
 """Profile-wide service fence; callers hold the service lifecycle lock."""
 
+import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -66,6 +67,23 @@ def check_compatible(home, root):
             raise ValueError(
                 "Repository confirmation state incompatible; refuse rollback."
             )
+    if any(
+        r["kind"] == "repository-intent-prepared"
+        or (r["kind"] == "repository-intent-refused" and "reason" in r)
+        for r in records
+    ):
+        candidate = Path(root) / "src/emuru/projects/repository_intent.py"
+        if (
+            not candidate.is_file()
+            or 'PREPARED = "repository-intent-prepared"' not in candidate.read_text()
+        ):
+            raise ValueError("Repository recovery state incompatible; refuse rollback.")
+    for phase in {"native-observed", "native-terminal"} & {
+        r.get("phase") for r in records
+    }:
+        candidate = Path(root) / "src/emuru/projects/repository_lifecycle.py"
+        if not candidate.is_file() or f'"{phase}":' not in candidate.read_text():
+            raise ValueError("Repository recovery state incompatible; refuse rollback.")
     if any(
         r["kind"] in {KIND, "repository-intent", "repository-intent-refused"}
         for r in records
@@ -143,6 +161,17 @@ def require_absent(kind, identity):
 
 def inspect_idle(home, root, records):
     """A free lock alone proves nothing about a dead launcher's surviving work."""
+    from emuru.projects.board import running_repository_cards
+    from emuru.projects.repository_lifecycle import pending
+
+    if pending(records):
+        raise ValueError("Repository work active or uncertain; sleep fence retained.")
+    if any(
+        r["kind"] == "repository-intent" for r in records
+    ) and running_repository_cards(home):
+        raise ValueError(
+            "Native repository board owns active work; sleep fence retained."
+        )
     if unresolved(records):
         raise ValueError("Project work active or uncertain; sleep fence retained.")
     for stage in records:
@@ -179,7 +208,32 @@ def inspect_idle(home, root, records):
         detail = projection(home, root, records, enrollment)
         if detail.get("execution") != "finished":
             raise ValueError("Project outcome uncertain; sleep fence retained.")
-    coder_board.ensure_idle(home, root, None)
+    from emuru.vault.mutations import _read_database
+
+    folder = Path(home) / "emuru-projects"
+    attempts = folder / "coder-attempts"
+    try:
+        coder_board.ensure_idle(home, root, None)
+    except (FileNotFoundError, ModuleNotFoundError):
+        if attempts.exists() or attempts.is_symlink():
+            raise
+        agents = (coder_board.CODER, coder_board.SCOUT, "emuru-reviewer")
+        active = sorted(coder_board.ACTIVE)
+        slots = ", ".join("?" for _ in active)
+        try:
+            with _read_database(folder / "kanban.db") as db:
+                legacy = db.execute(
+                    f"SELECT 1 FROM tasks WHERE assignee IN (?, ?, ?) AND status IN ({slots}) LIMIT 1",
+                    (*agents, *active),
+                ).fetchone()
+        except FileNotFoundError:
+            if any(r["kind"] == "repository-intent" for r in records):
+                raise ValueError(
+                    "Project board disappeared; sleep fence retained."
+                ) from None
+        else:
+            if legacy:
+                raise ValueError("Another Scout or coder task is active or unresolved.")
 
 
 @contextmanager
@@ -203,7 +257,7 @@ def wake_inspection(home, root):
     try:
         with dispatcher_lock(Path(home)):
             inspect_idle(home, root, snapshot(home))
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, sqlite3.Error, ImportError) as error:
         return f"Project work not proven idle; sleep fence retained ({type(error).__name__})."
     return None
 
@@ -232,6 +286,6 @@ def clear_after_wake(home, root, *, image):
                     size,
                     {"kind": "sleep-fence", "active": False},
                 )
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, sqlite3.Error, ImportError) as error:
         return f"Project work not proven idle; sleep fence retained ({type(error).__name__})."
     return None

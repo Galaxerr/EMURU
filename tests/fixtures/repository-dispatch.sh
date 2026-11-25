@@ -37,6 +37,10 @@ done
 [[ -S "$exchange/dispatch.sock" ]]
 docker run --rm "${common[@]}" --user "$owner_uid:$owner_gid" \
     --mount "type=bind,src=$exchange,dst=/run/emuru-coder,readonly" \
+    --mount "type=bind,src=$root/tests/fixtures/repository-recovery.py,dst=/opt/emuru/tests/fixtures/repository-recovery.py,readonly" \
+    "$image" -I -B /opt/emuru/tests/fixtures/repository-recovery.py
+docker run --rm "${common[@]}" --user "$owner_uid:$owner_gid" \
+    --mount "type=bind,src=$exchange,dst=/run/emuru-coder,readonly" \
     --mount "type=bind,src=$root/tests/fixtures/telegram-repository-admission.py,dst=/opt/emuru/tests/fixtures/telegram-repository-admission.py,readonly" \
     --mount "type=bind,src=$root/tests/fixtures/repository-dispatch.py,dst=/opt/emuru/tests/fixtures/repository-dispatch.py,readonly" \
     -e EMURU_FIXTURE_REPOSITORY_DISPATCH=1 \

@@ -190,6 +190,7 @@ def test_standing_repository_admission(authority_profile, monkeypatch):
     records = supervisor_lifecycle.snapshot(home)
     assert [record["kind"] for record in records] == [
         "repository-policy",
+        repository_intent.PREPARED,
         repository_intent.KIND,
     ]
     assert records[-1]["intent"]["update"] == 4

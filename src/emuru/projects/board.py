@@ -453,7 +453,7 @@ def repository_card_binding(intent):
     return tenant, key, body
 
 
-def require_repository_card(home, intent, *, run=None, claimed=False):
+def require_repository_card(home, intent, *, run=None, claimed=False, ready=False):
     """Recheck the exact card and, after claim, its native run ownership."""
     tenant, key, body = repository_card_binding(intent)
     with mutations._read_database(Path(home) / "emuru-projects/kanban.db") as db:
@@ -467,7 +467,7 @@ def require_repository_card(home, intent, *, run=None, claimed=False):
         if type(run) is not int or run <= 0:
             raise ValueError("Native repository claim has no verified run.")
     status, claim, run_id = (
-        ("blocked", None, None)
+        ("ready" if ready else "blocked", None, None)
         if run is None
         else ("running", "emuru:" + intent["attempt"], run)
     )
@@ -477,9 +477,93 @@ def require_repository_card(home, intent, *, run=None, claimed=False):
         raise ValueError("Native repository card changed or has ambiguous ownership.")
 
 
+def repository_card_baseline(home, intent):
+    """Read the original binding when a legacy card committed before its intent."""
+    from emuru.projects.reviewer import unique_fields
+
+    tenant, key, _ = repository_card_binding(intent)
+    try:
+        with mutations._read_database(Path(home) / "emuru-projects/kanban.db") as db:
+            matches = db.execute(
+                "SELECT id,body,block_kind FROM tasks WHERE tenant=? AND idempotency_key=? LIMIT 2",
+                (tenant, key),
+            ).fetchall()
+    except FileNotFoundError:
+        return None
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise ValueError("Ambiguous interrupted repository card.")
+    task, body, block = matches[0]
+    if block == "needs_input":
+        raise ValueError(
+            "Original repository baseline is stale. Submit a fresh request for the current HEAD."
+        )
+    baseline = json.loads(body, object_pairs_hook=unique_fields).get("baseline")
+    if not isinstance(baseline, str) or not re.fullmatch(
+        "(?:[0-9a-f]{40}|[0-9a-f]{64})", baseline
+    ):
+        raise ValueError("Interrupted repository card has no proven baseline.")
+    require_repository_card(home, intent | {"task": task, "baseline": baseline})
+    return baseline
+
+
+def orphan_repository_cards(home, attempt):
+    """Read only candidate bindings. The caller must prove their owner and policy."""
+    try:
+        with mutations._read_database(Path(home) / "emuru-projects/kanban.db") as db:
+            return db.execute(
+                "SELECT id,tenant,body,block_kind FROM tasks WHERE idempotency_key=? "
+                "AND status='blocked' AND created_by='emuru-owner' "
+                "AND claim_lock IS NULL AND current_run_id IS NULL AND worker_pid IS NULL "
+                "AND assignee IS NULL AND workspace_kind='scratch' AND workspace_path IS NULL LIMIT 2",
+                ("emuru:repository:" + attempt,),
+            ).fetchall()
+    except FileNotFoundError:
+        return []
+
+
+def unreconciled_repository_cards(home):
+    try:
+        with mutations._read_database(Path(home) / "emuru-projects/kanban.db") as db:
+            return db.execute(
+                "SELECT idempotency_key FROM tasks WHERE status='blocked' AND block_kind IS NULL "
+                "AND idempotency_key GLOB 'emuru:repository:*'"
+            ).fetchall()
+    except FileNotFoundError:
+        return []
+
+
+def running_repository_cards(home):
+    try:
+        with mutations._read_database(Path(home) / "emuru-projects/kanban.db") as db:
+            return db.execute(
+                "SELECT id,idempotency_key FROM tasks WHERE status IN ('ready','running') "
+                "AND idempotency_key GLOB 'emuru:repository:*'"
+            ).fetchall()
+    except FileNotFoundError:
+        return []
+
+
+def mark_stale_repository_card(home, root, task, body):
+    with project_board(home, root) as (kb, db):
+        card = kb.get_task(db, task)
+        if (
+            not card
+            or card.status != "blocked"
+            or card.body != body
+            or card.current_run_id
+        ):
+            raise ValueError("Interrupted repository card changed during recovery.")
+        if card.block_kind is None and not kb.block_task(
+            db, task, kind="needs_input", reason="Original repository baseline stale"
+        ):
+            raise ValueError("Interrupted repository card could not be blocked.")
+
+
 def claim_repository_card(home, root, task, attempt, seconds):
     with project_board(home, root) as (kb, db):
-        if kb.unblock_task(db, task):
+        if kb.get_task(db, task).status == "ready" or kb.unblock_task(db, task):
             claimed = kb.claim_task(
                 db, task, ttl_seconds=seconds, claimer="emuru:" + attempt
             )
@@ -488,7 +572,57 @@ def claim_repository_card(home, root, task, attempt, seconds):
     raise ValueError("Native repository card could not be claimed.")
 
 
-def finish_repository_card(home, root, task, run, outcome):
+def repository_run(home, root, intent, *, evidence=None):
+    tenant, key, body = repository_card_binding(intent)
+    task = intent["task"]
+    with project_board_readonly(home, root) as (kb, db):
+        card = kb.get_task(db, task)
+        if (
+            card is None
+            or (card.tenant, card.idempotency_key, card.body) != (tenant, key, body)
+            or card.assignee is not None
+            or card.workspace_kind != "scratch"
+            or card.workspace_path is not None
+            or card.worker_pid is not None
+        ):
+            raise ValueError("Native repository recovery card changed.")
+        runs = kb.list_runs(db, task)
+        if (
+            not runs
+            and card.status in {"ready", "blocked"}
+            and not (card.current_run_id or card.claim_lock)
+        ):
+            return card.status, None
+        if len(runs) == 1:
+            run = runs[0]
+            if (
+                card.status == "running"
+                and card.claim_lock == "emuru:" + intent["attempt"]
+                and card.current_run_id == run.id
+                and run.claim_lock == card.claim_lock
+                and run.ended_at is None
+            ):
+                return card.status, run.id
+            if (
+                card.status in {"blocked", "done"}
+                and card.status == run.status
+                and run.outcome == ("completed" if card.status == "done" else "blocked")
+                and run.ended_at is not None
+                and card.claim_lock is None
+                and card.current_run_id is None
+                and run.claim_lock == "emuru:" + intent["attempt"]
+                and run.worker_pid is None
+                and (
+                    card.status != "done"
+                    or evidence is None
+                    or run.metadata == {"emuru_evidence": evidence}
+                )
+            ):
+                return card.status, run.id
+    raise ValueError("Native repository run ownership is uncertain.")
+
+
+def finish_repository_card(home, root, task, run, outcome, *, evidence=None):
     with project_board(home, root) as (kb, db):
         if outcome == "completed":
             return kb.complete_task(
@@ -497,7 +631,12 @@ def finish_repository_card(home, root, task, run, outcome):
                 summary="Verified repository proposal",
                 expected_run_id=run,
                 fire_lifecycle_hook=False,
+                metadata={"emuru_evidence": evidence} if evidence else None,
             )
         return kb.block_task(
-            db, task, reason=outcome, kind="needs_input", expected_run_id=run
+            db,
+            task,
+            reason=outcome if run is not None else None,
+            kind="needs_input",
+            expected_run_id=run,
         )

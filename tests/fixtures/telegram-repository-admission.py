@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 
@@ -504,6 +505,35 @@ async def qualify(home):
                     continue
                 assert (dest / ".git").exists() == (mode == "git")
                 await asyncio.to_thread(module.qualify_api, home, ROOT, attempt)
+                before = supervisor_lifecycle.snapshot(home)
+                expected = repository_intent.status(home, attempt, 42, 7)["patch"]
+                delivered = len(patch_messages)
+
+                async def lost_before_send(*_):
+                    raise OSError("Synthetic interruption before Telegram egress.")
+
+                def lost_after_send(*_):
+                    raise OSError("Synthetic interruption after Telegram egress.")
+
+                target, name, fault = (
+                    (execution, "_present_repository_report", lost_before_send)
+                    if mode == "git"
+                    else (repository_intent, "finish_notice", lost_after_send)
+                )
+                with patch.object(target, name, fault):
+                    await execution._deliver_receipts(bot)
+                delivered += int(mode == "directory")
+                assert len(patch_messages) == delivered
+                assert repository_intent.notice_state(home, attempt) == "uncertain"
+                await execution._deliver_receipts(bot)
+                assert len(patch_messages) == delivered
+                await turn(uid + 3, f"/project repository-status {attempt}")
+                assert len(patch_messages) == delivered + 1
+                assert (
+                    patch_messages[-1]["text"] == "Verified unified diff\n" + expected
+                )
+                assert repository_intent.notice_state(home, attempt) == "delivered"
+                assert supervisor_lifecycle.snapshot(home) == before
         print(
             json.dumps(
                 {

@@ -183,6 +183,7 @@ class NativeTelegram:
                 )
                 self.mutation_target = (home, vault)
         self._current = contextvars.ContextVar("emuru_native_turn", default=None)
+        self._repository_delivery = asyncio.Lock()
         self._revision_context = contextvars.ContextVar(
             "emuru_proposal_context", default=None
         )
@@ -225,21 +226,21 @@ class NativeTelegram:
             or os.environ.get("EMURU_REPOSITORY_INTAKE") != "1"
         ):
             return
-        from emuru.projects.coder_board import _write_new
-        from emuru.projects.repository_intent import claim_notice
+        from emuru.projects.repository_intent import claim_notice, finish_notice
 
         try:
-            for _ in range(3):
-                item = claim_notice(
-                    self.mutation_target[0], self.queue.owner_id, bot.id
-                )
-                if item is None:
-                    break
-                update, report, folder, attempt = item
-                async with asyncio.timeout(self.turn_timeout):
-                    with self._turn_scope(update, notice=True):
-                        await self._present_repository_report(bot, report)
-                _write_new(folder, f"{attempt}.delivered", b"delivered")
+            async with self._repository_delivery:
+                for _ in range(3):
+                    item = claim_notice(
+                        self.mutation_target[0], self.queue.owner_id, bot.id
+                    )
+                    if item is None:
+                        break
+                    update, report, folder, attempt = item
+                    async with asyncio.timeout(self.turn_timeout):
+                        with self._turn_scope(update, notice=True):
+                            await self._present_repository_report(bot, report)
+                    finish_notice(folder, attempt)
         except Exception:  # noqa: BLE001 -- unknown egress is never retried
             logger.warning(
                 "Repository outcome notice unavailable; inspect repository status"
@@ -350,6 +351,10 @@ class NativeTelegram:
             lines.append(report["preview"])
         if report.get("reason"):
             lines.append(report["reason"])
+        if report.get("delivery_uncertain"):
+            lines.append(
+                "The previous delivery could not be confirmed. The verified result follows."
+            )
         if outcome in {"completed", "failed", "interrupted"}:
             workspace = report.get("workspace")
             lines.append(
@@ -683,12 +688,37 @@ class NativeTelegram:
                     try:
                         self.queue.mark_tools_started(bot, uid)
                         if text.split()[1:2] == ["repository-status"]:
-                            from emuru.projects.repository_intent import status
-
-                            report = status(
-                                home, text.split(maxsplit=2)[-1], owner, bot
+                            from emuru.projects.repository_intent import (
+                                delivery_folder,
+                                finish_notice,
+                                notice_state,
+                                start_notice,
+                                status,
                             )
-                            await self._present_repository_report(self._app.bot, report)
+
+                            async with self._repository_delivery:
+                                report = status(
+                                    home, text.split(maxsplit=2)[-1], owner, bot
+                                )
+                                attempt = report["attempt"]
+                                terminal = report["outcome"] == "completed"
+                                if terminal:
+                                    folder = delivery_folder(home)
+                                    report["delivery_uncertain"] = (
+                                        notice_state(home, attempt) == "uncertain"
+                                    )
+                                    start_notice(
+                                        folder,
+                                        attempt,
+                                        owner,
+                                        bot,
+                                        report.get("request", uid),
+                                    )
+                                await self._present_repository_report(
+                                    self._app.bot, report
+                                )
+                                if terminal:
+                                    finish_notice(folder, attempt)
                             result = ""
                         elif repository_capture_command:
                             from emuru.projects.results import repository_capture

@@ -95,7 +95,10 @@ def _locked(home, *, write=False):
                 or marker["generation"] < 0
             ):
                 raise ValueError("Unsupported supervisor opt-in schema.")
-            yield parent, RECEIPT_BYTES + os.fstat(fd).st_size, marker
+            size = RECEIPT_BYTES + os.fstat(fd).st_size
+            if write:
+                marker = _recover_repository_tail(folder, parent, size, marker)
+            yield parent, size, marker
         finally:
             os.close(fd)
 
@@ -106,10 +109,14 @@ def _validate_continuation_record(value, records):
         from emuru.projects.repository_authority import validate_stop
 
         validate_stop(value, records)
-    elif kind in {"repository-intent", "repository-preview"}:
-        from emuru.projects.repository_intent import PREVIEW, validate_record
+    elif kind in {
+        "repository-intent",
+        "repository-preview",
+        "repository-intent-prepared",
+    }:
+        from emuru.projects.repository_intent import KIND, validate_record
 
-        validate_record(value, records, before_card=kind == PREVIEW)
+        validate_record(value, records, before_card=kind != KIND)
     elif kind == "repository-intent-refused":
         from emuru.projects.repository_intent import validate_refusal
 
@@ -322,7 +329,12 @@ def _records(parent, size, marker):
         from emuru.projects.continuation import manifest_bytes
 
         size += manifest_bytes(Path(os.readlink(f"/proc/self/fd/{parent}")).parents[1])
-    if size + metadata_pending(records) > METADATA_BYTES:
+    from emuru.projects.repository_lifecycle import admission_pending_bytes
+
+    if (
+        size + metadata_pending(records) + admission_pending_bytes(records)
+        > METADATA_BYTES
+    ):
         raise ValueError(
             "Supervisor metadata and committed lifecycle reservations exceed capacity."
         )
@@ -375,6 +387,25 @@ def _publish_marker(folder, marker):
         os.fsync(parent)
 
 
+def _recover_repository_tail(folder, parent, size, marker):
+    """Finish a fully published repository record left ahead of its marker."""
+    name = f"{marker['generation'] + 1:08d}.json"
+    try:
+        value, _ = _read(parent, name)
+    except FileNotFoundError:
+        return marker
+    if (
+        not isinstance(value, dict)
+        or not str(value.get("kind", "")).startswith("repository-")
+        or value.get("previous") != marker["head"]
+    ):
+        return marker
+    recovered = marker | {"generation": marker["generation"] + 1, "head": digest(value)}
+    _records(parent, size, recovered)
+    _publish_marker(folder, recovered)
+    return recovered
+
+
 def _append(folder, records, size, value, *, emergency=False):
     from emuru.projects.coder_board import _write_new
 
@@ -398,6 +429,7 @@ def _append(folder, records, size, value, *, emergency=False):
         validate_record(value, records)
     _validate_continuation_record(value, records)
     data = encoded(value)
+    from emuru.projects.repository_lifecycle import admission_pending_bytes
     from emuru.projects.supervisor_controls import emergency_size
     from emuru.projects.supervisor_scout import metadata_pending
 
@@ -406,13 +438,27 @@ def _append(folder, records, size, value, *, emergency=False):
         and value["phase"] != "admitted"
     )
     restriction_reserve = max(EMERGENCY_BYTES, emergency_size([*records, value]))
+    updated = [*records, value]
     if len(data) > RECEIPT_BYTES or size + len(data) + metadata_pending(
-        [*records, value]
-    ) > METADATA_BYTES - (0 if emergency or prepaid else restriction_reserve):
+        updated
+    ) + admission_pending_bytes(updated) > METADATA_BYTES - (
+        0 if emergency or prepaid else restriction_reserve
+    ):
         raise ValueError(
             "Supervisor metadata admission exhausted; 4 KiB emergency reserve retained."
         )
-    _write_new(folder, f"{value['generation']:08d}.json", data)
+    name = f"{value['generation']:08d}.json"
+    if value["kind"].startswith("repository-"):
+        from emuru.models.gateway import write_private
+
+        staged = folder.parent / ".repository-receipt"
+        write_private(staged, data.decode())
+        with mutations.directory(folder) as parent:
+            os.link(staged, name, dst_dir_fd=parent)
+            os.fsync(parent)
+        staged.unlink()
+    else:
+        _write_new(folder, name, data)
     _publish_marker(
         folder.parent,
         {

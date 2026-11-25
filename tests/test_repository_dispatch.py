@@ -46,6 +46,9 @@ def attempt():
         def effect(self, *_):
             yield
 
+        def observe(self, *_):
+            pass
+
     @contextmanager
     def verify(contract, source, _deadline):
         assert contract == CONTRACTS["unit"]

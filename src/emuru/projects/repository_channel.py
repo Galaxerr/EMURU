@@ -1,6 +1,7 @@
 """Bounded messages on the dedicated owner-to-coder Unix socket."""
 
 import json
+import select
 import socket
 import struct
 import time
@@ -21,6 +22,7 @@ class RepositoryChannel:
         self.connection = connection
         self.deadline = deadline
         self.pending = bytearray()
+        self.guard = None
 
     def _set_timeout(self):
         timeout = self.deadline - time.monotonic()
@@ -41,6 +43,8 @@ class RepositoryChannel:
         self._set_timeout()
         scanned = 0
         while True:
+            if self.guard is not None:
+                self.guard()
             newline = self.pending.find(b"\n", scanned)
             if newline >= 0:
                 frame = self.pending[:newline]
@@ -57,6 +61,13 @@ class RepositoryChannel:
                 raise ValueError("Repository socket message exceeds the size limit.")
             scanned = len(self.pending)
             self._set_timeout()
+            if (
+                self.guard is not None
+                and not select.select(
+                    [self.connection], [], [], min(self.connection.gettimeout(), 0.2)
+                )[0]
+            ):
+                continue
             chunk = self.connection.recv(min(65536, MAX_FRAME + 1 - len(self.pending)))
             if not chunk:
                 raise ValueError("Repository socket message ended without a delimiter.")

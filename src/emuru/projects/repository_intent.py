@@ -10,9 +10,13 @@ from subprocess import SubprocessError
 
 from emuru.projects import repository_authority as authority
 from emuru.projects import supervisor
-from emuru.projects.repository_lifecycle import reservation, transaction
+from emuru.projects.repository_lifecycle import (
+    BaselineChanged,
+    reservation,
+    transaction,
+)
 from emuru.projects.reviewer import unique_fields
-from emuru.projects.scout import digest, git
+from emuru.projects.scout import digest, encoded, git
 from emuru.projects.supervisor_lifecycle import fenced, require_admission
 from emuru.telegram.queue import REPOSITORY_CONFIRM as CONFIRM
 from emuru.telegram.queue import confirmed_repository_claim
@@ -20,6 +24,7 @@ from emuru.vault import mutations
 
 KIND = "repository-intent"
 PREVIEW = "repository-preview"
+PREPARED = "repository-intent-prepared"
 PLAN = {"repository", "scope"}
 INTENT = {"owner", "bot", "update", "request", "goal"}
 
@@ -56,6 +61,7 @@ def validate_record(value, records, *, before_card=False):
             and not authority._token(value["task"], r"[a-zA-Z0-9_-]{1,64}")
         )
         or not authority._scope(value["scope"])
+        or (value["kind"] == PREPARED and "baseline" not in value)
         or type(value["intent"]) is not dict
         or set(value["intent"]) not in (INTENT, INTENT | {"session"})
     ):
@@ -101,6 +107,21 @@ def validate_record(value, records, *, before_card=False):
         elif "confirmation" in value:
             raise ValueError("Repository confirmation requires a bound preview.")
     intent = value["intent"]
+    prepared = next(
+        (
+            r
+            for r in records
+            if r["kind"] == PREPARED and r["attempt"] == value["attempt"]
+        ),
+        None,
+    )
+    if prepared is not None and (
+        before_card
+        or value
+        != submission(prepared)
+        | {key: value[key] for key in ("schema", "generation", "previous", "task")}
+    ):
+        raise ValueError("Repository admission differs from its prepared intent.")
     policy = authority._active(records, value["repository"])
     scope = value["scope"]
     if (
@@ -352,7 +373,9 @@ def confirm(home, vault, root, text, owner, bot, request, update):
                 raise ValueError(
                     f"Project choice already recorded as {choice['mode']}."
                 )
-        if any(r["kind"] == KIND and r["attempt"] == attempt for r in records):
+        if any(
+            r["kind"] in {KIND, PREPARED} and r["attempt"] == attempt for r in records
+        ):
             return message
         if mode == "cancel":
             kind = "repository-cancel"
@@ -419,7 +442,7 @@ def confirm(home, vault, root, text, owner, bot, request, update):
 
 
 def _admit(home, root, records, size, value):
-    from emuru.projects.board import repository_card, require_repository_card
+    from emuru.projects.board import repository_card_baseline
 
     require_admission(records)
     validate_record(
@@ -431,19 +454,78 @@ def _admit(home, root, records, size, value):
     if time.time() >= policy["expires"]:
         raise ValueError("Repository enrollment expired.")
     head = selected_head(home, policy)
-    if value.get("baseline", head) != head:
-        raise ValueError("Selected project baseline changed before admission.")
-    value["baseline"] = head
+    legacy = repository_card_baseline(home, value)
+    value["baseline"] = legacy or value.get("baseline", head)
     if time.time() >= policy["expires"]:
         raise ValueError("Repository authority expired before admission.")
+    prepared, size = supervisor._append(
+        Path(home) / "emuru-projects/supervisor",
+        records,
+        size,
+        value | {"kind": PREPARED},
+    )
     try:
-        value["task"] = repository_card(home, root, value)
-        require_repository_card(home, value)
-        supervisor._append(
-            Path(home) / "emuru-projects/supervisor", records, size, value
-        )
+        complete_admission(home, root, records, size, prepared, head=head)
     except (ValueError, OSError, sqlite3.Error) as error:
         raise OSError("Repository card or intent persistence is uncertain.") from error
+
+
+def submission(prepared):
+    return {
+        key: value
+        for key, value in prepared.items()
+        if key not in {"schema", "generation", "previous"}
+    } | {"kind": KIND}
+
+
+def complete_admission(home, root, records, size, prepared, *, head=None):
+    from emuru.projects.board import repository_card, require_repository_card
+
+    folder = Path(home) / "emuru-projects/supervisor"
+    attempt = prepared["attempt"]
+    policy = authority._active(records, prepared["repository"])
+    reason = None
+    if (
+        not policy
+        or prepared["policy"] != policy["generation"]
+        or time.time() >= policy["expires"]
+        or authority.stopped(records, prepared)
+    ):
+        reason = "authority"
+    else:
+        if head is None:
+            head = selected_head(home, policy)
+        if head != prepared["baseline"]:
+            reason = "stale"
+    if reason:
+        supervisor._append(
+            folder,
+            records,
+            size,
+            {"kind": "repository-intent-refused", "attempt": attempt, "reason": reason},
+            emergency=True,
+        )
+        return
+    value = submission(prepared)
+    value["task"] = repository_card(home, root, value)
+    require_repository_card(home, value)
+    supervisor._append(folder, records, size, value)
+
+
+def recover_admission(home, root):
+    with supervisor._locked(home, write=True) as (parent, size, marker):
+        records, size = supervisor._records(parent, size, marker)
+        if fenced(records):
+            return
+        settled = {
+            r["attempt"]
+            for r in records
+            if r["kind"] in {KIND, "repository-intent-refused"}
+        }
+        for prepared in records:
+            if prepared["kind"] == PREPARED and prepared["attempt"] not in settled:
+                complete_admission(home, root, records, size, prepared)
+                break
 
 
 def materialize(home, provider):
@@ -495,7 +577,9 @@ def materialize(home, provider):
                 raise ValueError("Repository check exceeds the approved snapshot.")
             head = selected_head(home, policy)
             if selected.get("baseline", head) != head:
-                raise ValueError("Selected repository HEAD changed before reservation.")
+                raise BaselineChanged(
+                    "Selected repository HEAD changed before reservation."
+                )
         limits = policy["per_task"] | {
             "runs": 1,
         }
@@ -510,10 +594,16 @@ def materialize(home, provider):
             expires=min(int(time.time()) + limits["seconds"], policy["expires"]),
             intent=selected["intent"],
         )
+    except BaselineChanged:
+        refuse_stale(home, selected["attempt"])
     except (ValueError, OSError, SubprocessError):
         with supervisor._locked(home, write=True) as (parent, size, marker):
             records, size = supervisor._records(parent, size, marker)
-            if not reservation(records, selected["attempt"]):
+            if not reservation(records, selected["attempt"]) and not any(
+                r["kind"] == "repository-intent-refused"
+                and r["attempt"] == selected["attempt"]
+                for r in records
+            ):
                 supervisor._append(
                     Path(home) / "emuru-projects/supervisor",
                     records,
@@ -525,25 +615,302 @@ def materialize(home, provider):
                 )
 
 
+def refuse_stale(home, attempt):
+    from emuru.projects.repository_lifecycle import history
+
+    with supervisor._locked(home, write=True) as (parent, size, marker):
+        records, size = supervisor._records(parent, size, marker)
+        if history(records, attempt) or any(
+            r["kind"] == "repository-intent-refused" and r["attempt"] == attempt
+            for r in records
+        ):
+            return
+        supervisor._append(
+            Path(home) / "emuru-projects/supervisor",
+            records,
+            size,
+            {
+                "kind": "repository-intent-refused",
+                "attempt": attempt,
+                "reason": "stale",
+            },
+            emergency=True,
+        )
+
+
 def validate_refusal(value, records):
+    from emuru.projects.repository_lifecycle import history
+
     if (
-        set(value) != {"kind", "schema", "generation", "previous", "attempt"}
+        set(value)
+        != {"kind", "schema", "generation", "previous", "attempt"}
+        | (value.keys() & {"reason"})
+        or value.get("reason", "authority") not in {"authority", "stale"}
         or not any(
-            r["kind"] == KIND and r["attempt"] == value["attempt"] for r in records
+            r["kind"] in {KIND, PREPARED} and r["attempt"] == value["attempt"]
+            for r in records
         )
         or any(
             r["kind"] == value["kind"] and r["attempt"] == value["attempt"]
             for r in records
         )
-        or reservation(records, value["attempt"]) is not None
+        or history(records, value["attempt"])
+        or (
+            value.get("reason") != "stale"
+            and reservation(records, value["attempt"]) is not None
+        )
     ):
         raise ValueError("Invalid repository intent refusal.")
 
 
+def orphan_binding(home, records, reference, owner=None, bot=None):
+    from emuru.projects.board import orphan_repository_cards
+
+    try:
+        with mutations._read_database(
+            Path(home) / "emuru-mutations/mutations.sqlite"
+        ) as db:
+            if len(reference) != 32:
+                requests = db.execute(
+                    "SELECT request_id FROM request_updates "
+                    "WHERE owner=? AND bot=? AND update_id=? LIMIT 2",
+                    (str(owner), str(bot), reference),
+                ).fetchall()
+                if len(requests) != 1:
+                    return None
+                reference = hashlib.sha256(
+                    ("repository:" + requests[0][0]).encode()
+                ).hexdigest()[:32]
+            candidates = orphan_repository_cards(home, reference)
+            if len(candidates) != 1:
+                return None
+            task, tenant, raw, block = candidates[0]
+            card = json.loads(raw, object_pairs_hook=unique_fields)
+            if type(card) is not dict or card.get("schema") != 1:
+                return None
+            policy = next(
+                (
+                    r
+                    for r in records
+                    if r["kind"] == "repository-policy"
+                    and r["generation"] == card.get("policy")
+                    and r["repository"] == card.get("repository")
+                    and (owner is None or (r["owner"], r["bot"]) == (owner, bot))
+                ),
+                None,
+            )
+            if (
+                policy is None
+                or tenant
+                != digest(
+                    ["repository", policy["owner"], policy["bot"], policy["repository"]]
+                )
+                or card.get("attempt") != reference
+                or not authority._token(card.get("request"), "[0-9a-f]{32}")
+                or hashlib.sha256(
+                    ("repository:" + card["request"]).encode()
+                ).hexdigest()[:32]
+                != reference
+                or not authority._token(
+                    card.get("baseline"), "(?:[0-9a-f]{40}|[0-9a-f]{64})"
+                )
+            ):
+                return None
+            request = db.execute(
+                "SELECT u.update_id,r.text_hash FROM request_updates u JOIN owner_requests r "
+                "ON r.id=u.request_id AND r.owner=u.owner AND r.bot=u.bot AND r.vault=u.vault "
+                "WHERE u.owner=? AND u.bot=? AND u.request_id=? ORDER BY u.rowid LIMIT 1",
+                (str(policy["owner"]), str(policy["bot"]), card["request"]),
+            ).fetchone()
+    except FileNotFoundError:
+        return None
+    if request is not None:
+        return task, card, block, policy, int(request[0]), request[1]
+    return None
+
+
+def orphan_status(home, records, reference, owner, bot):
+    orphan = orphan_binding(home, records, reference, owner, bot)
+    if orphan is None:
+        return None
+    _, card, block, policy, update, _ = orphan
+    stale = block == "needs_input"
+    if not stale and authority._active(records, policy["repository"]) is policy:
+        try:
+            stale = (
+                time.time() < policy["expires"]
+                and selected_head(home, policy) != card["baseline"]
+            )
+        except (ValueError, OSError):
+            pass
+    return {
+        "attempt": card["attempt"],
+        "request": update,
+        "outcome": "interrupted",
+        "reason": (
+            "Original repository baseline is stale. Submit a fresh request for the current HEAD."
+            if stale
+            else "Interrupted repository card is blocked pending its original authenticated intent."
+        ),
+    }
+
+
+def recover_legacy(home, root, provider):
+    from emuru.projects import board
+    from emuru.projects.repository_admission import PREPARE, PROVENANCE
+
+    with supervisor._locked(home, write=True) as (parent, size, marker):
+        records, size = supervisor._records(parent, size, marker)
+        if fenced(records) or not any(
+            r["kind"] == "repository-policy" for r in records
+        ):
+            return
+        bound = {
+            r["attempt"] for r in records if r["kind"] in {KIND, PREPARED, PREVIEW}
+        }
+        for (key,) in board.unreconciled_repository_cards(home):
+            attempt = key.removeprefix("emuru:repository:")
+            if attempt in bound or not authority._token(attempt, "[0-9a-f]{32}"):
+                continue
+            orphan = orphan_binding(home, records, attempt)
+            if orphan is None:
+                continue
+            task, card, block, policy, update, text_hash = orphan
+            # Legacy cards lack an admission sequence relative to an owner stop.
+            if (
+                block is not None
+                or authority.stopped(records, {"attempt": attempt})
+                or any(
+                    r["kind"] == "repository-stop"
+                    and r["generation"] > policy["generation"]
+                    and (r["owner"], r["bot"]) == (policy["owner"], policy["bot"])
+                    for r in records
+                )
+            ):
+                continue
+            repo = policy["repository"]
+            if (
+                authority._active(records, repo) is not policy
+                or time.time() >= policy["expires"]
+            ):
+                continue
+            if selected_head(home, policy) != card["baseline"]:
+                board.mark_stale_repository_card(
+                    home, root, task, encoded(card).decode()
+                )
+                continue
+            proof = legacy_transcript(
+                home, card, policy, update, text_hash, PREPARE, PROVENANCE
+            )
+            if proof is None:
+                continue
+            intent, native_session, scope, context = proof
+            if scope["providers"] != [provider]:
+                continue
+            value = {
+                "kind": KIND,
+                "task": task,
+                "attempt": attempt,
+                "intent": intent,
+                "repository": repo,
+                "policy": policy["generation"],
+                "scope": scope,
+                "baseline": card["baseline"],
+                "native_session": native_session,
+                **({"context": context} if context is not None else {}),
+            }
+            board.require_repository_card(home, value)
+            supervisor._append(
+                Path(home) / "emuru-projects/supervisor", records, size, value
+            )
+            return True
+    return False
+
+
+def legacy_transcript(home, card, policy, update, text_hash, prepare_tool, provenance):
+    """Recover only the exact plan whose digests the trusted legacy card already committed."""
+    owner, bot = policy["owner"], policy["bot"]
+    try:
+        with mutations._read_database(
+            Path(home) / "emuru-telegram/queue.sqlite3"
+        ) as db:
+            receipt = db.execute(
+                "SELECT session_key FROM updates JOIN repository_origins USING (sequence) "
+                "WHERE bot_id=? AND update_id=? AND user_id=? AND chat_id=? AND confirmed=1",
+                (bot, update, owner, owner),
+            ).fetchone()
+        if not receipt or not receipt[0]:
+            return None
+        route = receipt[0]
+        with mutations._read_database(Path(home) / "state.db") as db:
+            anchors = db.execute(
+                "SELECT m.id,m.session_id,m.content FROM messages m JOIN sessions s ON s.id=m.session_id "
+                "WHERE m.role='user' AND m.active=1 AND s.session_key=? "
+                "AND json_extract(m.display_metadata, ?) = ? ORDER BY m.id LIMIT 8",
+                (route, f"$.{provenance}.update", update),
+            ).fetchall()
+            anchors = [
+                (row, sid, goal)
+                for row, sid, goal in anchors
+                if isinstance(goal, str)
+                and hashlib.sha256(goal.encode()).hexdigest() == text_hash
+            ]
+            if len(anchors) != 1:
+                return None
+            row, session, goal = anchors[0]
+            plan = db.execute(
+                "SELECT role,tool_calls FROM messages WHERE session_id=? AND active=1 "
+                "AND id>? ORDER BY id LIMIT 64",
+                (session, row),
+            )
+            scopes = []
+            for role, calls in plan:
+                if role == "user":
+                    break
+                if role != "assistant" or not calls:
+                    continue
+                for call in json.loads(calls, object_pairs_hook=unique_fields):
+                    function = call.get("function", {})
+                    if function.get("name") != prepare_tool:
+                        continue
+                    scope = json.loads(
+                        function["arguments"], object_pairs_hook=unique_fields
+                    )
+                    if authority._scope(scope) and digest(scope) == card["scope"]:
+                        scopes.append(scope)
+            if len(scopes) != 1:
+                return None
+            context = None
+            if "context" in card:
+                for (content,) in db.execute(
+                    "SELECT content FROM messages WHERE session_id=? AND role='user' AND active=1 "
+                    "AND id<? AND json_extract(display_metadata, ?) IS NOT NULL ORDER BY id DESC LIMIT 128",
+                    (session, row, f"$.{provenance}.update"),
+                ):
+                    if isinstance(content, str) and digest(content) == card["context"]:
+                        context = content
+                        break
+                if context is None:
+                    return None
+    except (FileNotFoundError, sqlite3.Error, ValueError, KeyError, TypeError):
+        return None
+    return (
+        {
+            "owner": owner,
+            "bot": bot,
+            "update": update,
+            "request": card["request"],
+            "goal": goal,
+            "session": route,
+        },
+        session,
+        scopes[0],
+        context,
+    )
+
+
 def status(home, attempt, owner, bot):
-    from emuru.projects.coder_runtime import _read_private
-    from emuru.projects.repository_lifecycle import NATIVE_ENGINE, history
-    from emuru.projects.scout import digest
+    from emuru.projects.repository_lifecycle import NATIVE_ENGINE, Journal, history
 
     if not authority._token(attempt, "(?:[0-9a-f]{32}|[0-9]{1,19})"):
         raise ValueError("Use /project repository-status <attempt or request number>.")
@@ -551,11 +918,14 @@ def status(home, attempt, owner, bot):
         matches = [
             record
             for record in records
-            if record["kind"] in {KIND, PREVIEW}
+            if record["kind"] in {KIND, PREVIEW, PREPARED}
             and (record["intent"]["owner"], record["intent"]["bot"]) == (owner, bot)
             and attempt in (record["attempt"], str(record["intent"]["update"]))
         ]
         if not matches:
+            orphan = orphan_status(home, records, attempt, owner, bot)
+            if orphan is not None:
+                return orphan
             raise ValueError("No bound repository attempt.")
         intent = matches[-1]
         attempt = intent["attempt"]
@@ -578,19 +948,9 @@ def status(home, attempt, owner, bot):
         events = history(records, attempt)
         if events and events[-1]["phase"] == "finished":
             final = events[-1]
-            evidence = json.loads(
-                _read_private(
-                    Path(home)
-                    / "emuru-projects/repository-results"
-                    / f"{attempt}-{final['evidence']}.json",
-                    8 * 1024 * 1024,
-                ),
-                object_pairs_hook=unique_fields,
+            evidence = Journal(home, events[0]["engine"]).read_evidence(
+                attempt, final["evidence"]
             )
-            if digest(evidence) != final["evidence"]:
-                raise ValueError("Repository evidence digest differs.")
-            if not isinstance(evidence, dict):
-                raise ValueError("Invalid repository evidence.")
             if final["outcome"] != "completed":
                 evidence.pop("patch", None)
             evidence.pop("native_evidence_sha256", None)
@@ -601,15 +961,24 @@ def status(home, attempt, owner, bot):
                 "outcome": final["outcome"],
                 "request": intent["intent"]["update"],
             }
-        if any(
-            r["kind"] == "repository-intent-refused" and r["attempt"] == attempt
-            for r in records
-        ):
+        refusal = next(
+            (
+                r
+                for r in records
+                if r["kind"] == "repository-intent-refused" and r["attempt"] == attempt
+            ),
+            None,
+        )
+        if refusal:
             return {
                 "attempt": attempt,
                 "outcome": "failed",
                 "request": intent["intent"]["update"],
-                "reason": "repository authority, budget or baseline unavailable",
+                "reason": (
+                    "Original repository baseline is stale. Submit a fresh request for the current HEAD."
+                    if refusal.get("reason") == "stale"
+                    else "repository authority, budget or baseline unavailable"
+                ),
             }
         grant = reservation(records, attempt)
         restricted = authority.stopped(records, intent)
@@ -645,9 +1014,7 @@ def status(home, attempt, owner, bot):
 
 def claim_notice(home, owner, bot):
     """Durably claim one terminal notice before any Telegram egress."""
-    from emuru.projects.coder_board import _write_new
     from emuru.projects.repository_lifecycle import KIND as STAGE
-    from emuru.projects.scout import encoded
 
     with transaction(home) as (records, _):
         terminal = {
@@ -656,27 +1023,66 @@ def claim_notice(home, owner, bot):
             if r["kind"] == "repository-intent-refused"
             or (r["kind"] == STAGE and r["phase"] == "finished")
         }
-        intents = [
-            (r["attempt"], r["intent"]["update"])
+        intents = {
+            r["attempt"]: r["intent"]["update"]
             for r in records
-            if r["kind"] == KIND
+            if r["kind"] in {KIND, PREPARED}
             and r["attempt"] in terminal
             and (r["intent"]["owner"], r["intent"]["bot"]) == (owner, bot)
-        ]
+        }
     if not intents:
         return None
+    folder = delivery_folder(home)
+    for attempt, update in intents.items():
+        if notice_state(home, attempt) != "pending":
+            continue
+        report = status(home, attempt, owner, bot)
+        if start_notice(folder, attempt, owner, bot, update):
+            return update, report, folder, attempt
+    return None
+
+
+def delivery_folder(home):
     folder = Path(home) / "emuru-telegram/repository-deliveries"
-    folder.mkdir(mode=0o700, exist_ok=True)
+    folder.parent.mkdir(mode=0o700, exist_ok=True)
+    with mutations.directory(folder.parent) as parent:
+        mutations.private_directory(parent)
+        try:
+            os.mkdir(folder.name, mode=0o700, dir_fd=parent)
+        except FileExistsError:
+            pass
     with mutations.directory(folder) as fd:
         mutations.private_directory(fd)
-    for attempt, update in intents:
-        try:
-            _write_new(
-                folder,
-                f"{attempt}.claimed",
-                encoded({"owner": owner, "bot": bot, "update": update}),
-            )
-        except FileExistsError:
-            continue
-        return update, status(home, attempt, owner, bot), folder, attempt
-    return None
+    return folder
+
+
+def notice_state(home, attempt):
+    folder = Path(home) / "emuru-telegram/repository-deliveries"
+    if (folder / f"{attempt}.delivered").exists():
+        return "delivered"
+    if (folder / f"{attempt}.claimed").exists():
+        return "uncertain"
+    return "pending"
+
+
+def start_notice(folder, attempt, owner, bot, update):
+    from emuru.projects.coder_board import _write_new
+    from emuru.projects.scout import encoded
+
+    try:
+        _write_new(
+            folder,
+            f"{attempt}.claimed",
+            encoded({"owner": owner, "bot": bot, "update": update}),
+        )
+    except FileExistsError:
+        return False
+    return True
+
+
+def finish_notice(folder, attempt):
+    from emuru.models.gateway import write_private
+
+    write_private(folder / f"{attempt}.delivered", "delivered")
+    with mutations.directory(folder) as fd:
+        os.fsync(fd)

@@ -8,7 +8,8 @@ import socket
 import sqlite3
 import subprocess
 import time
-from contextlib import ExitStack, contextmanager
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -18,7 +19,14 @@ from emuru.projects.coder import source_diff
 from emuru.projects.dispatcher import dispatcher_lock
 from emuru.projects.repository_channel import RepositoryChannel
 from emuru.projects.repository_checks import check_evidence
-from emuru.projects.repository_lifecycle import NATIVE_ENGINE, Journal, transaction
+from emuru.projects.repository_lifecycle import (
+    NATIVE_ENGINE,
+    BaselineChanged,
+    Journal,
+    ResultAuthorityEnded,
+    history,
+    transaction,
+)
 from emuru.projects.reviewer import unique_fields
 from emuru.projects.scout import MAX_FILE_BYTES, MAX_TOTAL_BYTES, digest, encoded
 
@@ -46,7 +54,7 @@ REFUSED = (
 
 
 @contextmanager
-def gateway(payload, provider, deadline):
+def gateway(payload, provider, deadline, *, guard=None):
     route = read_route(os.environ["EMURU_CONTAINER_ROUTE"])
     if LOCAL_FALLBACK_ENABLED or route["primary"]["provider"] != provider:
         raise ValueError("Repository disclosure provider changed.")
@@ -67,12 +75,28 @@ def gateway(payload, provider, deadline):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Repository model deadline expired.")
-            conn.sock.settimeout(min(remaining, 60))
-            with conn.getresponse() as reply:
-                data = reply.read(262145)
-                if reply.status != 200 or len(data) > 262144:
-                    raise ValueError("Repository model response unavailable.")
-                return json.loads(data, object_pairs_hook=unique_fields)
+            connection = conn.sock
+            connection.settimeout(min(remaining, 60))
+
+            def read():
+                with conn.getresponse() as reply:
+                    data = reply.read(262145)
+                    if reply.status != 200 or len(data) > 262144:
+                        raise ValueError("Repository model response unavailable.")
+                    return json.loads(data, object_pairs_hook=unique_fields)
+
+            if guard is None:
+                return read()
+            with ThreadPoolExecutor(max_workers=1) as reader:
+                future = reader.submit(read)
+                try:
+                    while not future.done():
+                        guard()
+                        wait((future,), timeout=0.2)
+                    return future.result()
+                finally:
+                    with suppress(OSError):
+                        connection.shutdown(socket.SHUT_RDWR)
 
         yield response
     finally:
@@ -133,12 +157,13 @@ class WorkerStopped(ValueError):
 
 
 class Attempt:
-    def __init__(self, journal, grant, fingerprint, complete, verify):
+    def __init__(self, journal, grant, fingerprint, complete, verify, *, stopping=None):
         self.journal = journal
         self.grant = grant
         self.fingerprint = fingerprint
         self.complete = complete
         self.verify = verify
+        self.stopping = stopping
         self.models = grant["limits"]["model_iterations"]
         self.checks = grant["limits"]["checks"]
         self.output = grant["limits"]["output_bytes"]
@@ -149,7 +174,21 @@ class Attempt:
         self.deadline = grant["deadline_ns"] / 1_000_000_000
 
     def gate(self):
+        if self.stopping is not None and self.stopping():
+            raise WorkerStopped("Repository dispatcher is stopping.")
         return self.journal.effect(self.grant["attempt"], self.fingerprint)
+
+    def guard(self):
+        with self.gate():
+            pass
+
+    def report(self):
+        return {
+            "changed": self.changed,
+            "checks": self.results,
+            "check_history": self.observations,
+            "review_history": self.reviews,
+        }
 
     def charge(self, value):
         self.output -= len(encoded(value))
@@ -164,7 +203,10 @@ class Attempt:
             with self.gate():
                 receive = request.enter_context(
                     self.complete(
-                        payload, self.grant["scope"]["providers"][0], self.deadline
+                        payload,
+                        self.grant["scope"]["providers"][0],
+                        self.deadline,
+                        **({"guard": self.guard} if self.complete is gateway else {}),
                     )
                 )
             response = receive()
@@ -199,9 +241,9 @@ class Attempt:
                     "Restricted repository worker exited before returning a result."
                 )
             if set(msg) == {"model"}:
-                channel.send(
-                    {"response": self.infer(model_payload(msg["model"]), editing=True)}
-                )
+                response = self.infer(model_payload(msg["model"]), editing=True)
+                with self.gate():
+                    channel.send({"response": response})
             elif set(msg) == {"check", "files"}:
                 name = msg["check"]
                 if name not in contracts or self.checks <= 0:
@@ -227,6 +269,9 @@ class Attempt:
                 self.charge(fact)
                 self.observations.append(fact | {"check": name})
                 results[name] = fact
+                self.journal.observe(
+                    self.grant["attempt"], self.fingerprint, "check", self.report()
+                )
                 with self.gate():
                     channel.send({"checked": observed})
             elif set(msg) == {"files"}:
@@ -303,6 +348,9 @@ class Attempt:
         ):
             raise ValueError("Invalid independent repository review.")
         self.reviews.append(verdict)
+        self.journal.observe(
+            self.grant["attempt"], self.fingerprint, "review", self.report()
+        )
         return verdict
 
 
@@ -311,151 +359,243 @@ class UncertainCleanup(RuntimeError):
 
 
 def checked_edit(runner, channel, before, contracts, feedback, **options):
-    try:
-        evidence = runner.edit(channel, before, contracts, feedback, **options)
-    except WorkerStopped:
-        raise
-    except REFUSED:
-        try:
-            channel.connection.shutdown(socket.SHUT_WR)
-            # The worker may already have sent its final candidate before teardown.
-            while channel.receive() != {"clean": True}:
-                pass
-        except REFUSED as error:
-            raise UncertainCleanup("Repository worker cleanup is uncertain.") from error
-        raise
-    try:
-        if channel.receive() != {"clean": True}:
-            raise ValueError("Repository worker teardown missing.")
-    except REFUSED as error:
-        raise UncertainCleanup("Repository worker cleanup is uncertain.") from error
+    channel.guard = runner.guard
+    evidence = runner.edit(channel, before, contracts, feedback, **options)
+    if channel.receive() != {"clean": True}:
+        raise UncertainCleanup("Repository worker teardown is uncertain.")
     return evidence
 
 
-def cycle(home, root, provider, *, complete=gateway, socket_path=SOCKET):
-    from emuru.projects.supervisor import enabled
+def cycle(home, root, provider, *, complete=gateway, socket_path=SOCKET, stopping=None):
+    from emuru.projects import supervisor
 
-    if not enabled(home):
+    if not supervisor.enabled(home):
         return False
     with dispatcher_lock(Path(home)):
-        return dispatch(home, root, provider, complete, socket_path)
+        # An interrupted receipt publish must be reconciled before read-only lookups.
+        with supervisor._locked(home, write=True):
+            pass
+        return dispatch(home, root, provider, complete, socket_path, stopping=stopping)
 
 
-def dispatch(home, root, provider, complete, socket_path):
+def dispatch(home, root, provider, complete, socket_path, *, stopping=None):
     if os.geteuid() == CODER_UID:
         raise ValueError("Owner and restricted coder must use distinct identities.")
     journal = Journal(home, NATIVE_ENGINE)
-    if journal.pending():
-        return False
-    repository_intent.materialize(home, provider)
-    attempt = journal.queued()
+    pending = journal.pending()
+    if pending:
+        attempt = pending[0][0]["attempt"]
+    else:
+        recover_finished(home, root, socket_path, journal)
+        repository_intent.recover_admission(home, root)
+        repository_intent.materialize(home, provider)
+        attempt = journal.queued()
+        if attempt is None and repository_intent.recover_legacy(home, root, provider):
+            repository_intent.materialize(home, provider)
+            attempt = journal.queued()
     if attempt is None:
         return False
     fingerprint = journal.binding(attempt)
-    with journal.effect(attempt, fingerprint) as grant:
-        limits = grant["limits"]
-        deadline = grant["deadline_ns"] / 1_000_000_000
     with transaction(home) as (records, _):
         intent = next(
             r
             for r in records
             if r["kind"] == "repository-intent" and r["attempt"] == attempt
         )
-    task = intent["task"]
-    context = intent.get("context")
-    with connect(socket_path, deadline) as channel:
-        with journal.effect(attempt, fingerprint, "claim", engine=NATIVE_ENGINE):
-            journal.native_run = board.claim_repository_card(
-                home, root, task, attempt, limits["seconds"]
-            )
-        runner = Attempt(
-            journal,
-            grant,
-            fingerprint,
-            complete,
-            lambda contract, source, deadline: verify(
-                socket_path, contract, source, deadline
-            ),
-        )
-        workspace = None
-        try:
-            contracts = journal.checks(attempt, fingerprint)
-            before = journal.export(attempt, fingerprint)
-            evidence, edited = checked_edit(
-                runner, channel, before, contracts, "", context=context
-            )
-            verdict = runner.review(evidence, context)
-            if (
-                not verdict["accepted"]
-                and runner.models >= 2
-                and runner.checks >= len(contracts)
-            ):
-                with connect(socket_path, deadline) as retry:
-                    evidence, edited = checked_edit(
-                        runner,
-                        retry,
-                        before,
-                        contracts,
-                        verdict["reason"],
-                        start=edited,
-                        context=context,
-                    )
-                verdict = runner.review(evidence, context)
-            if not verdict["accepted"]:
-                raise ValueError("Independent repository review requested changes.")
-            from emuru.projects.repository_destination import retain_workspace
-
-            runner.charge(edited)
-            with runner.gate():
-                workspace = retain_workspace(
-                    home, attempt, edited, evidence["candidate"]
-                )
-            journal.finish(
-                attempt,
-                fingerprint,
-                "completed",
-                evidence
-                | {
-                    "head": grant["head"],
-                    "workspace": workspace,
-                    "review": verdict,
-                    "review_history": runner.reviews,
-                    "check_history": runner.observations,
-                },
-            )
-        except REFUSED as error:
-            reasons = {
-                "Repository candidate lacks passing checks for these bytes.",
-                "Independent repository review requested changes.",
-                "Repository model budget exhausted.",
-                "Repository output budget exhausted.",
-                "Repository check outside grant or budget.",
-            }
-            reason = str(error)
-            journal.finish(
-                attempt,
-                fingerprint,
-                "failed",
-                {
-                    "reason": reason
-                    if reason in reasons
-                    else "Native repository execution refused.",
-                    "changed": runner.changed,
-                    **({"workspace": workspace} if workspace else {}),
-                    "checks": runner.results,
-                    "check_history": runner.observations,
-                    "review_history": runner.reviews,
-                },
-            )
-            board.finish_repository_card(home, root, task, journal.native_run, "failed")
+    resume = None
+    if pending:
+        phase = pending[0][-1]["phase"]
+        if phase == "native-terminal":
+            journal.reconcile(root, intent, fingerprint)
             return False
-        if not board.finish_repository_card(
-            home, root, task, journal.native_run, "completed"
-        ):
-            raise UncertainCleanup(
-                "Verified repository result has an unreconciled board claim."
+        if phase == "native-verified":
+            return complete_verified(journal, root, intent, fingerprint)
+        drain(socket_path)
+        state, run = board.repository_run(home, root, intent)
+        if run is not None:
+            interrupted(journal, root, intent, fingerprint)
+            return False
+        resume = state
+    try:
+        with journal.effect(attempt, fingerprint, resume=resume) as grant:
+            deadline = grant["deadline_ns"] / 1_000_000_000
+    except BaselineChanged:
+        if pending:
+            interrupted(journal, root, intent, fingerprint)
+        else:
+            repository_intent.refuse_stale(home, attempt)
+        return False
+    except REFUSED:
+        if not pending:
+            raise
+        interrupted(journal, root, intent, fingerprint)
+        return False
+    try:
+        with connect(socket_path, deadline) as channel:
+            with journal.effect(
+                attempt, fingerprint, "claim", engine=NATIVE_ENGINE, resume=resume
+            ):
+                journal.native_run = board.claim_repository_card(
+                    home,
+                    root,
+                    intent["task"],
+                    attempt,
+                    max(1, int(deadline - time.monotonic())),
+                )
+            runner = Attempt(
+                journal, grant, fingerprint, complete, None, stopping=stopping
             )
-        return True
+            runner.verify = lambda contract, source, deadline: verify(
+                socket_path, contract, source, deadline, runner.guard
+            )
+            execute(intent, channel, runner, socket_path)
+    except REFUSED + (UncertainCleanup,) as error:
+        with transaction(home) as (records, _):
+            events = history(records, attempt)
+        if not events:
+            raise
+        drain(socket_path)
+        if events[-1]["phase"] == "native-verified":
+            return complete_verified(journal, root, intent, fingerprint)
+        reasons = {
+            "Repository candidate lacks passing checks for these bytes.",
+            "Independent repository review requested changes.",
+            "Repository model budget exhausted.",
+            "Repository output budget exhausted.",
+            "Repository check outside grant or budget.",
+        }
+        reason = str(error)
+        if journal.native_run is None:
+            interrupted(journal, root, intent, fingerprint)
+        else:
+            try:
+                runner.guard()
+            except REFUSED:
+                outcome = "interrupted"
+                reason = "Repository authority, deadline or baseline changed during execution."
+            else:
+                outcome = "failed"
+                if reason not in reasons:
+                    reason = "Native repository execution refused."
+            journal.finish(
+                attempt,
+                fingerprint,
+                outcome,
+                runner.report() | {"reason": reason},
+            )
+            journal.reconcile(root, intent, fingerprint)
+        return False
+    return complete_verified(journal, root, intent, fingerprint)
+
+
+def recover_finished(home, root, socket_path, journal):
+    for task, key in board.running_repository_cards(home):
+        attempt = key.removeprefix("emuru:repository:")
+        with transaction(home) as (records, _):
+            events = history(records, attempt)
+            intent = next(
+                (
+                    r
+                    for r in records
+                    if r["kind"] == repository_intent.KIND
+                    and r["task"] == task
+                    and r["attempt"] == attempt
+                ),
+                None,
+            )
+            if (
+                not intent
+                or not events
+                or events[0]["engine"] != NATIVE_ENGINE
+                or events[-1]["phase"] != "finished"
+            ):
+                raise UncertainCleanup(
+                    "Native repository run lacks terminal ownership proof."
+                )
+        drain(socket_path)
+        journal.reconcile(root, intent, events[0]["grant"])
+
+
+def interrupted(journal, root, intent, fingerprint):
+    journal.finish(
+        intent["attempt"],
+        fingerprint,
+        "interrupted",
+        journal.progress(intent["attempt"])
+        | {
+            "reason": "Repository execution interrupted. No worker effects will be retried."
+        },
+    )
+    journal.reconcile(root, intent, fingerprint)
+
+
+def complete_verified(journal, root, intent, fingerprint):
+    try:
+        journal.reconcile(root, intent, fingerprint)
+    except ResultAuthorityEnded:
+        interrupted(journal, root, intent, fingerprint)
+        return False
+    return True
+
+
+def execute(intent, channel, runner, socket_path):
+    journal, grant, fingerprint = runner.journal, runner.grant, runner.fingerprint
+    attempt = intent["attempt"]
+    context = intent.get("context")
+    contracts = journal.checks(attempt, fingerprint)
+    before = journal.export(attempt, fingerprint)
+    evidence, edited = checked_edit(
+        runner, channel, before, contracts, "", context=context
+    )
+    verdict = runner.review(evidence, context)
+    if (
+        not verdict["accepted"]
+        and runner.models >= 2
+        and runner.checks >= len(contracts)
+    ):
+        channel.connection.close()
+        with connect(socket_path, runner.deadline) as retry:
+            evidence, edited = checked_edit(
+                runner,
+                retry,
+                before,
+                contracts,
+                verdict["reason"],
+                start=edited,
+                context=context,
+            )
+        verdict = runner.review(evidence, context)
+    if not verdict["accepted"]:
+        raise ValueError("Independent repository review requested changes.")
+
+    drain(socket_path)
+    from emuru.projects.repository_destination import retain_workspace
+
+    runner.charge(edited)
+    with runner.gate():
+        workspace = retain_workspace(
+            journal.home, attempt, edited, evidence["candidate"]
+        )
+    journal.finish(
+        attempt,
+        fingerprint,
+        "completed",
+        evidence
+        | {
+            "head": grant["head"],
+            "workspace": workspace,
+            "review": verdict,
+            "review_history": runner.reviews,
+            "check_history": runner.observations,
+        },
+    )
+
+
+def drain(path):
+    with connect(path, time.monotonic() + 15) as channel:
+        channel.send({"drain": True})
+        if channel.receive() != {"clean": True}:
+            raise UncertainCleanup("Repository worker drain is unproven.")
 
 
 @contextmanager
@@ -468,11 +608,12 @@ def connect(path, deadline):
 
 
 @contextmanager
-def verify(path, contract, source, deadline):
+def verify(path, contract, source, deadline, guard):
     with connect(path, deadline) as channel:
         channel.send(
             {"verify": {"contract": contract, "source": source}, "deadline": deadline}
         )
+        channel.guard = guard
         yield channel.receive
 
 
@@ -480,7 +621,7 @@ def serve(home, root, provider, stop):
     logger = logging.getLogger(__name__)
     while not stop.is_set():
         try:
-            cycle(home, root, provider)
+            cycle(home, root, provider, stopping=stop.is_set)
         except REFUSED + (UncertainCleanup,) as error:
             logger.warning("Repository dispatch unavailable (%s)", type(error).__name__)
         stop.wait(2)
