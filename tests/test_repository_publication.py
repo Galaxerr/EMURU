@@ -257,15 +257,24 @@ def test_disposable_git_ref_and_bot_attribution(tmp_path, monkeypatch, scenario)
         if "/rules/branches/" in path:
             return [{"type": "update"}] if scenario == "protected" else []
         assert "/activity?" in path
+        actor = {"id": github_app.BOT_ID, "login": github_app.BOT}
+        timestamp = "2099-01-01T00:00:00Z"
+        activity = (
+            {"activity_type": "branch_creation", "timestamp": timestamp, "actor": actor}
+            if scenario == "existing"
+            else {
+                "push_type": "branch_creation",
+                "pushed_at": timestamp,
+                "pusher": actor,
+            }
+        )
         return [
             {
                 "id": 42,
                 "before": ZERO,
                 "after": git("rev-parse", "refs/heads/publication/fixture", cwd=remote),
                 "ref": "refs/heads/publication/fixture",
-                "push_type": "branch_creation",
-                "pushed_at": "2099-01-01T00:00:00Z",
-                "pusher": {"id": github_app.BOT_ID, "login": github_app.BOT},
+                **activity,
             }
         ]
 

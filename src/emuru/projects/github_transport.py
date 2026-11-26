@@ -242,18 +242,35 @@ class GitHub:
         )
         with self.token("read") as token:
             rows = self.call(token, suffix)
-            matches = [
-                row
-                for row in rows
-                if row["before"] == effect["expected"]
-                and row["after"] == effect["commit"]
-                and row["ref"] == f"refs/heads/{effect['branch']}"
-                and row["push_type"] in {"normal", "branch_creation"}
-                and row["pusher"]["id"] == app.BOT_ID
-                and row["pusher"]["login"] == app.BOT
-                and datetime.fromisoformat(row["pushed_at"]).timestamp()
-                >= effect["issued"]
-            ]
+            matches = []
+            for row in rows:
+                if (
+                    row["before"] != effect["expected"]
+                    or row["after"] != effect["commit"]
+                    or row["ref"] != f"refs/heads/{effect['branch']}"
+                ):
+                    continue
+                if "activity_type" in row:
+                    kind, actor, when = (
+                        row["activity_type"],
+                        row["actor"],
+                        row["timestamp"],
+                    )
+                    push_types = {"push", "branch_creation"}
+                else:
+                    kind, actor, when = (
+                        row["push_type"],
+                        row["pusher"],
+                        row["pushed_at"],
+                    )
+                    push_types = {"normal", "branch_creation"}
+                if (
+                    kind in push_types
+                    and actor["id"] == app.BOT_ID
+                    and actor["login"] == app.BOT
+                    and datetime.fromisoformat(when).timestamp() >= effect["issued"]
+                ):
+                    matches.append(row)
             return (
                 {"activity": matches[0]["id"], "actor": app.BOT}
                 if len(matches) == 1
