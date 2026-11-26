@@ -548,28 +548,7 @@ def owner_stop(home, vault, text, owner, bot, request, update):
             and _active(records, r["repository"]) is not None
         ]
         if not work:
-            from emuru.projects.board import unreconciled_repository_cards
-            from emuru.projects.repository_intent import orphan_binding
-
-            known = {
-                r["attempt"]
-                for r in records
-                if r["kind"]
-                in {
-                    "repository-intent",
-                    "repository-intent-prepared",
-                    "repository-preview",
-                }
-            }
-            orphan = any(
-                attempt not in known
-                and _token(attempt, "[0-9a-f]{32}")
-                and orphan_binding(home, records, attempt, owner, bot) is not None
-                for (key,) in unreconciled_repository_cards(home)
-                for attempt in (key.removeprefix("emuru:repository:"),)
-            )
-            if not orphan:
-                return False
+            return False
         supervisor._append(
             Path(home) / "emuru-projects/supervisor",
             records,

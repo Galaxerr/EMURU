@@ -822,7 +822,6 @@ def _facts(home, vault, root, preview, plan):
     """Observational status stays outside task identity and selection tokens."""
     from emuru.projects.continuation_batch import (
         control_state,
-        memberships,
         project_limits,
         projection,
         verified_completion,
@@ -890,40 +889,20 @@ def _facts(home, vault, root, preview, plan):
             identity = item["native_task"]
             parents = plan["board"].get(identity or item["key"], [])
             blockers = sorted(set(parents) - verified)
-            membership = memberships(records, identity)
             restriction = control_state(records, identity)
             if identity is None:
                 action = "owner must confirm exact binding"
             elif identity in verified:
                 action = "independent review verified; capture is separate"
-            elif blockers:
-                action = "await verified predecessors " + ", ".join(blockers)
             elif restriction in {"held", "revoked"}:
                 action = "execution " + restriction
-            elif cards[identity].status == "running":
-                action = "await current native run"
-            elif cards[identity].status != "blocked":
-                action = "inspect native execution and review facts"
-            elif not membership:
-                action = "operator must enroll an exact batch"
-            elif batch is None or (
-                records[membership[-1]["allowance"] - 1]["manifest"] != batch["digest"]
-            ):
-                action = "operator must check current batch membership"
-            elif batch["expired"]:
-                action = "batch expired"
-            elif (
-                sum(
-                    r["kind"] == "coder-stage"
-                    and r.get("phase") == "admitted"
-                    and r["task"] == identity
-                    for r in records
+            elif blockers:
+                action = (
+                    "historical dependencies lacked verified predecessors "
+                    + ", ".join(blockers)
                 )
-                >= membership[-1]["attempts"]
-            ):
-                action = "coder attempt cap exhausted"
             else:
-                action = "execution candidate; operator must authorize the exact launch"
+                action = "retained project card; coder grant execution retired"
             lines.append(f"Task {label}: {action}.")
         for card in cards.values():
             binding = json.loads(card.body)

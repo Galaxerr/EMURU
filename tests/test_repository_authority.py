@@ -350,7 +350,7 @@ def test_repository_status_requires_native_claim_before_executing(
         "attempt": attempt,
         "intent": {"owner": 42, "bot": 7, "update": 4},
     }
-    records = [intent]
+    records = [intent | {"kind": repository_intent.PREPARED}, intent]
     native_run = None
 
     @contextmanager
@@ -449,3 +449,32 @@ def test_revoked_enrollment_refuses_fresh_publication_claim(
     with pytest.raises(ValueError, match="enrollment expired or was revoked"):
         publication_owner.command(home, vault, text, 42, 7)
     assert sent == ["lookup"]
+
+
+@pytest.mark.parametrize("status", ["running", "blocked", "needs_input"])
+def test_repository_dispatch_blocks_unresolved_legacy_claim_after_restart(
+    authority_profile,
+    status,
+):
+    import sqlite3
+
+    from emuru.projects.repository_dispatch import cycle
+
+    home, _, _ = authority_profile
+    path = home / "emuru-projects/kanban.db"
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "CREATE TABLE tasks (id, idempotency_key, status, assignee, "
+            "claim_lock, current_run_id, worker_pid)"
+        )
+        db.execute("CREATE TABLE task_runs (task_id, profile, ended_at)")
+        db.execute(
+            "INSERT INTO tasks VALUES ('legacy', NULL, ?, 'emuru-coder', NULL, NULL, NULL)",
+            (status,),
+        )
+    path.chmod(0o600)
+    before = path.read_bytes()
+    for _ in range(2):
+        with pytest.raises(ValueError, match="Legacy coder claim"):
+            cycle(home, ROOT, "approved")
+    assert path.read_bytes() == before

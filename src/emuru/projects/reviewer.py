@@ -2,9 +2,7 @@
 
 import hashlib
 import json
-import os
 import re
-import time
 from pathlib import Path
 
 from emuru.projects.continuation_execution import is_rework
@@ -102,25 +100,6 @@ def _read(path, limit=32768):
     return value
 
 
-def _save(folder, name, value):
-    from emuru.projects.coder import load_grant
-    from emuru.projects.coder_board import _write_new
-    from emuru.projects.coder_runtime import _artifact_size
-
-    base = folder.parent if folder.name == "review" else folder
-    grant = load_grant(base / "grant.json")
-    data = encoded(value)
-    if is_rework(grant):
-        from emuru.projects.rework import check_artifacts
-
-        check_artifacts(base, grant, len(data))
-    if _artifact_size(base) + len(data) > min(
-        grant["limits"]["artifact_bytes"], 17 * 1024 * 1024
-    ):
-        raise ValueError("Review artifact budget exceeded.")
-    _write_new(folder, name, data)
-
-
 def _reservation(folder, grant):
     from emuru.projects import rework
 
@@ -133,21 +112,6 @@ def _reservation(folder, grant):
         loop = original["grant_id"]
     rework.bounded(total)
     return {"schema": 1, "loop": loop, "grant_sha256": digest(grant), **total}
-
-
-def reserve_loop(folder, grant, initialized):
-    """Durably reserve full allowances before claim; no refund or replay."""
-    _save(folder, "loop.json", _reservation(folder, grant))
-    _save(
-        folder,
-        "coder-stage.json",
-        {
-            "schema": 1,
-            "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
-            "started_ns": initialized,
-            "deadline_ns": initialized + grant["limits"]["attempt_seconds"] * 10**9,
-        },
-    )
 
 
 def check_loop(folder, grant):
@@ -168,7 +132,7 @@ def _stopped(folder):
         raise ValueError("Review process stop is unproven; preserve ownership.")
 
 
-def _stage(review, *, launching=False):
+def _stage(review):
     stage = _read(review / "stage.json")
     if (
         set(stage) != {"schema", "boot_id", "started_ns", "deadline_ns"}
@@ -179,11 +143,6 @@ def _stage(review, *, launching=False):
         or stage["deadline_ns"] - stage["started_ns"] != SECONDS * 10**9
     ):
         raise ValueError("Review stage deadline is invalid.")
-    if launching and (
-        stage["boot_id"] != Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-        or time.monotonic_ns() >= stage["deadline_ns"]
-    ):
-        raise ValueError("Review stage expired or belongs to an earlier boot.")
     return stage
 
 
@@ -212,9 +171,7 @@ def _coder_usage(folder, grant, report):
     return coder_stage, coder_usage
 
 
-def packet(
-    home, vault, root, task_id, grant, folder, run, *, capture=False, historical=False
-):
+def packet(home, vault, root, task_id, grant, folder, run):
     """Reopen current authority and all source/check bytes; never truncate context."""
     from emuru.projects import board, coder_board
     from emuru.projects.coder_runtime import (
@@ -224,18 +181,7 @@ def packet(
     )
     from emuru.vault import mutations
 
-    coder_board.authorize(
-        home,
-        vault,
-        root,
-        task_id,
-        grant,
-        run_id=run["run"],
-        review=True,
-        readonly=True,
-        capture=capture,
-        historical=historical,
-    )
+    coder_board.verify_review_binding(home, vault, root, task_id, grant)
     raw = _read_private(folder / "evidence.json", grant["limits"]["artifact_bytes"])
     report = verify_evidence(folder, hashlib.sha256(raw).hexdigest(), task_run=run)
     if not report["success"]:
@@ -296,215 +242,6 @@ def packet(
     return value, report, hashlib.sha256(raw).hexdigest()
 
 
-def begin(home, vault, root, task_id, grant, folder, run, *, supervision=None):
-    from emuru.deployment import source_identity
-    from emuru.projects.supervisor import refuse_unsupported
-    from emuru.vault.mutations import directory
-
-    if supervision is None:
-        refuse_unsupported(home)
-    else:
-        supervision.check()
-
-    initialized = (
-        time.monotonic_ns() if supervision is None else supervision.stage["started_ns"]
-    )
-    _stopped(folder)
-    value, report, evidence = packet(home, vault, root, task_id, grant, folder, run)
-    review = folder / "review"
-    with directory(folder) as parent:
-        os.mkdir("review", 0o700, dir_fd=parent)
-        os.fsync(parent)
-    _save(
-        review,
-        "stage.json",
-        {
-            "schema": 1,
-            "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
-            "started_ns": initialized,
-            "deadline_ns": initialized + SECONDS * 10**9,
-        },
-    )
-    _save(review, "packet.json", value)
-    _save(
-        review,
-        "intent.json",
-        {
-            "schema": 1,
-            "task": task_id,
-            "coder_run": run["run"],
-            "grant_sha256": digest(grant),
-            "packet_sha256": digest(value),
-            "evidence_sha256": evidence,
-            "diff_sha256": report["diff_sha256"],
-            "image": report["image"],
-            "source": source_identity(root),
-            "checklist": authority()["checklist"],
-            "native": json.loads((root / "infra/hermes/runtime-lock.json").read_text())[
-                "commit"
-            ],
-            "catalogue": grant["catalogue"],
-            "spec": grant["revision"],
-            "stage_sha256": digest(_stage(review)),
-            "coder_stage_sha256": digest(_read(folder / "coder-stage.json")),
-            "coder_usage_sha256": digest(_read(folder / "coder-usage.json")),
-        },
-    )
-    _stage(review, launching=True)
-    if supervision is not None:
-        return supervision.claim(
-            lambda: _claim_review(home, root, task_id, grant, folder, run)
-        )
-    return _claim_review(home, root, task_id, grant, folder, run)
-
-
-def _claim_review(home, root, task_id, grant, folder, run):
-    from emuru.projects import board, coder_board
-
-    review = folder / "review"
-    with board.project_board(home, root) as (kb, db):
-        coder_board._require_run(kb.get_task(db, task_id), run["run"])
-        coder_board._attach_artifacts(kb, db, task_id, grant, folder, run["run"])
-        if not kb.request_review(
-            db,
-            task_id,
-            reviewer=REVIEWER,
-            expected_run_id=run["run"],
-            summary="Checked local result awaiting independent review",
-            metadata={"emuru_review": _read(review / "intent.json")},
-        ):
-            raise ValueError("Native review handoff refused.")
-        claimed = kb.claim_review_task(db, task_id, claimer=REVIEWER, ttl_seconds=360)
-        if (
-            not claimed
-            or claimed.assignee != REVIEWER
-            or claimed.claim_lock != REVIEWER
-        ):
-            raise ValueError("Native reviewer claim refused.")
-        _save(
-            review,
-            "run.json",
-            {
-                "schema": 1,
-                "task": task_id,
-                "run": claimed.current_run_id,
-                "profile": REVIEWER,
-            },
-        )
-    return {"status": "awaiting_review", "task": task_id, "run": claimed.current_run_id}
-
-
-def execute(home, vault, root, task_id, grant, folder, *, supervision=None):
-    """One reviewer invocation only. Restart never calls this path again."""
-    import secrets
-    import tempfile
-
-    from emuru.projects import board, coder_board
-    from emuru.projects.coder_gateway import cloud_gateway
-    from emuru.projects.coder_inference import run_inference
-    from emuru.projects.supervisor import refuse_unsupported
-
-    if supervision is None:
-        refuse_unsupported(home)
-    else:
-        supervision.check()
-
-    review = folder / "review"
-    stage = _stage(review, launching=True)
-    deadline = stage["deadline_ns"] / 1e9
-    with board.project_board_readonly(home, root) as (kb, db):
-        _prepared(home, vault, root, task_id, grant, folder, kb, db)
-        if kb.get_task(db, task_id).status != "running":
-            raise ValueError("Reviewer no longer owns an active run.")
-    _stopped(folder)
-    # Exclusive stage intent is also the replay fence if gateway startup fails.
-    _save(
-        review,
-        "started.json",
-        {
-            "schema": 1,
-            "reserved_seconds": SECONDS,
-            "iterations": ITERATIONS,
-            "stage_sha256": digest(stage),
-        },
-    )
-    options = {} if supervision is None else {"supervision": supervision}
-    with tempfile.TemporaryDirectory(
-        prefix="emuru-coder-gateway-", dir=root / ".runtime"
-    ) as temporary:
-        gateway = Path(temporary) / "gateway"
-        _save(folder, "review-gateway.json", {"folder": str(gateway)})
-        with cloud_gateway(
-            gateway,
-            deadline=deadline,
-            **options,
-            process_event=lambda name, phase: coder_board.process_event(
-                folder, name, "gateway", phase
-            ),
-        ) as (network, key, _primary):
-            with board.project_board_readonly(home, root) as (kb, db):
-                intent, *_ = _prepared(
-                    home, vault, root, task_id, grant, folder, kb, db
-                )
-                if kb.get_task(db, task_id).status != "running":
-                    raise ValueError("Reviewer ownership changed during startup.")
-            _stage(review, launching=True)
-            outcome = run_inference(
-                intent["image"],
-                network,
-                key,
-                {
-                    "role": "reviewer",
-                    "prompt": encoded(
-                        _read(review / "packet.json", INPUT_BYTES)
-                    ).decode(),
-                    "model": "emuru",
-                    "max_iterations": ITERATIONS,
-                    "deadline_seconds": SECONDS,
-                    **(
-                        {"supervised": True, "deadline_ns": stage["deadline_ns"]}
-                        if supervision is not None
-                        else {}
-                    ),
-                },
-                lambda *_: (_ for _ in ()).throw(
-                    ValueError("Reviewer tools forbidden.")
-                ),
-                name="emuru-coder-review-" + secrets.token_hex(16),
-                deadline=deadline,
-                **options,
-                process_event=lambda name, phase: coder_board.process_event(
-                    folder, name, "reviewer", phase
-                ),
-            )
-            finished = time.monotonic_ns()
-    if finished > stage["deadline_ns"] or not outcome["success"]:
-        raise ValueError("Reviewer execution failed or expired; preserve ownership.")
-    _stopped(folder)
-    _save(review, "outcome.json", outcome)
-    _save(
-        review,
-        "usage.json",
-        {
-            "schema": 1,
-            "started_ns": stage["started_ns"],
-            "finished_ns": finished,
-            "output_bytes": outcome["output_bytes"],
-            "model_calls": outcome["model_calls"],
-        },
-    )
-    parse_verdict(outcome["verdict"], grant["read_files"])
-    if supervision is not None:
-        supervision.check()
-        # Receipt persists before native completion; accounting is checked before transition.
-        with board.project_board_readonly(home, root) as (kb, db):
-            receipt = verify(home, vault, root, task_id, grant, folder, kb, db)
-        from emuru.projects.supervisor_reviewer import complete
-
-        return complete(supervision, folder, receipt)
-    return finalize(home, vault, root, task_id, grant, folder)
-
-
 def _prepared(
     home,
     vault,
@@ -516,14 +253,16 @@ def _prepared(
     db,
     *,
     historical=False,
-    capture=False,
 ):
     """Shared current-authority, immutable context and native ownership predicate."""
-    from emuru.deployment import source_identity
     from emuru.projects import coder_board
 
     review = folder / "review"
     intent, reviewer_run = _read(review / "intent.json"), _read(review / "run.json")
+    if not re.fullmatch(
+        r"[0-9a-f]{64}", str(intent.get("source", ""))
+    ) or not re.fullmatch(r"[0-9a-f]{40}", str(intent.get("native", ""))):
+        raise ValueError("Historical review build identity is invalid.")
     original = coder_board._read_json(folder / "run.json")
     value, report, evidence = packet(
         home,
@@ -533,8 +272,6 @@ def _prepared(
         grant,
         folder,
         original,
-        capture=capture,
-        historical=historical,
     )
     if (
         encoded(intent)
@@ -548,11 +285,9 @@ def _prepared(
                 "evidence_sha256": evidence,
                 "diff_sha256": report["diff_sha256"],
                 "image": report["image"],
-                "source": source_identity(root),
+                "source": intent["source"],
                 "checklist": authority()["checklist"],
-                "native": json.loads(
-                    (root / "infra/hermes/runtime-lock.json").read_text()
-                )["commit"],
+                "native": intent["native"],
                 "catalogue": grant["catalogue"],
                 "spec": grant["revision"],
                 "stage_sha256": digest(_stage(review)),
@@ -621,15 +356,11 @@ def _prepared(
     ):
         raise ValueError("Independent native reviewer provenance changed.")
     _coder_usage(folder, grant, report)
-    if is_rework(grant):
-        from emuru.projects import rework
-
-        rework.authorize(home, vault, root, grant, capture=capture)
-        if {original["run"], reviewer_run["run"]} & {
-            grant["rework"]["coder_run"],
-            grant["rework"]["reviewer_run"],
-        }:
-            raise ValueError("Rework reused a previous native run.")
+    if is_rework(grant) and {original["run"], reviewer_run["run"]} & {
+        grant["rework"]["coder_run"],
+        grant["rework"]["reviewer_run"],
+    }:
+        raise ValueError("Rework reused a previous native run.")
     return intent, value, report, evidence, loop, coder_run, current
 
 
@@ -644,9 +375,8 @@ def verify(
     db,
     *,
     historical=False,
-    capture=False,
 ):
-    """Shared completion/status/reconciliation predicate; all facts reopen."""
+    """Read a retained reviewer receipt and verify its native run and artifacts."""
     from emuru.projects import coder_board
 
     intent, value, report, evidence, loop, coder_run, current = _prepared(
@@ -659,7 +389,6 @@ def verify(
         kb,
         db,
         historical=historical,
-        capture=capture,
     )
     review = folder / "review"
     stage = _stage(review)
@@ -765,85 +494,6 @@ def verify(
     }
 
 
-def finalize(home, vault, root, task_id, grant, folder):
-    from emuru.projects import board
-
-    with board.project_board_readonly(home, root) as (kb, db):
-        verify(home, vault, root, task_id, grant, folder, kb, db)
-        if kb.get_task(db, task_id).status != "running":
-            return status(kb, db, kb.get_task(db, task_id), home, root, grant, folder)
-    with board.project_board(home, root) as (kb, db):
-        receipt = verify(home, vault, root, task_id, grant, folder, kb, db)
-        card = kb.get_task(db, task_id)
-        if card.status != "running":
-            return status(kb, db, card, home, root, grant, folder)
-        return _accept(kb, db, task_id, folder, receipt)
-
-
-def _accept(kb, db, task_id, folder, receipt):
-    """Native-only transition for a receipt already fully verified by the controller."""
-    card = kb.get_task(db, task_id)
-    if card is None or receipt["task"] != task_id:
-        raise ValueError("Native reviewer task changed.")
-    if card.status != "running":
-        current = kb.latest_run(db, task_id)
-        expected = {
-            "verified": ("done", "completed"),
-            "changes_requested": ("ready", "changes_requested"),
-            "blocked": ("blocked", "blocked"),
-            "review_rejected": ("blocked", "blocked"),
-        }[receipt["status"]]
-        if (
-            current is None
-            or current.id != receipt["run"]
-            or (card.status, current.outcome) != expected
-            or current.ended_at is None
-            or _read(folder / "review/receipt.json", OUTPUT_BYTES) != receipt
-            or receipt["status"] == "verified"
-            and json.loads(card.result or "null") != receipt
-        ):
-            raise ValueError("Native review terminal receipt changed.")
-        return receipt
-    if (
-        card.current_run_id != receipt["run"]
-        or card.claim_lock != REVIEWER
-        or card.assignee != REVIEWER
-    ):
-        raise ValueError("Native reviewer ownership changed.")
-    target = folder / "review/receipt.json"
-    if target.exists():
-        if _read(target, OUTPUT_BYTES) != receipt:
-            raise ValueError("Conflicting review receipt.")
-    else:
-        _save(target.parent, target.name, receipt)
-    if receipt["status"] == "verified":
-        ok = kb.complete_task(
-            db,
-            task_id,
-            result=json.dumps(receipt, sort_keys=True),
-            metadata={"emuru_review": receipt},
-            expected_run_id=receipt["run"],
-        )
-    elif receipt["status"] == "changes_requested":
-        ok, _ = kb.request_changes(
-            db,
-            task_id,
-            reason=json.dumps(receipt["verdict"], sort_keys=True),
-            expected_run_id=receipt["run"],
-        )
-    else:
-        ok = kb.block_task(
-            db,
-            task_id,
-            reason="Independent review blocked; inspect private evidence.",
-            kind="needs_input",
-            expected_run_id=receipt["run"],
-        )
-    if not ok:
-        raise ValueError("Native review result transition refused.")
-    return receipt
-
-
 def status(kb, db, card, home, root, grant, folder):
     """Read-only status; incomplete/unknown facts never release exclusion."""
     from emuru.projects.coder_runtime import _read_private, verify_evidence
@@ -862,41 +512,6 @@ def status(kb, db, card, home, root, grant, folder):
         )["success"]:
             return None
         vault = Path(_read_record(Path(home) / "vault-target.json")["vault_path"])
-        if not (folder / "review/outcome.json").exists():
-            from emuru.projects.coder_board import _processes
-            from emuru.projects.coder_sandbox import bounded_process
-
-            _intent, _value, report, *_ = _prepared(
-                home, vault, root, card.id, grant, folder, kb, db
-            )
-            _stage(folder / "review", launching=True)
-            if card.status == "running":
-                states = {}
-                for event in _processes(folder):
-                    states[event["name"]] = event
-                for event in states.values():
-                    if event["phase"] != "starting" or event["kind"] != "reviewer":
-                        continue
-                    observed = bounded_process(
-                        ["docker", "inspect", event["name"]], b"", 5, 65536
-                    )
-                    rows = (
-                        json.loads(observed["stdout"])
-                        if not observed["exit_code"]
-                        else []
-                    )
-                    if (
-                        len(rows) == 1
-                        and rows[0].get("State", {}).get("Running")
-                        and rows[0].get("Config", {}).get("Image") == report["image"]
-                    ):
-                        return {
-                            "status": "awaiting_review",
-                            "task": card.id,
-                            "run": card.current_run_id,
-                            "actor": REVIEWER,
-                            "detail": "independent reviewer active; no verdict yet",
-                        }
         receipt = verify(
             home,
             vault,
@@ -923,7 +538,8 @@ def status(kb, db, card, home, root, grant, folder):
         "blocked": ("blocked", "blocked"),
         "review_rejected": ("blocked", "blocked"),
     }[receipt["status"]]
-    if (card.status, current.outcome) != expected or current.ended_at is None:
+    state = "done" if card.status == "archived" else card.status
+    if (state, current.outcome) != expected or current.ended_at is None:
         return {
             "status": "uncertain",
             "detail": "review transition not durably complete; explicit reconciliation required",
@@ -935,21 +551,3 @@ def status(kb, db, card, home, root, grant, folder):
         "evidence": receipt,
         "detail": receipt["verdict"]["summary"],
     }
-
-
-def reconcile(home, vault, root, task_id, grant, folder):
-    """No inference, checks, handoff or new claim during explicit recovery."""
-    from emuru.projects import coder_board
-    from emuru.projects.coder_sandbox import bounded_process
-
-    for event in coder_board._processes(folder):
-        observed = bounded_process(
-            ["docker", "ps", "-aq", "--filter", f"name=^/{event['name']}$"],
-            b"",
-            5,
-            4096,
-        )
-        if observed["exit_code"] or observed["stdout"].strip():
-            raise ValueError("Review process termination unproven.")
-    _stopped(folder)
-    return finalize(home, vault, root, task_id, grant, folder)

@@ -3,7 +3,7 @@
 import re
 
 from emuru.projects.continuation_execution import is_rework
-from emuru.projects.scout import digest, encoded
+from emuru.projects.scout import digest
 
 STATE_SCHEMA = 1
 CEILINGS = {
@@ -132,16 +132,12 @@ def check_artifacts(folder, grant, additional=0):
         raise ValueError("Rework loop artifact budget exceeded.")
 
 
-def authorize(home, vault, root, grant, *, starting=False, capture=False):
-    """Validate fresh owner authority against stopped, native-authenticated history."""
+def verify_parent_review(home, vault, root, grant):
+    """Reopen the predecessor's retained rejection without claiming work."""
     from emuru.projects import board, coder_board, reviewer
 
-    if capture and starting:
-        raise ValueError("Capture verification cannot start rework.")
     folder = coder_board.attempt_path(home, grant)
     previous, original, report, receipt = lineage(folder, grant)
-    if starting and not coder_board._launcher_stopped(previous):
-        raise ValueError("Parent launcher may still execute.")
     with board.project_board_readonly(home, root) as (kb, db):
         actual = reviewer.verify(
             home,
@@ -153,7 +149,6 @@ def authorize(home, vault, root, grant, *, starting=False, capture=False):
             kb,
             db,
             historical=True,
-            capture=capture,
         )
         old_run = kb.get_run(db, receipt["run"])
         coder = kb.get_run(db, receipt["coder_run"])
@@ -164,42 +159,7 @@ def authorize(home, vault, root, grant, *, starting=False, capture=False):
             or coder.ended_at is None
         ):
             raise ValueError("Parent native rejection is unverified.")
-        if starting:
-            card = kb.get_task(db, grant["task"])
-            if (
-                card.status != "ready"
-                or card.assignee != coder_board.CODER
-                or card.current_run_id is not None
-                or kb.latest_run(db, card.id).id != receipt["run"]
-            ):
-                raise ValueError("Rework native ready/run binding changed.")
     return report, receipt
-
-
-def link_value(grant):
-    return {"schema": 1, "grant_id": grant["grant_id"], "grant_sha256": digest(grant)}
-
-
-def preflight(folder, grant):
-    from emuru.projects.coder_runtime import _artifact_size
-
-    previous, original = parent(folder, grant)
-    if (
-        _artifact_size(previous) + len(encoded(link_value(grant)))
-        > original["limits"]["artifact_bytes"]
-    ):
-        raise ValueError("Rework parent artifact budget exceeded.")
-
-
-def link(folder, grant):
-    from emuru.projects.reviewer import _save
-
-    previous, _ = parent(folder, grant)
-    _save(
-        previous,
-        "rework-intent.json",
-        link_value(grant),
-    )
 
 
 def selected(matches):

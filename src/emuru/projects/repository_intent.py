@@ -16,7 +16,7 @@ from emuru.projects.repository_lifecycle import (
     transaction,
 )
 from emuru.projects.reviewer import unique_fields
-from emuru.projects.scout import digest, encoded, git
+from emuru.projects.scout import digest, git
 from emuru.projects.supervisor_lifecycle import fenced, require_admission
 from emuru.telegram.queue import REPOSITORY_CONFIRM as CONFIRM
 from emuru.telegram.queue import confirmed_repository_claim
@@ -442,7 +442,7 @@ def confirm(home, vault, root, text, owner, bot, request, update):
 
 
 def _admit(home, root, records, size, value):
-    from emuru.projects.board import repository_card_baseline
+    from emuru.projects.board import require_unused_repository_card
 
     require_admission(records)
     validate_record(
@@ -453,9 +453,9 @@ def _admit(home, root, records, size, value):
     policy = authority._active(records, value["repository"])
     if time.time() >= policy["expires"]:
         raise ValueError("Repository enrollment expired.")
+    require_unused_repository_card(home, value["attempt"])
     head = selected_head(home, policy)
-    legacy = repository_card_baseline(home, value)
-    value["baseline"] = legacy or value.get("baseline", head)
+    value.setdefault("baseline", head)
     if time.time() >= policy["expires"]:
         raise ValueError("Repository authority expired before admission.")
     prepared, size = supervisor._append(
@@ -535,11 +535,13 @@ def materialize(home, provider):
     with transaction(home) as (records, _):
         if fenced(records):
             return
+        prepared = {r["attempt"] for r in records if r["kind"] == PREPARED}
         selected = next(
             (
                 r
                 for r in records
                 if r["kind"] == KIND
+                and r["attempt"] in prepared
                 and not reservation(records, r["attempt"])
                 and not any(
                     e["kind"] == "repository-intent-refused"
@@ -663,7 +665,7 @@ def validate_refusal(value, records):
         raise ValueError("Invalid repository intent refusal.")
 
 
-def orphan_binding(home, records, reference, owner=None, bot=None):
+def orphan_status(home, records, reference, owner, bot):
     from emuru.projects.board import orphan_repository_cards
 
     try:
@@ -684,7 +686,7 @@ def orphan_binding(home, records, reference, owner=None, bot=None):
             candidates = orphan_repository_cards(home, reference)
             if len(candidates) != 1:
                 return None
-            task, tenant, raw, block = candidates[0]
+            tenant, raw = candidates[0]
             card = json.loads(raw, object_pairs_hook=unique_fields)
             if type(card) is not dict or card.get("schema") != 1:
                 return None
@@ -695,7 +697,7 @@ def orphan_binding(home, records, reference, owner=None, bot=None):
                     if r["kind"] == "repository-policy"
                     and r["generation"] == card.get("policy")
                     and r["repository"] == card.get("repository")
-                    and (owner is None or (r["owner"], r["bot"]) == (owner, bot))
+                    and (r["owner"], r["bot"]) == (owner, bot)
                 ),
                 None,
             )
@@ -717,196 +719,21 @@ def orphan_binding(home, records, reference, owner=None, bot=None):
             ):
                 return None
             request = db.execute(
-                "SELECT u.update_id,r.text_hash FROM request_updates u JOIN owner_requests r "
+                "SELECT u.update_id FROM request_updates u JOIN owner_requests r "
                 "ON r.id=u.request_id AND r.owner=u.owner AND r.bot=u.bot AND r.vault=u.vault "
                 "WHERE u.owner=? AND u.bot=? AND u.request_id=? ORDER BY u.rowid LIMIT 1",
                 (str(policy["owner"]), str(policy["bot"]), card["request"]),
             ).fetchone()
     except FileNotFoundError:
         return None
-    if request is not None:
-        return task, card, block, policy, int(request[0]), request[1]
-    return None
-
-
-def orphan_status(home, records, reference, owner, bot):
-    orphan = orphan_binding(home, records, reference, owner, bot)
-    if orphan is None:
+    if request is None:
         return None
-    _, card, block, policy, update, _ = orphan
-    stale = block == "needs_input"
-    if not stale and authority._active(records, policy["repository"]) is policy:
-        try:
-            stale = (
-                time.time() < policy["expires"]
-                and selected_head(home, policy) != card["baseline"]
-            )
-        except (ValueError, OSError):
-            pass
     return {
         "attempt": card["attempt"],
-        "request": update,
+        "request": int(request[0]),
         "outcome": "interrupted",
-        "reason": (
-            "Original repository baseline is stale. Submit a fresh request for the current HEAD."
-            if stale
-            else "Interrupted repository card is blocked pending its original authenticated intent."
-        ),
+        "reason": "Historical repository card retained. Submit a fresh request to start new work.",
     }
-
-
-def recover_legacy(home, root, provider):
-    from emuru.projects import board
-    from emuru.projects.repository_admission import PREPARE, PROVENANCE
-
-    with supervisor._locked(home, write=True) as (parent, size, marker):
-        records, size = supervisor._records(parent, size, marker)
-        if fenced(records) or not any(
-            r["kind"] == "repository-policy" for r in records
-        ):
-            return
-        bound = {
-            r["attempt"] for r in records if r["kind"] in {KIND, PREPARED, PREVIEW}
-        }
-        for (key,) in board.unreconciled_repository_cards(home):
-            attempt = key.removeprefix("emuru:repository:")
-            if attempt in bound or not authority._token(attempt, "[0-9a-f]{32}"):
-                continue
-            orphan = orphan_binding(home, records, attempt)
-            if orphan is None:
-                continue
-            task, card, block, policy, update, text_hash = orphan
-            # Legacy cards lack an admission sequence relative to an owner stop.
-            if (
-                block is not None
-                or authority.stopped(records, {"attempt": attempt})
-                or any(
-                    r["kind"] == "repository-stop"
-                    and r["generation"] > policy["generation"]
-                    and (r["owner"], r["bot"]) == (policy["owner"], policy["bot"])
-                    for r in records
-                )
-            ):
-                continue
-            repo = policy["repository"]
-            if (
-                authority._active(records, repo) is not policy
-                or time.time() >= policy["expires"]
-            ):
-                continue
-            if selected_head(home, policy) != card["baseline"]:
-                board.mark_stale_repository_card(
-                    home, root, task, encoded(card).decode()
-                )
-                continue
-            proof = legacy_transcript(
-                home, card, policy, update, text_hash, PREPARE, PROVENANCE
-            )
-            if proof is None:
-                continue
-            intent, native_session, scope, context = proof
-            if scope["providers"] != [provider]:
-                continue
-            value = {
-                "kind": KIND,
-                "task": task,
-                "attempt": attempt,
-                "intent": intent,
-                "repository": repo,
-                "policy": policy["generation"],
-                "scope": scope,
-                "baseline": card["baseline"],
-                "native_session": native_session,
-                **({"context": context} if context is not None else {}),
-            }
-            board.require_repository_card(home, value)
-            supervisor._append(
-                Path(home) / "emuru-projects/supervisor", records, size, value
-            )
-            return True
-    return False
-
-
-def legacy_transcript(home, card, policy, update, text_hash, prepare_tool, provenance):
-    """Recover only the exact plan whose digests the trusted legacy card already committed."""
-    owner, bot = policy["owner"], policy["bot"]
-    try:
-        with mutations._read_database(
-            Path(home) / "emuru-telegram/queue.sqlite3"
-        ) as db:
-            receipt = db.execute(
-                "SELECT session_key FROM updates JOIN repository_origins USING (sequence) "
-                "WHERE bot_id=? AND update_id=? AND user_id=? AND chat_id=? AND confirmed=1",
-                (bot, update, owner, owner),
-            ).fetchone()
-        if not receipt or not receipt[0]:
-            return None
-        route = receipt[0]
-        with mutations._read_database(Path(home) / "state.db") as db:
-            anchors = db.execute(
-                "SELECT m.id,m.session_id,m.content FROM messages m JOIN sessions s ON s.id=m.session_id "
-                "WHERE m.role='user' AND m.active=1 AND s.session_key=? "
-                "AND json_extract(m.display_metadata, ?) = ? ORDER BY m.id LIMIT 8",
-                (route, f"$.{provenance}.update", update),
-            ).fetchall()
-            anchors = [
-                (row, sid, goal)
-                for row, sid, goal in anchors
-                if isinstance(goal, str)
-                and hashlib.sha256(goal.encode()).hexdigest() == text_hash
-            ]
-            if len(anchors) != 1:
-                return None
-            row, session, goal = anchors[0]
-            plan = db.execute(
-                "SELECT role,tool_calls FROM messages WHERE session_id=? AND active=1 "
-                "AND id>? ORDER BY id LIMIT 64",
-                (session, row),
-            )
-            scopes = []
-            for role, calls in plan:
-                if role == "user":
-                    break
-                if role != "assistant" or not calls:
-                    continue
-                for call in json.loads(calls, object_pairs_hook=unique_fields):
-                    function = call.get("function", {})
-                    if function.get("name") != prepare_tool:
-                        continue
-                    scope = json.loads(
-                        function["arguments"], object_pairs_hook=unique_fields
-                    )
-                    if authority._scope(scope) and digest(scope) == card["scope"]:
-                        scopes.append(scope)
-            if len(scopes) != 1:
-                return None
-            context = None
-            if "context" in card:
-                for (content,) in db.execute(
-                    "SELECT content FROM messages WHERE session_id=? AND role='user' AND active=1 "
-                    "AND id<? AND json_extract(display_metadata, ?) IS NOT NULL ORDER BY id DESC LIMIT 128",
-                    (session, row, f"$.{provenance}.update"),
-                ):
-                    if isinstance(content, str) and digest(content) == card["context"]:
-                        context = content
-                        break
-                if context is None:
-                    return None
-    except (FileNotFoundError, sqlite3.Error, ValueError, KeyError, TypeError):
-        return None
-    return (
-        {
-            "owner": owner,
-            "bot": bot,
-            "update": update,
-            "request": card["request"],
-            "goal": goal,
-            "session": route,
-        },
-        session,
-        scopes[0],
-        context,
-    )
 
 
 def status(home, attempt, owner, bot):
@@ -977,6 +804,22 @@ def status(home, attempt, owner, bot):
                     if refusal.get("reason") == "stale"
                     else "repository authority, budget or baseline unavailable"
                 ),
+            }
+        if events and events[0]["engine"] != NATIVE_ENGINE:
+            return {
+                "attempt": attempt,
+                "request": intent["intent"]["update"],
+                "outcome": "interrupted",
+                "reason": "Historical claim remains unresolved; reconciliation required.",
+            }
+        if intent["kind"] == KIND and not any(
+            r["kind"] == PREPARED and r["attempt"] == attempt for r in records
+        ):
+            return {
+                "attempt": attempt,
+                "request": intent["intent"]["update"],
+                "outcome": "interrupted",
+                "reason": "Historical admission retained. Submit a fresh request to start new work.",
             }
         grant = reservation(records, attempt)
         restricted = authority.stopped(records, intent)

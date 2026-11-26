@@ -481,6 +481,11 @@ def prepare_update(command, values, rollback_source=None):
         from emuru.deployment import check_review_state
 
         check_review_state(profile_home, snapshot)
+        intake = snapshot / "src/emuru/projects/repository_intent.py"
+        if (snapshot / "scripts/hermes/coder.py").exists() or (
+            intake.is_file() and "def recover_legacy(" in intake.read_text()
+        ):
+            raise ValueError("Rollback target still has a retired coder launcher.")
         if supervisor.enabled(profile_home):
             target = snapshot / "src/emuru/deployment.py"
             if "def check_rollback_projects(" not in target.read_text():

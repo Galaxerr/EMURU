@@ -118,15 +118,13 @@ def test_scout_reserves_once_before_claim_and_restart_never_refunds(registered_s
 def test_completed_legacy_coder_preflight_can_wait_only_before_short_claim_lock(
     registered_scout, monkeypatch
 ):
-    home, _grant, card, policy, worker_grant = registered_scout
+    from historical_coder_case import historical_attempt
+
+    home, grant, card, policy, worker_grant = registered_scout
     stage = supervisor_scout.reserve(
         home, home, ROOT, policy, card.id, "sha256:" + "a" * 64, worker_grant
     )
-    attempt = home / "emuru-projects/coder-attempts" / ("e" * 32)
-    attempt.mkdir(mode=0o700, parents=True)
-    attempt.parent.chmod(0o700)
-    (attempt / "intent.json").write_text(json.dumps({"task": "t_deed"}))
-    (attempt / "intent.json").chmod(0o600)
+    historical_attempt(home, {**grant, "task": "t_deed", "grant_id": "e" * 32})
     checked = []
 
     class Native:

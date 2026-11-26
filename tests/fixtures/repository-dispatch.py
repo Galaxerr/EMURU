@@ -8,7 +8,9 @@ from emuru.projects.repository_dispatch import CHECK_TOOL, cycle
 
 def qualify(home, root, repo, intents):
     from emuru.projects.repository_intent import status
+    from emuru.projects.scout import git
 
+    head = git(repo, "rev-parse", "HEAD")
     calls = []
     first_edit = "def total(values):\r\n    return sum(values) + 0\r\n"
     reviewed_edit = "def total(values):\r\n    return sum(values)\r\n"
@@ -125,6 +127,7 @@ def qualify(home, root, repo, intents):
     assert failure["check_history"][0]["exit"] == 1 and not failure["review_history"], (
         failure
     )
+    assert git(repo, "rev-parse", "HEAD") == head
     assert (repo / "app.py").read_text() == "owner dirty bytes\n"
     assert (repo / "outside.txt").read_text() == "owner outside scope\n"
     print("Ticket 03 guarded owner turn, native edit/check, independent rework: PASS")

@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -36,7 +36,7 @@ SCOPE = {
 }
 LIMITS = {
     "runs": 1,
-    "seconds": 20,
+    "seconds": 60,
     "model_iterations": 6,
     "checks": 1,
     "output_bytes": 65536,
@@ -195,6 +195,30 @@ def cycle(home, *, accepted=True):
 def restrict(home, intent, action):
     if action == "hold":
         lifecycle.fence(home)
+        return
+    if action == "stop":
+        with closing(
+            TelegramQueue(
+                home / "emuru-telegram/queue.sqlite3",
+                load_telegram_settings(ROOT / "infra/hermes/telegram-settings.json"),
+                42,
+            )
+        ) as queue:
+            text = "/stop"
+            update = {
+                "update_id": 3,
+                "message": {
+                    "message_id": 3,
+                    "date": int(queue.now()),
+                    "text": text,
+                    "chat": {"id": 42, "type": "private"},
+                    "from": {"id": 42, "is_bot": False},
+                },
+            }
+            assert queue.stage(7, [update]) == ["queued"]
+            assert queue.claim(7)["update_id"] == 3
+            request, _ = begin_request(home, home / "vault", 42, 7, 3, text, fresh=True)
+            assert authority.owner_stop(home, home / "vault", text, 42, 7, request, 3)
         return
     fields = {"attempt": intent["attempt"]} if action == "cancel" else {"policy": 1}
     authority._commit(
@@ -386,7 +410,7 @@ def matrix(home, case):
         assert intake.status(home, "2", 42, 7)["patch"] == report["patch"]
 
 
-def legacy(home, moved):
+def legacy_card(home):
     from hermes_state import SessionDB
 
     from emuru.projects.repository_admission import PREPARE, PROVENANCE
@@ -457,41 +481,118 @@ def legacy(home, moved):
     original = git(repo, "rev-parse", "HEAD")
     bound = dict(intent, baseline=original, context=context)
     task = board.repository_card(home, ROOT, bound)
-    if moved:
-        git(repo, "commit", "--allow-empty", "-qm", "Moved HEAD")
-        changed_head = git(repo, "rev-parse", "HEAD")
-        assert "stale" in intake.status(home, "2", 42, 7)["reason"]
-    assert cycle(home) is not moved
-    records = lifecycle.snapshot(home)
-    if moved:
-        git(repo, "reset", "-q", "--hard", original)
-        assert not cycle(home)
-        assert all(r["kind"] != "repository-reservation" for r in records)
-        assert "fresh request" in intake.status(home, "2", 42, 7)["reason"]
+    before = lifecycle.snapshot(home)
+    assert not cycle(home)
+    assert not cycle(home)
+    assert lifecycle.snapshot(home) == before
+    assert intake.status(home, "2", 42, 7)["outcome"] == "interrupted"
+    try:
+        admit(home, bound)
+    except ValueError as error:
+        assert "historical card" in str(error)
     else:
-        saved = next(r for r in records if r["kind"] == intake.KIND)
-        assert (saved["task"], saved["baseline"], saved["context"]) == (
-            task,
-            original,
-            context,
-        )
-        assert not cycle(home)
+        raise AssertionError("Historical request admitted again")
     with board.project_board_readonly(home, ROOT) as (kb, db):
         cards = kb.list_tasks(db, include_archived=True)
         assert [card.id for card in cards] == [task]
-    if moved:
-        git(repo, "reset", "-q", "--hard", changed_head)
-        request, _ = begin_request(home, home / "vault", 42, 7, 3, goal, fresh=True)
-        fresh = intent | {
-            "attempt": hashlib.sha256(("repository:" + request).encode()).hexdigest()[
-                :32
-            ],
-            "intent": intent["intent"] | {"request": request, "update": 3},
-        }
-        admit(home, fresh)
+        assert cards[0].status == "blocked" and not kb.list_runs(db, task)
+    request, _ = begin_request(home, home / "vault", 42, 7, 3, goal, fresh=True)
+    fresh = intent | {
+        "attempt": hashlib.sha256(("repository:" + request).encode()).hexdigest()[:32],
+        "intent": intent["intent"] | {"request": request, "update": 3},
+    }
+    admit(home, fresh)
+    assert cycle(home)
+    assert intake.status(home, "3", 42, 7)["outcome"] == "completed"
+
+
+def legacy_admission(home, reserved):
+    from emuru.projects.repository_lifecycle import Journal
+
+    intent = seed(home)
+    head = git(home / "repo", "rev-parse", "HEAD")
+    intent["baseline"] = head
+    intent["task"] = board.repository_card(home, ROOT, intent)
+    with supervisor._locked(home, write=True) as (parent, size, marker):
+        records, size = supervisor._records(parent, size, marker)
+        supervisor._append(home / "emuru-projects/supervisor", records, size, intent)
+    if reserved:
+        authority.reserve(
+            home,
+            repository="repo",
+            policy=1,
+            attempt=intent["attempt"],
+            head=head,
+            scope=SCOPE,
+            limits=LIMITS,
+            expires=int(time.time()) + 20,
+            intent=intent["intent"],
+        )
+    before = lifecycle.snapshot(home)
+    assert not cycle(home)
+    assert not cycle(home)
+    assert Journal(home).queued() is None
+    assert lifecycle.snapshot(home) == before
+    assert "Historical admission" in intake.status(home, "2", 42, 7)["reason"]
+    assert not (home / "effects").exists()
+
+
+def legacy_claim(home, resolved):
+    from emuru.projects import repository_lifecycle as receipts
+
+    intent = seed(home)
+    admit(home, intent)
+    intake.materialize(home, "approved")
+    attempt = intent["attempt"]
+    journal = receipts.Journal(home)
+    fingerprint = journal.binding(attempt)
+    # Seed historical bytes through the journal validator.
+    with (
+        patch.object(receipts, "require_native_write"),
+        receipts.transaction(home, write=True) as (_, append),
+    ):
+        append(attempt, fingerprint, "claim", engine="legacy-worker")
+        if resolved:
+            evidence = journal.store_evidence(attempt, {"reason": "Worker stopped."})
+            append(
+                attempt,
+                fingerprint,
+                "finished",
+                outcome="interrupted",
+                evidence=evidence,
+            )
+    request, _ = begin_request(home, home / "vault", 42, 7, 3, "Fix total.", fresh=True)
+    fresh = intent | {
+        "attempt": hashlib.sha256(("repository:" + request).encode()).hexdigest()[:32],
+        "intent": intent["intent"] | {"request": request, "update": 3},
+    }
+    admit(home, fresh)
+    before = lifecycle.snapshot(home)
+    if resolved:
         assert cycle(home)
-        assert intake.status(home, "3", 42, 7)["head"] == changed_head
-        assert "stale" in intake.status(home, "2", 42, 7)["reason"]
+        assert intake.status(home, "3", 42, 7)["outcome"] == "completed"
+        assert intake.status(home, "2", 42, 7)["reason"] == "Worker stopped."
+        assert not cycle(home)
+    else:
+        for _ in range(2):
+            try:
+                cycle(home)
+            except ValueError as error:
+                assert "another engine" in str(error)
+            else:
+                raise AssertionError(
+                    "Native dispatch crossed an unresolved historical claim"
+                )
+        assert lifecycle.snapshot(home) == before
+        assert "unresolved" in intake.status(home, "2", 42, 7)["reason"]
+        assert not (home / "effects").exists()
+    with receipts.transaction(home, write=True) as (_, append):
+        try:
+            append(attempt, fingerprint, "removed")
+        except ValueError as error:
+            assert "read-only" in str(error)
+        else:
+            raise AssertionError("Retired stage receipt was changed")
 
 
 def stop_race(home, action):
@@ -567,8 +668,8 @@ def expire_before_completion(home):
         grant = next(
             r for r in lifecycle.snapshot(home) if r["kind"] == "repository-reservation"
         )
-        time.sleep(max(0, grant["deadline_ns"] / 1e9 - time.monotonic()) + 0.02)
-        return original(journal, root, bound, fingerprint)
+        with patch.object(time, "monotonic_ns", return_value=grant["deadline_ns"]):
+            return original(journal, root, bound, fingerprint)
 
     with patch.object(dispatch.Journal, "reconcile", expire):
         assert not cycle(home)
@@ -599,11 +700,23 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as directory:
             matrix(Path(directory), case)
             print(f"Native recovery {case}: PASS", flush=True)
-    for moved in (False, True):
+    with tempfile.TemporaryDirectory() as directory:
+        legacy_card(Path(directory))
+        print("Historical card readable and never replayed: PASS", flush=True)
+    for reserved in (False, True):
         with tempfile.TemporaryDirectory() as directory:
-            legacy(Path(directory), moved)
-            print(f"Legacy blocked card with moved HEAD={moved}: PASS", flush=True)
-    for action in ("hold", "cancel", "revoke"):
+            legacy_admission(Path(directory), reserved)
+            print(
+                f"Historical admission with reservation={reserved} never replayed: PASS",
+                flush=True,
+            )
+    for resolved in (False, True):
+        with tempfile.TemporaryDirectory() as directory:
+            legacy_claim(Path(directory), resolved)
+            print(
+                f"Historical claim with terminal receipt={resolved}: PASS", flush=True
+            )
+    for action in ("hold", "cancel", "revoke", "stop"):
         with tempfile.TemporaryDirectory() as directory:
             stop_race(Path(directory), action)
             print(f"Native {action} before review: PASS", flush=True)

@@ -381,8 +381,15 @@ def cycle(home, root, provider, *, complete=gateway, socket_path=SOCKET, stoppin
 def dispatch(home, root, provider, complete, socket_path, *, stopping=None):
     if os.geteuid() == CODER_UID:
         raise ValueError("Owner and restricted coder must use distinct identities.")
+    board.require_no_legacy_coder_claim(home, root)
     journal = Journal(home)
     pending = journal.pending()
+    if not pending:
+        from emuru.projects.supervisor_scout import unresolved
+
+        with transaction(home) as (records, _):
+            if unresolved(records):
+                raise ValueError("Prior project claim remains unresolved.")
     if pending:
         attempt = pending[0][0]["attempt"]
     else:
@@ -390,9 +397,6 @@ def dispatch(home, root, provider, complete, socket_path, *, stopping=None):
         repository_intent.recover_admission(home, root)
         repository_intent.materialize(home, provider)
         attempt = journal.queued()
-        if attempt is None and repository_intent.recover_legacy(home, root, provider):
-            repository_intent.materialize(home, provider)
-            attempt = journal.queued()
     if attempt is None:
         return False
     fingerprint = journal.binding(attempt)
@@ -410,6 +414,14 @@ def dispatch(home, root, provider, complete, socket_path, *, stopping=None):
             return False
         if phase == "native-verified":
             return complete_verified(journal, root, intent, fingerprint)
+        with transaction(home) as (records, _):
+            if not any(
+                r["kind"] == repository_intent.PREPARED and r["attempt"] == attempt
+                for r in records
+            ):
+                raise UncertainCleanup(
+                    "Historical admission has an unresolved native claim."
+                )
         drain(socket_path)
         state, run = board.repository_run(home, root, intent)
         if run is not None:

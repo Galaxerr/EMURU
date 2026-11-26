@@ -3,10 +3,12 @@
 # ruff: noqa: F811 -- pytest injects imported fixtures by parameter name.
 
 import pytest
-from test_supervisor import (  # noqa: F401 -- shared public enrollment fixture
+from test_supervisor import (  # noqa: F401 -- shared pytest fixtures
     ROOT,
     durable,
+    enroll_scout,
     enrollment,
+    scout_enrollment,
 )
 
 from emuru.projects import supervisor, supervisor_lifecycle
@@ -16,19 +18,9 @@ from emuru.vault import mutations
 
 
 @pytest.fixture
-def controls(enrollment, monkeypatch):
-    home, policy, grant, card = enrollment
-    supervisor.enroll(home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64)
-    monkeypatch.setattr(
-        mutations,
-        "approved_project",
-        lambda *a, **kw: {
-            "current": True,
-            "after_revision": grant["revision"],
-            "approval_digest": grant["approval"],
-            "proposal_id": grant["proposal"],
-        },
-    )
+def controls(scout_enrollment, monkeypatch):
+    home, _, grant, card, scout = scout_enrollment
+    enroll_scout(home, scout, card)
     queue = TelegramQueue(
         home / "emuru-telegram/queue.sqlite3",
         load_telegram_settings(ROOT / "infra/hermes/telegram-settings.json"),
@@ -133,15 +125,7 @@ def test_cancelled_unstarted_registration_cannot_clear_restriction(controls):
     assert "revoked" in deliver("cancel", initial["token"], 1)[0]
     before = durable(home)
     with pytest.raises(ValueError, match="Restricted enrollment"):
-        supervisor.enroll(
-            home,
-            home,
-            ROOT,
-            "coder",
-            home.parent / "grant.json",
-            card.id,
-            "sha256:" + "a" * 64,
-        )
+        enroll_scout(home, home.parent / "scout-policy.json", card)
     assert durable(home) == before
 
 

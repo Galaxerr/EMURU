@@ -191,6 +191,13 @@ def validate_record(value, records):
         raise ValueError("Invalid or duplicate repository stage transition.")
 
 
+def require_native_write(value, records):
+    events = history(records, value["attempt"])
+    engine = events[0]["engine"] if events else value.get("engine")
+    if engine != NATIVE_ENGINE:
+        raise ValueError("Legacy repository receipts are read-only.")
+
+
 @contextmanager
 def transaction(home, *, write=False):
     with supervisor._locked(home, write=write) as (parent, size, marker):
@@ -280,10 +287,16 @@ class Journal:
 
     def queued(self):
         with transaction(self.home) as (records, _):
+            prepared = {
+                r["attempt"]
+                for r in records
+                if r["kind"] == "repository-intent-prepared"
+            }
             for grant in records:
                 if (
                     grant["kind"] != "repository-reservation"
                     or "intent" not in grant
+                    or grant["attempt"] not in prepared
                     or history(records, grant["attempt"])
                     or any(
                         r["kind"] == "repository-intent-refused"
@@ -304,7 +317,13 @@ class Journal:
     @contextmanager
     def effect(self, attempt, fingerprint, *, claim=False, resume=None):
         with transaction(self.home, write=claim) as (records, append):
+            require_native_write({"attempt": attempt, "engine": NATIVE_ENGINE}, records)
             grant = authority.require_reservation(records, attempt, fingerprint)
+            if not any(
+                r["kind"] == "repository-intent-prepared" and r["attempt"] == attempt
+                for r in records
+            ):
+                raise ValueError("Repository execution lacks prepared intent.")
             self.require_card(records, attempt, ready=resume == "ready")
             self.require_baseline(records, grant)
             if claim:
@@ -461,6 +480,7 @@ class Journal:
 
         attempt = intent["attempt"]
         with transaction(self.home, write=True) as (records, append):
+            require_native_write({"attempt": attempt}, records)
             events = history(records, attempt)
             last = events[-1]
             committed = last["phase"] == "finished"

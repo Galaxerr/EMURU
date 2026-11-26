@@ -334,7 +334,11 @@ async def qualify(home):
     adapter._register_handlers(app)
     execution._attach(app)
 
-    vault, projects, repo = home / "vault", home / "emuru-projects", home / "repo"
+    vault, projects, repo = (
+        home.parent / "vault",
+        home / "emuru-projects",
+        home / "repo",
+    )
     for directory in (vault, projects, repo):
         directory.mkdir(mode=0o700)
     execution.mutation_target = (home, vault)
@@ -545,6 +549,38 @@ async def qualify(home):
                 )
                 assert repository_intent.notice_state(home, attempt) == "delivered"
                 assert supervisor_lifecycle.snapshot(home) == before
+            status_update = 40
+            await turn(status_update, f"/project repository-status {first['attempt']}")
+            assert any(
+                event[:2] == ("send", status_update) and "Verified" in event[2]
+                for event in events
+            )
+            (home / "vault-target.json").write_text(
+                json.dumps({"mode": "real", "vault_path": str(vault)})
+            )
+            (home / "mutation-policy.json").write_text(
+                json.dumps(
+                    {
+                        "enabled": True,
+                        "roots": ["10_Projects"],
+                        "vault_path": str(vault),
+                    }
+                )
+            )
+            note = vault / "10_Projects/Fixture.md"
+            note.parent.mkdir()
+            anchor = "- [ ] Fix total"
+            original = f"# Fixture\n{anchor}\n"
+            note.write_text(original)
+            capture = f"/project repository-capture {first['attempt']} 10_Projects/Fixture.md\nanchor: {anchor}"
+            await turn(41, capture)
+            assert any(
+                event[:2] == ("send", 41)
+                and "awaiting separate note approval" in event[2]
+                for event in events
+            ), [event for event in events if event[:2] == ("send", 41)]
+            assert note.read_text() == original
+            print("Verified native repository status and vault capture preview: PASS")
         print(
             json.dumps(
                 {

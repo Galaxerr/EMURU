@@ -26,13 +26,6 @@ def test_missing_real_attempt_cannot_be_captured(tmp_path):
         results.verify_completion(tmp_path, tmp_path, tmp_path, "a" * 32, 1, 2, 42, 7)
 
 
-def test_capture_flag_cannot_authorize_execution(tmp_path):
-    from emuru.projects import coder_board
-
-    with pytest.raises(ValueError, match="cannot authorize execution"):
-        coder_board.authorize(tmp_path, tmp_path, tmp_path, 1, {}, capture=True)
-
-
 @pytest.fixture
 def capture_scope(tmp_path):
     from test_proposal_status import scope
@@ -347,7 +340,7 @@ def test_continuation_capture_schema4_reopens_review_before_capture(
     monkeypatch.setattr(board, "project_board_readonly", native)
 
     def refuse(*args, **kwargs):
-        assert kwargs == {"capture": True, "historical": True}
+        assert kwargs == {"historical": True}
         raise ValueError("Predecessor evidence changed")
 
     monkeypatch.setattr(reviewer, "verify", refuse)

@@ -754,3 +754,28 @@ def test_rollback_rejects_enabled_fallback_policy(managed, monkeypatch):
     with pytest.raises(SystemExit, match="cloud-primary-only"):
         deployment.main()
     assert files(home) == before
+
+
+@pytest.mark.parametrize("route", ["launcher", "orphan replay"])
+def test_rollback_refuses_retired_repository_writers(managed, monkeypatch, route):
+    home, _ = managed
+    identity = "a" * 64
+    snapshot = home.parents[1] / "sources" / identity
+    if route == "launcher":
+        old_file = snapshot / "scripts/hermes/coder.py"
+        old_source = "# Retired launcher"
+    else:
+        old_file = snapshot / "src/emuru/projects/repository_intent.py"
+        old_source = "def recover_legacy(home, root, provider): pass"
+    old_file.parent.mkdir(parents=True, mode=0o700)
+    old_file.write_text(old_source)
+    module = runpy.run_path(str(ROOT / "scripts/hermes/container.py"))
+    scope = module["prepare_update"].__globals__
+    monkeypatch.setitem(scope, "source_identity", lambda path: identity)
+    monkeypatch.setitem(
+        scope, "ensure_image", lambda *a, **kw: pytest.fail("Image opened")
+    )
+    before = files(home)
+    with pytest.raises(ValueError, match="retired coder launcher"):
+        module["prepare_update"]([], {"EMURU_PROFILE": str(home)}, identity)
+    assert files(home) == before

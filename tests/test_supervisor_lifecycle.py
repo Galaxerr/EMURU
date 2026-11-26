@@ -6,49 +6,27 @@ from contextlib import nullcontext
 
 import pytest
 from test_project_controls import controls  # noqa: F401
-from test_reviewer_supervisor import checked  # noqa: F401
 from test_scout_supervisor import registered_scout  # noqa: F401
-from test_supervisor import ROOT, durable, enrollment, scout_enrollment  # noqa: F401
+from test_supervisor import (  # noqa: F401 -- shared pytest fixtures
+    ROOT,
+    durable,
+    enroll_scout,
+    enrollment,
+    scout_enrollment,
+)
 
-from emuru.projects import coder_board, supervisor, supervisor_coder
-
-
-def test_sleep_fence_precedes_inspection_and_blocks_coder(enrollment):
-    from emuru.projects import supervisor_lifecycle as lifecycle
-
-    home, policy, _grant, card = enrollment
-    supervisor.enroll(home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64)
-    grant = _grant
-    lifecycle.fence(home)
-    before = durable(home)
-    with pytest.raises(ValueError, match="sleep fence"):
-        supervisor_coder.reserve(home, home, ROOT, grant, "sha256:" + "a" * 64)
-    assert durable(home) == before
-    lifecycle.fence(home)
-    assert durable(home) == before
+from emuru.projects import coder_board, supervisor
 
 
-@pytest.fixture(params=["scout", "coder", "reviewer"])
-def admission(request):
-    from emuru.projects import supervisor_reviewer, supervisor_scout
+@pytest.fixture
+def admission(registered_scout):
+    from emuru.projects import supervisor_scout
 
-    image = "sha256:" + "a" * 64
-    if request.param == "scout":
-        home, grant, card, policy, worker = request.getfixturevalue("registered_scout")
-        launch = lambda: supervisor_scout.reserve(
-            home, home, ROOT, policy, card.id, image, worker
-        )
-    elif request.param == "reviewer":
-        coder, card = request.getfixturevalue("checked")
-        home, grant = coder.home, coder.grant
-        launch = lambda: supervisor_reviewer.reserve(
-            home, home, ROOT, grant, coder.stage, image
-        )
-    else:
-        home, policy, grant, card = request.getfixturevalue("enrollment")
-        supervisor.enroll(home, home, ROOT, "coder", policy, card.id, image)
-        launch = lambda: supervisor_coder.reserve(home, home, ROOT, grant, image)
-    return home, launch, request.param
+    home, _grant, card, policy, worker = registered_scout
+    launch = lambda: supervisor_scout.reserve(
+        home, home, ROOT, policy, card.id, "sha256:" + "a" * 64, worker
+    )
+    return home, launch, "scout"
 
 
 @pytest.mark.parametrize("first", ["fence", "admission"])
@@ -129,12 +107,12 @@ def test_wake_clears_only_fence_after_idle_and_keeps_history(controls):
 
 
 @pytest.mark.parametrize("failure", ["source", "inspection", "lock", "interrupted"])
-def test_failed_or_uncertain_wake_retains_fence(enrollment, monkeypatch, failure):
+def test_failed_or_uncertain_wake_retains_fence(scout_enrollment, monkeypatch, failure):
     from emuru.projects import supervisor_lifecycle as lifecycle
     from emuru.projects.dispatcher import dispatcher_lock
 
-    home, policy, _grant, card = enrollment
-    supervisor.enroll(home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64)
+    home, _policy, _grant, card, scout = scout_enrollment
+    enroll_scout(home, scout, card, "sha256:" + "a" * 64)
     lifecycle.fence(home)
     before = durable(home)
     if failure == "source":
@@ -163,12 +141,14 @@ def test_failed_or_uncertain_wake_retains_fence(enrollment, monkeypatch, failure
     assert durable(home) == before
 
 
-def test_rollback_unknown_or_old_executor_preserves_every_byte(enrollment, tmp_path):
+def test_rollback_unknown_or_old_executor_preserves_every_byte(
+    scout_enrollment, tmp_path
+):
     from emuru.deployment import check_review_state
     from emuru.projects import supervisor_lifecycle as lifecycle
 
-    home, policy, _grant, card = enrollment
-    supervisor.enroll(home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64)
+    home, _policy, _grant, card, scout = scout_enrollment
+    enroll_scout(home, scout, card, "sha256:" + "a" * 64)
     lifecycle.fence(home)
     for name in (
         "board.sqlite",
@@ -213,11 +193,11 @@ def test_rollback_refuses_active_work_before_service_io(admission, monkeypatch):
     assert durable(home) == before
 
 
-def test_rollback_requires_fence_without_creating_lock(enrollment):
+def test_rollback_requires_fence_without_creating_lock(scout_enrollment):
     from emuru.projects import supervisor_lifecycle as lifecycle
 
-    home, policy, _grant, card = enrollment
-    supervisor.enroll(home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64)
+    home, _policy, _grant, card, scout = scout_enrollment
+    enroll_scout(home, scout, card, "sha256:" + "a" * 64)
     lock = home / "emuru-projects/scout.lock"
     lock.unlink(missing_ok=True)
     before = durable(home)
@@ -253,7 +233,7 @@ def test_sleep_refuses_all_stage_work_before_any_service_io(
 
 @pytest.mark.parametrize("interrupted", [False, True])
 def test_idle_sleep_releases_short_lock_and_retains_fence_on_failure(
-    enrollment, tmp_path, monkeypatch, interrupted
+    scout_enrollment, tmp_path, monkeypatch, interrupted
 ):
     import fcntl
     import runpy
@@ -261,8 +241,8 @@ def test_idle_sleep_releases_short_lock_and_retains_fence_on_failure(
     from emuru.projects import supervisor_lifecycle as lifecycle
     from emuru.projects.dispatcher import dispatcher_lock
 
-    home, policy, _grant, card = enrollment
-    supervisor.enroll(home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64)
+    home, _policy, _grant, card, scout = scout_enrollment
+    enroll_scout(home, scout, card, "sha256:" + "a" * 64)
     module = runpy.run_path(str(ROOT / "scripts/hermes/container.py"))
     scope = module["sleep"].__globals__
     monkeypatch.setitem(scope, "DEPLOYMENT_ENV", tmp_path / "deployment.env")
@@ -313,11 +293,11 @@ def test_resource_inspection_failure_never_proves_stop(monkeypatch, stderr, exit
         lifecycle.require_absent("container", "a" * 64)
 
 
-def test_wake_image_mismatch_preserves_fence(enrollment):
+def test_wake_image_mismatch_preserves_fence(scout_enrollment):
     from emuru.projects import supervisor_lifecycle as lifecycle
 
-    home, policy, _grant, card = enrollment
-    supervisor.enroll(home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64)
+    home, _policy, _grant, card, scout = scout_enrollment
+    enroll_scout(home, scout, card, "sha256:" + "a" * 64)
     lifecycle.fence(home)
     before = durable(home)
     assert lifecycle.clear_after_wake(home, ROOT, image="sha256:" + "b" * 64)
@@ -327,17 +307,17 @@ def test_wake_image_mismatch_preserves_fence(enrollment):
 @pytest.mark.parametrize("running", [True, False])
 @pytest.mark.parametrize("image_matches", [True, False])
 def test_wake_checks_actual_release_image_before_clearing(
-    enrollment, tmp_path, monkeypatch, capsys, running, image_matches
+    scout_enrollment, tmp_path, monkeypatch, capsys, running, image_matches
 ):
     import runpy
     from types import SimpleNamespace
 
     from emuru.projects import supervisor_lifecycle as lifecycle
 
-    home, policy, _grant, card = enrollment
+    home, _policy, _grant, card, scout = scout_enrollment
     enrolled_image = "sha256:" + "a" * 64
     actual_image = enrolled_image if image_matches else "sha256:" + "b" * 64
-    supervisor.enroll(home, home, ROOT, "coder", policy, card.id, enrolled_image)
+    enroll_scout(home, scout, card, enrolled_image)
     lifecycle.fence(home)
     module = runpy.run_path(str(ROOT / "scripts/hermes/container.py"))
     scope = module["wake"].__globals__

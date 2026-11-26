@@ -501,190 +501,58 @@ Disposable acceptance (no real profile/vault or provider needed):
 uv run --frozen python scripts/hermes/scout-check.py
 ```
 
-### Bounded operator-run coding
+### Native repository coding
 
-Use only under separate task execution authorization, as an unprivileged
-Docker-capable operator. The default Telegram profile cannot start coding.
-An approved note alone never grants repository access or execution authority.
+The intent-driven Hermes coder is the sole repository execution path.
+Production coding stays disabled. The base Compose configuration defaults to
+`EMURU_REPOSITORY_INTAKE=0`. Keep the repository dispatch overlay out of production
+until the separate live qualification is accepted.
 
-1. Apply the reviewed project spec through guarded vault approval, then use
-   `/project track <proposal-id>` and owner-private `/project status <proposal-id>`
-   to identify the original native coding card. The initial supported task is
-   `sum_prices.py:sum_prices(prices)` over integer lists.
-2. Review selected committed UTF-8 source for disclosure to the selected cloud
-   provider. Build/verify the current-source image using the existing image
-   workflow. The coding launcher never builds, pulls or downloads dependencies.
-3. Prepare an immutable, operator-owned mode-0600 JSON grant outside the source
-   repository. Parent directories must be private and free of symlinks. Use the
-   exact schema accepted by `src/emuru/projects/coder.py:validate_grant`:
-
-| Grant fields | Required binding |
-| --- | --- |
-| `schema`, `grant_id` | `1`, fresh 32-character lowercase hex attempt ID |
-| `owner`, `bot` | Authenticated numeric Telegram owner/bot IDs |
-| `vault` | `scout.digest(os.path.abspath(vault))` |
-| `project` | `board._digest([str(owner), str(bot), os.path.abspath(vault), approved_note_path])` |
-| `proposal`, `approval`, `revision` | Applied proposal ID, `approval_digest`, `after_revision` from current `mutations.approved_project` |
-| `task`, `task_digest` | Original tracked native card ID, `scout.digest(task)` for its exact approved structured task |
-| `repository`, `path`, `baseline` | Reviewed repository label, absolute repository path, exact authentic 40-character source HEAD |
-| `read_files`, `write_files`, `create_files` | Exact relative files; writes/creates within reads and disjoint; include `sum_prices.py` in reads/writes |
-| `check_ids`, `catalogue`, `network` | `["python_unittest"]`, current `coder_board.catalogue_digest()`, `"none"` |
-| `limits` | Every key in `coder.LIMITS`, positive integers at or below its ceilings |
-
-Do not derive approval fields from model prose or fabricate receipts. There is no
-public grant-creation command; the operator reviews the native card and current
-applied receipt using the existing trusted APIs. The disposable example in
-`scripts/hermes/coder-task-check.py:prepare` demonstrates the complete binding;
-its synthetic IDs and receipts never authorize real state. Spec/task, source HEAD
-and catalogue are revalidated before dispatch and completion.
-
-Ceilings: one task, 600 seconds per attempt, 12 model iterations, four checks of
-60 seconds each, one CPU, 512 MiB memory, 64 PIDs, 100 selected files, 256 KiB per
-file, 2 MiB selected source, 64 KiB output per check, 256 KiB combined output,
-8 MiB retained artifacts, and fresh 64 MiB/1,024-inode `/tmp`. Checks have no network,
-Docker socket, vault, board or model credentials. No shell, Git, delete, rename,
-chmod, install or arbitrary command tool is exposed. Monetary usage is observational.
-
-With `.env` pointing to the intended approved `EMURU_VAULT_PATH`, launch once:
+The offline test uses a disposable profile, a local Git repository and a
+network-disabled restricted worker. Synthetic model responses drive native
+Hermes file tools, enrolled checks and independent review. Repository status
+reports the verified patch. Vault capture requires its own note approval.
 
 ```bash
-uv run --frozen python scripts/hermes/coder.py \
-  --home /absolute/path/to/existing/profiles/emuru \
-  --policy /absolute/path/to/private/coder-grant.json \
-  --task t_REPLACE_WITH_NATIVE_CARD_ID
+bash tests/fixtures/repository-dispatch.sh <local-emuru-image>
 ```
 
-Inspect the JSON receipt and owner-private `/project status <proposal-id>`.
-Evidence and scoped diff are native attachments under
-`<home>/emuru-projects/coder-attempts/<grant_id>/`; inspect `evidence.json`,
-`diff.patch`, immutable source manifests, grant/run identity and recorded process
-facts. Status reopens and hashes actual artifacts. Five fresh Monty sessions must
-return typed expected values for empty, positive, negative, zero and duplicate
-inputs. Native developer tests are supplemental: nonzero exit blocks acceptance;
-zero exit never proves unittest completion or native/Monty equivalence.
-`tested local result / awaiting owner review` means only bounded local acceptance.
-`tests_failed` records a verified failing check; `blocked` records a refused or
-failed attempt. Unproven identities, artifacts or process stop remain `uncertain`.
-The owner must inspect the diff, broader correctness and independent review;
-publication and verified-result capture require separate authority and exact note approval.
+#### Historical claims and evidence
 
-Repeat launch only inspects the existing attempt; it never retries work. After a
-crash, preserve the complete stopped profile and artifacts. An expired lease,
-changed grant or lost reply cannot clear ownership. If status is uncertain, first
-investigate the exact launcher/container identities. Explicit `--cleanup` on the
-same command proves launcher death, stops recorded resources and removes retained
-gateway credentials; it preserves intent, evidence, workspace and ownership.
-After proven stop, `--reconcile` can finalize already checked evidence under the
-current grant/approval/baseline. It runs no inference or checks. Missing or partial
-evidence remains uncertain; never edit SQLite or delete attempts to unblock work.
-General retry/retention controls remain outside this increment.
+Preserve the stopped profile, private Kanban database and sidecars, supervisor
+receipts, grant folders, attachments and capture journal. An old claim can
+remain unresolved after its process exits. Native dispatch requires terminal
+ownership proof, and restart cannot replay a historical admission. Investigate
+exact recorded runs and resources using the preserved copy. Reconcile unresolved
+records through a vetted offline procedure before enabling native dispatch.
+Deleting an uncertain card, receipt or grant folder removes evidence and can
+conceal live ownership. Supported rollback refuses snapshots with retired
+launchers.
 
-### Disposable integrated coding qualification
-
-Review is explicitly enabled per private grant:
-schema `2` adds `review` equal to `emuru.projects.reviewer.authority()` (schema,
-enabled=true, current checklist digest). All original grant fields and limits
-remain required. Schema-1 grants retain M4 behavior and cannot authorize review.
-Disabled, unknown or stale review authority is refused before any claim.
-
-Use the existing operator launcher with that grant. Successful checks request
-review on the same card; the separate reviewer receives a complete packet without
-tools or mounts. A matching approval yields `verified` local output; concrete
-findings yield `changes_requested` and wait for owner action. A concrete hard
-security refusal may yield `blocked`, stopping without rework authority. Repeated
-launch only inspects prior facts unless a fresh schema-3 rework grant is supplied. Missing review
-facts remain `uncertain`; explicit cleanup/reconcile never launches a reviewer,
-reruns checks or fabricates an approval. Older executors cannot accept newest
-review state through the supported rollback workflow.
-
-Exactly one operator-authorized rework is supported. Supply a new private grant
-with schema `3`, a new `grant_id`, unchanged owner/task/HEAD/file/check scope and
-review authority, and limits no greater than the first grant. Its `rework` object
-has schema `1`, `loop` equal to the initial grant ID, `coder_run` and `reviewer_run`
-from the rejected receipt, and these SHA-256 bindings: `grant_sha256` (initial grant),
-`evidence_sha256` (exact evidence file bytes), `receipt_sha256` (initial review
-receipt), `findings_sha256` (its blockers list), and `final_sha256` (parent final
-manifest). Object hashes use the existing canonical `scout.digest`; file hashes
-use exact bytes. Only a validated `changes_requested` receipt permits this grant.
-Use the same launcher and original card. Schema-2 grants never authorize rework.
-
-The second workspace starts from verified parent final bytes; its diff still binds
-the original HEAD. New bytes require fresh checks and a distinct reviewer run.
-Second rejection becomes `review_rejected` with native blocking. A third grant,
-partial lineage, stale authority, or unknown usage cannot dispatch. Full stage
-allowances are reserved without refunds, including after crashes; totals cannot
-exceed two coder/two reviewer runs, 1,800 active seconds, 24/8 model iterations,
-eight checks, 640 KiB captured output, or 17 MiB retained artifacts. Waiting for
-owner authorization executes nothing. Both attempts and rejection history remain
-private and retained. Supported cleanup and metadata-only reconciliation use the
-same `--policy`, `--task`, `--cleanup` and `--reconcile` options; an uncertain
-transition is never replayed. Rollback to an executor without schema-3 support is
-refused while preserving newest state.
-
-Reviewer ceilings are 300 active seconds, four model calls/iterations, 256 KiB
-complete input, 64 KiB output and 32 KiB strict verdict. Existing coder caps remain
-unchanged; one coder/reviewer allowance is reserved durably before claim. Inspect
-private `coder-attempts/<grant_id>/review/` receipts and loop reservation. Source
-can reach the approved cloud model. Independent review does not authenticate
-native unittest completion or prove native/Monty equivalence.
-
-Use fresh synthetic data only; evidence stays private under ignored `.runtime/`.
-Provider-backed commands incur selected-provider calls and require explicit
-runtime authorization. They do not use a real owner vault or establish manual
-owner acceptance. Verify the image digest against current source first.
-
-```bash
-uv run --frozen python scripts/hermes/coder-check.py --build --native-self-check --sandbox-self-check --isolation-probes
-uv run --frozen python scripts/hermes/reviewer-check.py --image sha256:REPLACE_WITH_VERIFIED_IMAGE --live
-uv run --frozen python scripts/hermes/rework-check.py --image sha256:REPLACE_WITH_VERIFIED_IMAGE --live
-uv run --frozen python scripts/hermes/rework-check.py --image sha256:REPLACE_WITH_VERIFIED_IMAGE --matrix
-```
-
-Run each command in a separate process. Passing/failing native fixtures use real
-model-led inference, applied synthetic receipts, board/status and Docker checks.
-Controlled isolation/crash fixtures are reported separately from model proof.
-The reviewer fixture covers correct approval, hidden-defect and unsafe-change
-rejection, failed developer checks and interrupted handoffs. The rework live
-fixture seeds the initial defect, uses actual model reviews and a model-led
-authorized rework, and separately proves terminal second rejection. Its matrix
-uses deterministic verdicts and both signals across all initial/rework windows.
-CI runs confinement, tool-free reviewer checks and that matrix without provider
-credentials. Retained evidence is reusable only with matching identities and
-unchanged relevant boundaries; historical proof is never relabeled as current.
-Missing provider access, timeouts, failed probes or partial evidence block
-acceptance; no permission expansion or automatic retry is allowed.
-
-Use the existing full CI workflow once through `act push` and `.actrc` for
-M1–M3, Telegram/vault/cloud contracts, source identity and the owned
-wake/update/rollback drill. Do not duplicate that drill. Keep CI secrets/env at
-`/dev/null`. Local CI does not replace exact-final-commit hosted CI. Predecessor
-acceptance, manual owner acceptance and publication remain separate release gates.
-CI activates `COMPOSE_PROFILES=agent` for native/lifecycle fixture teardown so
-Compose also removes the profiled synthetic worker. Supply that environment
-variable when running those predecessor fixture scripts directly.
+| Retained reader | Consumers and persisted dependencies | Removal condition |
+| --- | --- | --- |
+| Repository status and lifecycle validators | Private repository status, native dispatcher and stop. Read repository intent and stage receipts, retained result digests, Kanban keys and owner request IDs. Native status can render old journal results and detect old engines. Orphan cards use a small owner-bound lookup because they lack an intent receipt. | Archive orphan bindings and migrate consumed attempt IDs, ownership outcomes and older receipts into an equivalent checked record. |
+| Coder board and supervisor projections | Project status, native dispatch exclusion, Scout admission and sleep/wake. Read attempt grant/intent and process receipts, Kanban task/run bindings, and supervisor admission and teardown proof. Native intent status cannot reconstruct manual grant claims. | All legacy claims are reconciled and terminal ownership is recorded in the supported journal. Archive historical status and its evidence. |
+| Historical review and result verification | Project status, continuation inspection and the vault capture verifier. Reopen old grant, snapshot/diff, check and review packet/receipt bytes against exact Kanban runs and attachments. The saved build identity is receipt evidence. | An equivalent archive can independently verify the original evidence digests and preserve capture bindings and applied receipts. |
+| Continuation and batch accounting | Project inspection, control receipts, existing Scout allowances and historical review verification. Read immutable bindings, allowance manifests and consumed supervisor counters. | Migrate existing Scout entitlements, consumed authorization and old predecessor/capture bindings without renewing any allowance. |
 
 ### Project supervision (v0.5.6)
 
-Supervision is opt-in for an existing separately authorized Scout policy or coder
-grant. Run enrollment as the unprivileged Docker-capable operator. `--home` is the
-private Hermes profile directory, not the deployment home used by service scripts.
-The current-source image must already exist; enrollment does not build it.
-Use actual private absolute paths and the original tracked task ID:
+Supervision is opt-in for an existing, separately authorized Scout policy. Run
+enrollment as the unprivileged Docker-capable operator with an existing verified
+current-source image. Use the private Hermes profile directory and original
+tracked task ID.
 
 ```bash
 uv run --frozen python scripts/hermes/supervisor.py \
   --home /absolute/private/profile --vault /absolute/vault \
-  --policy /absolute/private/coder-grant.json --task NATIVE_TASK_ID \
-  --stage coder --seconds 86400
+  --policy /absolute/private/scout-policy.json --task NATIVE_TASK_ID \
+  --stage scout --owner NUMERIC_OWNER_ID --bot NUMERIC_BOT_ID
 ```
 
-For Scout use `--stage scout`, its existing private policy, and required
-`--owner NUMERIC_OWNER_ID --bot NUMERIC_BOT_ID`. Enrollment revalidates the exact
-approval/card/grant/source/image/pins/schema and legacy exclusion. Its deadline
-cannot exceed 24 hours and expires across reboot. It launches nothing. Fresh
-rework still needs its own valid schema-3 grant and enrollment; stable project
-counters and original loop allowances remain shared, without resets or refunds.
-Never-enrolled profiles keep their existing operator behavior.
+The enrollment deadline is at most 24 hours and expires across reboot.
+Historical coder enrollments remain visible in project status with retired
+authority and their original counters.
 
 In the authenticated owner's private Telegram chat:
 
@@ -709,21 +577,13 @@ Missing provider usage is `unavailable`, not zero consumption.
   checks. Stop must be independently proven; reservations and uncertain effects
   remain. Completed outcomes are unchanged. Repeated delivery reuses its receipt.
 
-After continue, explicitly invoke the existing Scout/coder launcher. If a hold
-occurred since coder admission, automatic first-review handoff stays fenced even
-when continue arrived before coder completion. Once status and retained intent
-prove a never-claimed first review, invoke the coder launcher with the same
-`--home`, `--policy`, `--task` and `--review`. Missing intent, attempted review or
-uncertainty refuses this path. It does not authorize rework or a new coder attempt.
+After continue, explicitly invoke the existing Scout launcher. For a historical
+coder enrollment, hold and cancel record restrictions against the existing
+identity. Continue cannot reopen that enrollment.
 
-Use supported `--cleanup` only after proven launcher death to stop exact recorded
-resources; `--reconcile` only finalizes existing verified evidence after stop.
-Neither retries work. Never delete supervisor facts, receipts or reservations to
-clear a refusal. Cancellation does not establish that unknown effects are resolved.
-
-Sleep/down fences all new Scout/coder/reviewer stages before checking active work.
+Sleep/down fences new Scout and native repository stages before checking active work.
 A refused shutdown keeps that fence even if no conversation container exists.
-Inspect/cancel/wait or use supported cleanup, then retry. Wake clears only a sleep
+Inspect exact ownership and stop evidence before retrying. Wake clears only a sleep
 fence after compatible actual-release verification and proven idle state. Hold,
 revocation, deadline, budget and uncertainty persist. Incompatible rollback must
 refuse; retain newest profile, board/sidecars, grants, supervisor facts and artifacts.
@@ -841,86 +701,16 @@ backup and recovery marker; older executors must refuse this profile.
 
 Repeat the original authenticated bind after an interrupted write; only missing
 cards, edges and receipts are filled. Inspection and restart never repair state.
-Cards stay blocked. Binding allocates no allowance and launches no worker. Continued
-execution requires the separately authorized batch and single-task grants described below.
+Cards stay blocked. Binding allocates no allowance and launches no worker.
 Native done/archived and a checked note line never establish verified completion.
 
-### Bounded continuation batches
+### Historical continuation batches
 
-After the stopped-profile upgrade and explicit bind, prepare a private, mode-0600
-batch manifest using the approved specification's exact schema-1 fields. Select
-only already bound contracts/cards; list finite initial/rework attempt caps (1 or
-2), baseline, selected-file scopes, fixed check catalogue and per-stage limits.
-`ceilings` must equal the displayed cumulative consumed C, still-authorized
-unreserved U and new D. Use the current batch digest as `previous_allowance`, or
-null for the first batch. The manifest is bounded to 32 KiB; smaller selections may
-be required by remaining metadata capacity. No new provider or permission is implied.
-
-Use the existing operator CLI and private coder policy as the scope allowlist:
-
-```bash
-uv run --frozen python scripts/hermes/supervisor.py --home "$PROFILE" --vault "$VAULT" --policy "$GRANT" --batch-preview "$MANIFEST"
-uv run --frozen python scripts/hermes/supervisor.py --home "$PROFILE" --vault "$VAULT" --policy "$GRANT" --batch-enroll "$MANIFEST" --expect "$PREVIEW_DIGEST"
-```
-
-Preview reads only. Enrollment checks the exact complete preview, persists immutable
-allowance/task receipts, and launches nothing. Repeat the exact enrollment and digest
-after interrupted publication; status/restart never repairs or replays it. Duplicate
-enrollment returns the original allowance. A later update must compare against the
-current allowance and retain all consumed reservations, task caps and the original
-boot-bound deadline. A second Scout and a third unchanged task attempt are refused.
-
-`/project inspect <proposal>` shows batch digest, control token, spent/remaining
-counters and expiry. Each selected task shows its next action or a blocker,
-including missing verified predecessors. Execution still requires admission.
-The owner can use `/project batch-hold|batch-continue|batch-cancel
-<batch-digest> <control-token>` through the existing private Telegram boundary.
-Hold drains the admitted stage and fences later admissions; cancel requests existing
-exact-identity cleanup and revokes unstarted authority. Continue clears only that
-batch hold after current authority/ownership checks. Per-task restrictions still win;
-continue launches nothing and never renews deadlines or budgets. Tokens change with
-allowance/control changes, not routine worker progress.
-
-Existing initial coder and independent review paths can consume batch membership;
-launch still requires a separate exact single-task grant/enrollment and explicit
-operator command. Schema-4 grants add exact batch, contract, input manifest and
-reviewed predecessor identities; each successor requires its own separate review.
-Pending note approval remains separate from verified execution. No automatic batch
-dispatch, note write or model call follows from preview, enrollment, controls or wake.
-
-
-### Verified successor execution
-
-Use the existing `scripts/hermes/coder.py` operator launcher and supervised
-single-task enrollment for every selected task. Enrollment/binding never dispatches
-successors. Schema 4 retains all existing grant fields plus `review`, nullable
-`rework`, and `continuation`. The latter contains the approved manifest `batch`
-digest, task `contract` digest, composed `input_sha256`, and a topologically ordered
-`predecessors` closure. Each predecessor binds `task`, `contract`, `grant_id`,
-`grant_sha256`, `evidence_sha256`, `receipt_sha256`, `final_sha256`, `coder_run` and
-`reviewer_run`. The field names above are the canonical persisted schema-4
-format. The enrolled batch binds the logical task and completed binding digest.
-Unknown future output digests cannot authorize a successor.
-
-The controller reopens immutable original/final snapshots and independent native
-reviews before admission and review. Only explicit read paths enter the fresh
-workspace. Changed files compose in dependency order; a descendant can replace an
-ancestor only through exact verified lineage. Independent unequal writes, missing
-proof, incompatible repository/baseline identities and unsupported deletions refuse.
-Identical independent writes are compatible. Existing file, packet, artifact and
-stage bounds apply; oversized packets refuse without truncation.
-
-A schema-4 rework grant retains the same continuation scope and binds the original
-eligible `changes_requested` receipt using the existing `rework` object. Only one
-fresh second attempt is permitted. Failed checks and hard blocks remain ineligible.
-Use existing cleanup/reconcile controls for interrupted work; neither recovery nor
-restart reruns code. Schemas 1–3 retain their historical semantics.
-
-Verified code and note publication are separate. Pending predecessor capture does
-not prevent otherwise authorized execution. Schema-4 capture reopens the complete input and predecessor lineage through the
-historical verification path; historical M7 receipts remain readable. No automatic note write or
-project-complete claim follows from a verified successor.
-
+`/project inspect <proposal>` shows retained batch digests, spent and remaining
+counters, expiry, and verified predecessor evidence. Existing batch restrictions
+remain in force. New coding allowances and grant launches are retired. The
+review and capture readers still validate recorded schema-4 inputs and native
+review runs for historical results.
 
 ### Continued result capture and recovery
 
@@ -964,9 +754,7 @@ uv run --frozen python scripts/hermes/vault.py mutation-recover \
 Use `/project inspect <applied-spec-proposal-id>` after restart. It reports
 native status, verification, restrictions, reservations,
 binding recovery and capture proposals separately. Pending capture is not note
-publication or project completion. Restart repairs neither partial binding nor
-batch enrollment; retry the original exact authenticated operation only where
-status requests it. Execution still requires an explicit operator command.
+publication or project completion. Restart preserves partial binding and batch receipts. Follow the status instructions for an interrupted authenticated binding.
 Capture refuses new entries when its 1 MiB metadata budget is exhausted or
 when the binding or anchor exceeds 4 KiB. The supervisor has a separate 1 MiB
 metadata budget with a restriction reserve.

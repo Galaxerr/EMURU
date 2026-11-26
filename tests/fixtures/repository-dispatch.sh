@@ -45,3 +45,15 @@ docker run --rm "${common[@]}" --user "$owner_uid:$owner_gid" \
     --mount "type=bind,src=$root/tests/fixtures/repository-dispatch.py,dst=/opt/emuru/tests/fixtures/repository-dispatch.py,readonly" \
     -e EMURU_FIXTURE_REPOSITORY_DISPATCH=1 \
     "$image" -I -B /opt/emuru/tests/fixtures/telegram-repository-admission.py /opt/emuru
+docker run --rm "${common[@]}" --user "$owner_uid:$owner_gid" \
+    --mount "type=bind,src=$root/tests/scout_board_case.py,dst=/opt/emuru/tests/scout_board_case.py,readonly" \
+    "$image" -I -B -c '
+import os, runpy, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, os.environ["EMURU_HERMES_ROOT"])
+case = runpy.run_path("/opt/emuru/tests/scout_board_case.py")["run"]
+with tempfile.TemporaryDirectory() as directory:
+    home = Path(directory) / "profile"
+    case(home, "run")
+    case(home, "reopen")
+'

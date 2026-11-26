@@ -8,9 +8,14 @@ import pytest
 from telegram_helpers import update as raw
 from test_project_controls import (  # noqa: F401 -- shared enrollment fixtures
     controls,
-    enrollment,
 )
-from test_supervisor import ROOT, durable
+from test_supervisor import (  # noqa: F401 -- shared pytest fixtures
+    ROOT,
+    durable,
+    enroll_scout,
+    enrollment,
+    scout_enrollment,
+)
 from test_telegram_runtime import boundary  # noqa: F401 -- installed bridge boundary
 
 from emuru.projects import supervisor

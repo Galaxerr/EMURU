@@ -477,35 +477,17 @@ def require_repository_card(home, intent, *, run=None, claimed=False, ready=Fals
         raise ValueError("Native repository card changed or has ambiguous ownership.")
 
 
-def repository_card_baseline(home, intent):
-    """Read the original binding when a legacy card committed before its intent."""
-    from emuru.projects.reviewer import unique_fields
-
-    tenant, key, _ = repository_card_binding(intent)
+def require_unused_repository_card(home, attempt):
     try:
         with mutations._read_database(Path(home) / "emuru-projects/kanban.db") as db:
-            matches = db.execute(
-                "SELECT id,body,block_kind FROM tasks WHERE tenant=? AND idempotency_key=? LIMIT 2",
-                (tenant, key),
-            ).fetchall()
+            exists = db.execute(
+                "SELECT 1 FROM tasks WHERE idempotency_key=? LIMIT 1",
+                ("emuru:repository:" + attempt,),
+            ).fetchone()
     except FileNotFoundError:
-        return None
-    if not matches:
-        return None
-    if len(matches) != 1:
-        raise ValueError("Ambiguous interrupted repository card.")
-    task, body, block = matches[0]
-    if block == "needs_input":
-        raise ValueError(
-            "Original repository baseline is stale. Submit a fresh request for the current HEAD."
-        )
-    baseline = json.loads(body, object_pairs_hook=unique_fields).get("baseline")
-    if not isinstance(baseline, str) or not re.fullmatch(
-        "(?:[0-9a-f]{40}|[0-9a-f]{64})", baseline
-    ):
-        raise ValueError("Interrupted repository card has no proven baseline.")
-    require_repository_card(home, intent | {"task": task, "baseline": baseline})
-    return baseline
+        return
+    if exists:
+        raise ValueError("Repository request already owns a historical card.")
 
 
 def orphan_repository_cards(home, attempt):
@@ -513,7 +495,7 @@ def orphan_repository_cards(home, attempt):
     try:
         with mutations._read_database(Path(home) / "emuru-projects/kanban.db") as db:
             return db.execute(
-                "SELECT id,tenant,body,block_kind FROM tasks WHERE idempotency_key=? "
+                "SELECT tenant,body FROM tasks WHERE idempotency_key=? "
                 "AND status='blocked' AND created_by='emuru-owner' "
                 "AND claim_lock IS NULL AND current_run_id IS NULL AND worker_pid IS NULL "
                 "AND assignee IS NULL AND workspace_kind='scratch' AND workspace_path IS NULL LIMIT 2",
@@ -523,15 +505,28 @@ def orphan_repository_cards(home, attempt):
         return []
 
 
-def unreconciled_repository_cards(home):
+def require_no_legacy_coder_claim(home, root):
+    from emuru.projects import coder_board
+
+    resolved = coder_board.require_resolved_attempts(home, root)
+    statuses = tuple(sorted(coder_board.ACTIVE))
+    slots = ", ".join("?" for _ in statuses)
     try:
         with mutations._read_database(Path(home) / "emuru-projects/kanban.db") as db:
-            return db.execute(
-                "SELECT idempotency_key FROM tasks WHERE status='blocked' AND block_kind IS NULL "
-                "AND idempotency_key GLOB 'emuru:repository:*'"
-            ).fetchall()
+            candidates = db.execute(
+                "SELECT id, current_run_id IS NOT NULL OR worker_pid IS NOT NULL "
+                "FROM tasks WHERE "
+                "(assignee IN ('emuru-coder', 'emuru-reviewer') "
+                "OR claim_lock IN ('emuru-coder', 'emuru-reviewer')) "
+                f"AND (status IN ({slots}) OR current_run_id IS NOT NULL OR worker_pid IS NOT NULL) "
+                "UNION ALL SELECT task_id, 1 FROM task_runs "
+                "WHERE profile IN ('emuru-coder', 'emuru-reviewer') AND ended_at IS NULL",
+                statuses,
+            )
+            if any(active or task not in resolved for task, active in candidates):
+                raise ValueError("Legacy coder claim remains unresolved.")
     except FileNotFoundError:
-        return []
+        return
 
 
 def running_repository_cards(home):
@@ -543,22 +538,6 @@ def running_repository_cards(home):
             ).fetchall()
     except FileNotFoundError:
         return []
-
-
-def mark_stale_repository_card(home, root, task, body):
-    with project_board(home, root) as (kb, db):
-        card = kb.get_task(db, task)
-        if (
-            not card
-            or card.status != "blocked"
-            or card.body != body
-            or card.current_run_id
-        ):
-            raise ValueError("Interrupted repository card changed during recovery.")
-        if card.block_kind is None and not kb.block_task(
-            db, task, kind="needs_input", reason="Original repository baseline stale"
-        ):
-            raise ValueError("Interrupted repository card could not be blocked.")
 
 
 def claim_repository_card(home, root, task, attempt, seconds):

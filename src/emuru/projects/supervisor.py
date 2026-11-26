@@ -8,7 +8,6 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from emuru.projects.continuation_execution import is_rework
 from emuru.projects.scout import digest, encoded
 from emuru.vault import mutations
 
@@ -417,15 +416,19 @@ def _append(folder, records, size, value, *, emergency=False):
         "previous": digest(records[-1]) if records else None,
         **value,
     }
-    if value["kind"] in {"stage", "coder-stage", "reviewer-stage"}:
+    if value["kind"] in {"coder-stage", "reviewer-stage"}:
+        raise ValueError("Legacy coder and reviewer receipts are read-only.")
+    if value["kind"] == "repository-stage":
+        from emuru.projects.repository_lifecycle import require_native_write
+
+        require_native_write(value, records)
+    if value["kind"] == "stage":
         from emuru.projects.repository_lifecycle import pending
         from emuru.projects.supervisor_scout import validate_record
 
         if value["phase"] == "admitted" and pending(records):
             raise ValueError("Repository launcher owns the active dispatcher claim.")
 
-        if value["kind"] in {"coder-stage", "reviewer-stage"}:
-            from emuru.projects.supervisor_coder import validate_record
         validate_record(value, records)
     _validate_continuation_record(value, records)
     data = encoded(value)
@@ -486,100 +489,80 @@ def enroll(
 ):
     """Operator-only registration; never claim, initialize native state or launch work."""
     from emuru.projects import board, coder_board
-    from emuru.projects.coder import load_grant
     from emuru.projects.dispatcher import dispatcher_lock
     from emuru.projects.scout import load_policy
 
-    if (
-        stage not in {"coder", "scout"}
-        or type(seconds) is not int
-        or not 1 <= seconds <= 86400
-    ):
-        raise ValueError("Enrollment needs a supported stage and 1..86400 seconds.")
-    grant = load_grant(policy) if stage == "coder" else load_policy(policy, task)
+    if stage != "scout" or type(seconds) is not int or not 1 <= seconds <= 86400:
+        raise ValueError("Scout enrollment requires 1..86400 seconds.")
+    grant = load_policy(policy, task)
     current_identity = identity(root, image)
     with dispatcher_lock(home):
-        if stage == "coder":
-            coder_board.authorize(home, vault, root, task, grant, readonly=True)
-            project, proposal = grant["project"], grant["proposal"]
-        else:
-            if any(type(v) is not int or v <= 0 for v in (owner, bot)):
-                raise ValueError("Scout enrollment needs exact owner and bot IDs.")
-            with board.project_board_readonly(home, root) as (kb, db):
-                card = kb.get_task(db, task)
+        if any(type(v) is not int or v <= 0 for v in (owner, bot)):
+            raise ValueError("Scout enrollment needs exact owner and bot IDs.")
+        with board.project_board_readonly(home, root) as (kb, db):
+            card = kb.get_task(db, task)
+            if (
+                not card
+                or card.created_by != "emuru-owner"
+                or card.assignee is not None
+                or card.status != "blocked"
+            ):
+                raise ValueError("Scout enrollment requires an unchanged tracked task.")
+            binding = json.loads(card.body)
+            prior_scope = {
+                **{
+                    key: grant[key]
+                    for key in (
+                        "repository",
+                        "baseline",
+                        "files",
+                        "timeout_seconds",
+                    )
+                },
+                "source_task": task,
+                "repository_id": digest(
+                    [grant["repository"], str(Path(grant["path"]))]
+                ),
+            }
+            for child in kb.list_tasks(db, tenant=card.tenant, include_archived=True):
+                child_binding = json.loads(child.body)
                 if (
-                    not card
-                    or card.created_by != "emuru-owner"
-                    or card.assignee is not None
-                    or card.status != "blocked"
+                    not isinstance(child_binding, dict)
+                    or child_binding.get("schema") != 1
                 ):
                     raise ValueError(
-                        "Scout enrollment requires an unchanged tracked task."
+                        "Legacy Scout binding invalid; explicit inspection required."
                     )
-                binding = json.loads(card.body)
-                prior_scope = {
-                    **{
-                        key: grant[key]
-                        for key in (
-                            "repository",
-                            "baseline",
-                            "files",
-                            "timeout_seconds",
-                        )
-                    },
-                    "source_task": task,
-                    "repository_id": digest(
-                        [grant["repository"], str(Path(grant["path"]))]
-                    ),
-                }
-                for child in kb.list_tasks(
-                    db, tenant=card.tenant, include_archived=True
+                prior = child_binding.get("scout")
+                if prior is not None and not isinstance(prior, dict):
+                    raise ValueError(
+                        "Legacy Scout grant invalid; explicit inspection required."
+                    )
+                if prior is not None and all(
+                    prior.get(key) == val for key, val in prior_scope.items()
                 ):
-                    child_binding = json.loads(child.body)
-                    if (
-                        not isinstance(child_binding, dict)
-                        or child_binding.get("schema") != 1
-                    ):
-                        raise ValueError(
-                            "Legacy Scout binding invalid; explicit inspection required."
-                        )
-                    prior = child_binding.get("scout")
-                    if prior is not None and not isinstance(prior, dict):
-                        raise ValueError(
-                            "Legacy Scout grant invalid; explicit inspection required."
-                        )
-                    if prior is not None and all(
-                        prior.get(key) == val for key, val in prior_scope.items()
-                    ):
-                        raise ValueError(
-                            "Scout identity already attempted; enrollment cannot renew historical work."
-                        )
-            preview = mutations.approved_project(
-                home, vault, binding["proposal"], owner, bot, readonly=True
-            )
-            project = board._digest(
-                [str(owner), str(bot), os.path.abspath(vault), preview["path"]]
-            )
-            proposal = binding["proposal"]
-            if (
-                not preview["current"]
-                or card.tenant != project
-                or binding.get("schema") != 1
-                or "scout" in binding
-                or "coder" in binding
-                or binding.get("revision") != preview["after_revision"]
-                or binding.get("approval") != preview["approval_digest"]
-                or binding.get("task") not in board.spec_tasks(preview["content"])
-            ):
-                raise ValueError("Scout approval or project binding changed.")
-        coder_board.ensure_idle(
-            home,
-            root,
-            task,
-            rework_grant=grant if is_rework(grant) and stage == "coder" else None,
+                    raise ValueError(
+                        "Scout identity already attempted; enrollment cannot renew historical work."
+                    )
+        preview = mutations.approved_project(
+            home, vault, binding["proposal"], owner, bot, readonly=True
         )
-        if stage == "coder" and coder_board.attempt_path(home, grant).exists():
-            raise ValueError("Attempted work cannot be enrolled or renewed.")
+        project = board._digest(
+            [str(owner), str(bot), os.path.abspath(vault), preview["path"]]
+        )
+        proposal = binding["proposal"]
+        if (
+            not preview["current"]
+            or card.tenant != project
+            or binding.get("schema") != 1
+            or "scout" in binding
+            or "coder" in binding
+            or binding.get("revision") != preview["after_revision"]
+            or binding.get("approval") != preview["approval_digest"]
+            or binding.get("task") not in board.spec_tasks(preview["content"])
+        ):
+            raise ValueError("Scout approval or project binding changed.")
+        coder_board.ensure_idle(home, root, task)
         _initialize(home)
         with _locked(home, write=True) as (parent, size, marker):
             records, size = _records(parent, size, marker)
@@ -619,54 +602,10 @@ def enroll(
                 ),
                 None,
             )
-            from emuru.projects.continuation_batch import require_task
-            from emuru.projects.continuation_execution import enrollment_authorization
+            from emuru.projects.continuation_batch import require_scout
 
-            if stage == "coder":
-                batch = require_task(home, records, grant)
-                original = previous
-                replay = (
-                    previous is not None
-                    and previous["grant_sha256"] == digest(grant)
-                    and "execution_authorization" in previous
-                )
-                if replay:
-                    origin = previous["execution_authorization"]["reused_from"]
-                    original = records[origin - 1] if origin is not None else None
-                authorization = enrollment_authorization(
-                    home, vault, root, records, grant, current_identity, original
-                )
-                if replay:
-                    if authorization != previous["execution_authorization"]:
-                        raise ValueError(
-                            "Original execution authorization changed; fresh approval required."
-                        )
-                    return previous
-            else:
-                from emuru.projects.continuation_batch import require_scout
-
-                batch = require_scout(home, records, project, task, grant)
-                authorization = None
-            if (
-                previous is not None
-                and previous["grant_sha256"] != digest(grant)
-                and not (
-                    stage == "coder"
-                    and is_rework(grant)
-                    and grant["rework"]["grant_sha256"] == previous["grant_sha256"]
-                )
-                and not (
-                    stage == "coder"
-                    and grant["schema"] == 4
-                    and batch is not None
-                    and previous["proposal"] != grant["proposal"]
-                    and not any(
-                        r["kind"] == "coder-stage"
-                        and r.get("grant_sha256") == previous["grant_sha256"]
-                        for r in records
-                    )
-                )
-            ):
+            batch = require_scout(home, records, project, task, grant)
+            if previous is not None and previous["grant_sha256"] != digest(grant):
                 raise ValueError(
                     "Enrollment task already bound to another grant; explicit reconciliation required."
                 )
@@ -688,8 +627,6 @@ def enroll(
             deadline = started + seconds * 10**9
             if batch is not None:
                 deadline = min(deadline, batch["deadline_ns"])
-            if authorization is not None and authorization["reused_from"] is not None:
-                deadline = min(deadline, previous["deadline_ns"])
             return _append(
                 folder,
                 records,
@@ -705,21 +642,12 @@ def enroll(
                     "started_ns": started,
                     "deadline_ns": deadline,
                     "identity": current_identity,
-                    **(
-                        {"execution_authorization": authorization}
-                        if authorization is not None
-                        else {}
-                    ),
                     "authority": {
-                        "owner": grant["owner"] if stage == "coder" else owner,
-                        "bot": grant["bot"] if stage == "coder" else bot,
+                        "owner": owner,
+                        "bot": bot,
                         "vault": os.path.abspath(vault),
-                        "revision": grant["revision"]
-                        if stage == "coder"
-                        else preview["after_revision"],
-                        "approval": grant["approval"]
-                        if stage == "coder"
-                        else preview["approval_digest"],
+                        "revision": preview["after_revision"],
+                        "approval": preview["approval_digest"],
                     },
                 },
             )[0]
@@ -746,7 +674,9 @@ def status(home, root, project, card):
                 "authority": "not enrolled",
                 "execution": "unavailable",
             }
-        if value["identity"] != identity(root, value["identity"]["image"]):
+        if value["stage"] != "coder" and value["identity"] != identity(
+            root, value["identity"]["image"]
+        ):
             raise ValueError(
                 "Supervisor source/image/pin/schema incompatible; preserve newest state."
             )
@@ -768,7 +698,13 @@ def status(home, root, project, card):
             "task": card.id,
             "native": card.status,
             "run": current_run,
-            "authority": "expired" if expired else "enrolled",
+            "authority": (
+                "retired"
+                if value["stage"] == "coder"
+                else "expired"
+                if expired
+                else "enrolled"
+            ),
             "generation": generation,
             "token": token,
             "grant_sha256": value["grant_sha256"],

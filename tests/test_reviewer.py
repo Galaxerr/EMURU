@@ -3,11 +3,10 @@
 import json
 
 import pytest
+from historical_coder_case import qualification_fixture
 
 from emuru.projects import reviewer
 from emuru.projects.coder import validate_grant
-from emuru.projects.coder_native import validate_request
-from emuru.projects.coder_runtime import qualification_fixture
 
 
 def verdict(**updates):
@@ -74,39 +73,20 @@ def test_verdict_is_strict_bounded_and_cannot_supply_identity():
             reviewer.parse_verdict(raw, ["sum_prices.py"])
 
 
-def test_reviewer_request_has_its_own_complete_input_and_stage_caps():
-    request = {
-        "role": "reviewer",
-        "prompt": "x" * reviewer.INPUT_BYTES,
-        "max_iterations": 4,
-        "deadline_seconds": 300,
-    }
-    validate_request(request)
-    for update in (
-        {"prompt": request["prompt"] + "x"},
-        {"max_iterations": 5},
-        {"deadline_seconds": 301},
-        {"role": "other"},
-    ):
-        with pytest.raises(ValueError):
-            validate_request({**request, **update})
+def test_persisted_review_loop_and_incompatible_rollback(tmp_path):
+    from historical_coder_case import historical_attempt
 
-
-def test_review_loop_reserves_once_and_old_rollback_is_refused(tmp_path):
     from emuru.deployment import check_review_state
-    from emuru.projects.coder_board import create_attempt
 
     _, original = qualification_fixture(tmp_path / "fixture")
     grant = {**original, "schema": 2, "review": reviewer.authority()}
     home = tmp_path / "profile"
     home.mkdir(mode=0o700)
     (home / "emuru-projects").mkdir(mode=0o700)
-    folder = create_attempt(home, grant)
+    folder = historical_attempt(home, grant)
     reservation = json.loads((folder / "loop.json").read_text())
     assert reservation["active_seconds"] == 900
     assert reservation["output_bytes"] == 327680
-    with pytest.raises(FileExistsError):
-        create_attempt(home, grant)
     before = (folder / "loop.json").read_bytes()
     with pytest.raises(ValueError, match="incompatible"):
         check_review_state(home, tmp_path / "old-source")
@@ -157,56 +137,30 @@ def test_review_state_cannot_reset_a_deadline_or_change_schema(tmp_path):
     path = tmp_path / "stage.json"
     path.write_bytes(encoded(stage))
     path.chmod(0o600)
-    assert reviewer._stage(tmp_path, launching=True) == stage
+    assert reviewer._stage(tmp_path) == stage
     for update in (
         {"schema": 1.0},
         {"deadline_ns": stage["deadline_ns"] + 1},
-        {"boot_id": "old-boot"},
+        {"boot_id": 42},
     ):
         path.write_bytes(encoded({**stage, **update}))
         with pytest.raises(ValueError):
-            reviewer._stage(tmp_path, launching=True)
+            reviewer._stage(tmp_path)
 
 
 def test_legacy_attempt_does_not_require_repo_for_review_rollback_check(tmp_path):
     from pathlib import Path
 
+    from historical_coder_case import historical_attempt
+
     from emuru.deployment import check_review_state
-    from emuru.projects.coder_board import create_attempt
 
     _, grant = qualification_fixture(tmp_path / "fixture")
     home = tmp_path / "home"
     (home / "emuru-projects").mkdir(parents=True, mode=0o700)
-    create_attempt(home, grant)
+    historical_attempt(home, grant)
     Path(grant["path"]).rename(tmp_path / "archived-repository")
     check_review_state(home, tmp_path / "legacy-source")
-
-
-@pytest.mark.parametrize("operation", ["cleanup", "reconcile"])
-def test_unknown_loop_schema_refuses_pre_review_native_mutation(
-    tmp_path, monkeypatch, operation
-):
-    from emuru.projects import board, coder_board
-    from emuru.projects.scout import encoded
-
-    _, original = qualification_fixture(tmp_path / "fixture")
-    grant = {**original, "schema": 2, "review": reviewer.authority()}
-    home = tmp_path / "home"
-    (home / "emuru-projects").mkdir(parents=True, mode=0o700)
-    folder = coder_board.create_attempt(home, grant)
-    (folder / "loop.json").write_bytes(encoded({"schema": 999}))
-    monkeypatch.setattr(coder_board, "_launcher_stopped", lambda *_: True)
-
-    def prohibited(*_args, **_kwargs):
-        pytest.fail("Unknown state reached native initialization")
-
-    monkeypatch.setattr(board, "project_board", prohibited)
-    monkeypatch.setattr(board, "project_board_readonly", prohibited)
-    with pytest.raises(ValueError, match="incompatible"):
-        if operation == "cleanup":
-            coder_board.cleanup(home, tmp_path, grant["task"], grant)
-        else:
-            coder_board.reconcile(home, tmp_path, tmp_path, grant["task"], grant)
 
 
 def test_complete_verdict_accepts_32_kib_and_refuses_one_byte_over():

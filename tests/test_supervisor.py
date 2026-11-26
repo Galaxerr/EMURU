@@ -8,10 +8,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from historical_coder_case import qualification_fixture
 from project_board_case import SPEC
 
 from emuru.projects import board, coder_board, supervisor
-from emuru.projects.coder_runtime import qualification_fixture
 from emuru.projects.scout import digest
 from emuru.projects.spec import spec_markdown
 
@@ -63,7 +63,6 @@ def enrollment(tmp_path, monkeypatch):
         yield Native(), None
 
     monkeypatch.setattr(board, "project_board_readonly", readonly)
-    monkeypatch.setattr(coder_board, "authorize", lambda *a, **kw: grant)
     monkeypatch.setattr(coder_board, "ensure_idle", lambda *a, **kw: None)
     monkeypatch.setattr(supervisor, "boot_id", lambda: "boot-one")
     monkeypatch.setattr(supervisor.time, "monotonic_ns", lambda: 1000000000)
@@ -101,23 +100,10 @@ def scout_enrollment(enrollment, monkeypatch):
     return home, policy, grant, card, scout
 
 
-def test_scout_then_coder_enrollment_share_project_totals(scout_enrollment):
-    home, policy, grant, card, scout = scout_enrollment
-    supervisor.enroll(
-        home,
-        home,
-        ROOT,
-        "scout",
-        scout,
-        card.id,
-        "sha256:" + "a" * 64,
-        owner=grant["owner"],
-        bot=grant["bot"],
+def enroll_scout(home, scout, card, image="sha256:" + "a" * 64, **kwargs):
+    return supervisor.enroll(
+        home, home, ROOT, "scout", scout, card.id, image, owner=42, bot=7, **kwargs
     )
-    zero = (home / "emuru-projects/supervisor/00000001.json").read_bytes()
-    supervisor.enroll(home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64)
-    assert supervisor.status(home, ROOT, grant["project"], card)["stage"] == "coder"
-    assert (home / "emuru-projects/supervisor/00000001.json").read_bytes() == zero
 
 
 @pytest.mark.parametrize("native_state", ["done", "archived", "blocked", "running"])
@@ -165,11 +151,9 @@ def durable(home):
     }
 
 
-def test_operator_enroll_then_status_survives_restart_without_writes(enrollment):
-    home, policy, grant, card = enrollment
-    registered = supervisor.enroll(
-        home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64
-    )
+def test_operator_enroll_then_status_survives_restart_without_writes(scout_enrollment):
+    home, _policy, grant, card, scout = scout_enrollment
+    registered = enroll_scout(home, scout, card, "sha256:" + "a" * 64)
     before = durable(home)
     result = supervisor.status(home, ROOT, grant["project"], card)
     assert result["authority"] == "enrolled"
@@ -197,10 +181,10 @@ def test_never_opted_in_launch_preserves_legacy_profile(tmp_path):
     "clock,boot", [(86401000000000, "boot-one"), (1000000000, "boot-two")]
 )
 def test_restart_deadline_or_reboot_expires_without_writing(
-    enrollment, monkeypatch, clock, boot
+    scout_enrollment, monkeypatch, clock, boot
 ):
-    home, policy, grant, card = enrollment
-    supervisor.enroll(home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64)
+    home, _policy, grant, card, scout = scout_enrollment
+    enroll_scout(home, scout, card, "sha256:" + "a" * 64)
     before = durable(home)
     monkeypatch.setattr(supervisor.time, "monotonic_ns", lambda: clock)
     monkeypatch.setattr(supervisor, "boot_id", lambda: boot)
@@ -210,17 +194,13 @@ def test_restart_deadline_or_reboot_expires_without_writing(
     assert durable(home) == before
 
 
-def test_enrollment_renewal_retains_initial_project_record(enrollment):
-    home, policy, grant, card = enrollment
-    supervisor.enroll(
-        home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64, seconds=60
-    )
+def test_enrollment_renewal_retains_initial_project_record(scout_enrollment):
+    home, _policy, grant, card, scout = scout_enrollment
+    enroll_scout(home, scout, card, "sha256:" + "a" * 64, seconds=60)
     zero = home / "emuru-projects/supervisor/00000001.json"
     initial = zero.read_bytes()
     token = supervisor.status(home, ROOT, grant["project"], card)["token"]
-    supervisor.enroll(
-        home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64, seconds=30
-    )
+    enroll_scout(home, scout, card, "sha256:" + "a" * 64, seconds=30)
     result = supervisor.status(home, ROOT, grant["project"], card)
     assert result["token"] != token
     assert zero.read_bytes() == initial
@@ -231,9 +211,9 @@ def test_enrollment_renewal_retains_initial_project_record(enrollment):
 @pytest.mark.parametrize(
     "change", ["missing", "symlink", "public", "oversize", "schema", "counter"]
 )
-def test_invalid_opted_in_state_never_downgrades(enrollment, change):
-    home, policy, grant, card = enrollment
-    supervisor.enroll(home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64)
+def test_invalid_opted_in_state_never_downgrades(scout_enrollment, change):
+    home, _policy, grant, card, scout = scout_enrollment
+    enroll_scout(home, scout, card, "sha256:" + "a" * 64)
     path = home / "emuru-projects/supervisor/00000001.json"
     if change == "missing":
         path.unlink()
@@ -259,41 +239,23 @@ def test_invalid_opted_in_state_never_downgrades(enrollment, change):
     assert durable(home) == before
 
 
-def test_changed_grant_and_attempted_enrollment_refuse_without_writes(enrollment):
-    home, policy, grant, card = enrollment
-    supervisor.enroll(home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64)
-    before = durable(home)
-    grant["grant_id"] = "e" * 32
-    policy.write_text(json.dumps(grant))
-    with pytest.raises(ValueError, match="another grant"):
-        supervisor.enroll(
-            home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64
-        )
-    assert durable(home) == before
-    coder_board.attempt_path(home, grant).mkdir(parents=True)
-    with pytest.raises(ValueError, match="Attempted work"):
-        supervisor.enroll(
-            home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64
-        )
-
-
-def test_metadata_admission_leaves_emergency_reserve(enrollment, monkeypatch):
-    home, policy, _grant, card = enrollment
-    supervisor.enroll(home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64)
+def test_metadata_admission_leaves_emergency_reserve(scout_enrollment, monkeypatch):
+    home, _policy, _grant, card, scout = scout_enrollment
+    enroll_scout(home, scout, card, "sha256:" + "a" * 64)
     before = durable(home)
     size = 4096 + sum(len(v) for k, v in before.items() if "/supervisor/" in k)
     # Exercise the public admission boundary with a narrowed storage ceiling.
     monkeypatch.setattr(supervisor, "METADATA_BYTES", size + 4096)
     with pytest.raises(ValueError, match="admission exhausted"):
-        supervisor.enroll(
-            home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64
-        )
+        enroll_scout(home, scout, card, "sha256:" + "a" * 64)
     assert durable(home) == before
 
 
-def test_deleted_last_generation_refuses_instead_of_reverting_authority(enrollment):
-    home, policy, grant, card = enrollment
-    supervisor.enroll(home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64)
+def test_deleted_last_generation_refuses_instead_of_reverting_authority(
+    scout_enrollment,
+):
+    home, _policy, grant, card, scout = scout_enrollment
+    enroll_scout(home, scout, card, "sha256:" + "a" * 64)
     (home / "emuru-projects/supervisor/00000002.json").unlink()
     before = durable(home)
     with pytest.raises(ValueError, match="committed history missing"):
@@ -301,9 +263,11 @@ def test_deleted_last_generation_refuses_instead_of_reverting_authority(enrollme
     assert durable(home) == before
 
 
-def test_source_image_schema_mismatch_refuses_observationally(enrollment, monkeypatch):
-    home, policy, grant, card = enrollment
-    supervisor.enroll(home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64)
+def test_source_image_schema_mismatch_refuses_observationally(
+    scout_enrollment, monkeypatch
+):
+    home, _policy, grant, card, scout = scout_enrollment
+    enroll_scout(home, scout, card, "sha256:" + "a" * 64)
     before = durable(home)
     actual = supervisor.identity
     monkeypatch.setattr(
@@ -317,9 +281,9 @@ def test_source_image_schema_mismatch_refuses_observationally(enrollment, monkey
 
 
 def test_operator_cli_enrolls_only_explicit_supported_arguments(
-    enrollment, monkeypatch, capsys
+    scout_enrollment, monkeypatch, capsys
 ):
-    home, policy, _grant, card = enrollment
+    home, _policy, _grant, card, scout = scout_enrollment
     module = runpy.run_path(str(ROOT / "scripts/hermes/supervisor.py"))
     monkeypatch.setattr(
         runpy,
@@ -338,9 +302,13 @@ def test_operator_cli_enrolls_only_explicit_supported_arguments(
             "--vault",
             str(home),
             "--stage",
-            "coder",
+            "scout",
             "--policy",
-            str(policy),
+            str(scout),
+            "--owner",
+            "42",
+            "--bot",
+            "7",
             "--task",
             card.id,
             "--seconds",
@@ -366,41 +334,18 @@ def test_operator_cli_enrolls_only_explicit_supported_arguments(
     assert module["main"]() == 0
     assert json.loads(capsys.readouterr().out)["deadline_ns"] == 31000000000
     before = durable(home)
-    monkeypatch.setattr(sys, "argv", ["supervisor.py", "--stage", "execute"])
+    monkeypatch.setattr(
+        sys, "argv", [arg if arg != "scout" else "coder" for arg in sys.argv]
+    )
     with pytest.raises(SystemExit):
         module["main"]()
     assert durable(home) == before
 
 
-@pytest.mark.parametrize(
-    "entry", ["attempt", "claim", "scout", "review", "review_execute"]
-)
-def test_all_supervised_execution_entrances_refuse_before_native_calls(
-    enrollment, entry
-):
-    from emuru.projects import reviewer, scout_board
-
-    home, policy, grant, card = enrollment
-    supervisor.enroll(home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64)
-    before = durable(home)
-    calls = {
-        "attempt": lambda: coder_board.create_attempt(home, grant),
-        "claim": lambda: coder_board.claim(home, home, ROOT, card.id, grant, home),
-        "scout": lambda: scout_board.claim(home, ROOT, {}),
-        "review": lambda: reviewer.begin(home, home, ROOT, card.id, grant, home, {}),
-        "review_execute": lambda: reviewer.execute(
-            home, home, ROOT, card.id, grant, home
-        ),
-    }
-    with pytest.raises(ValueError, match="adapter unavailable"):
-        calls[entry]()
-    assert durable(home) == before
-
-
 @pytest.mark.parametrize("length", [4096, 4097])
-def test_receipt_boundary_status_never_changes_durable_bytes(enrollment, length):
-    home, policy, grant, card = enrollment
-    supervisor.enroll(home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64)
+def test_receipt_boundary_status_never_changes_durable_bytes(scout_enrollment, length):
+    home, _policy, grant, card, scout = scout_enrollment
+    enroll_scout(home, scout, card, "sha256:" + "a" * 64)
     receipt = home / "emuru-projects/supervisor/00000002.json"
     data = receipt.read_bytes()
     receipt.write_bytes(data + b" " * (length - len(data)))
@@ -463,15 +408,13 @@ def test_project_totals_accept_boundary_refuse_overflow_and_ignore_other_project
 
 
 def test_continuation_binding_upgrade_preserves_legacy_bytes_and_suffix(
-    enrollment, monkeypatch
+    scout_enrollment, monkeypatch
 ):
     from emuru import deployment
     from emuru.projects import supervisor_lifecycle
 
-    home, policy, _grant, card = enrollment
-    supervisor.enroll(
-        home, home, ROOT, "coder", policy, card.id, image="sha256:" + "a" * 64
-    )
+    home, _policy, _grant, card, scout = scout_enrollment
+    enroll_scout(home, scout, card, image="sha256:" + "a" * 64)
     folder = home / "emuru-projects"
     before = {p.name: p.read_bytes() for p in (folder / "supervisor").iterdir()}
     old_marker = (folder / "supervisor-enabled.json").read_bytes()
@@ -498,15 +441,13 @@ def test_continuation_binding_upgrade_preserves_legacy_bytes_and_suffix(
 
 @pytest.mark.parametrize("checkpoint", ["backup", "recovery", "published"])
 def test_continuation_binding_upgrade_interruption_resumes(
-    enrollment, monkeypatch, checkpoint
+    scout_enrollment, monkeypatch, checkpoint
 ):
     from emuru import deployment
     from emuru.projects import supervisor_lifecycle
 
-    home, policy, _grant, card = enrollment
-    supervisor.enroll(
-        home, home, ROOT, "coder", policy, card.id, image="sha256:" + "a" * 64
-    )
+    home, _policy, _grant, card, scout = scout_enrollment
+    enroll_scout(home, scout, card, image="sha256:" + "a" * 64)
     folder = home / "emuru-projects"
     old_marker = (folder / "supervisor-enabled.json").read_bytes()
     monkeypatch.setattr(supervisor_lifecycle, "inspect_idle", lambda *_: None)
@@ -522,15 +463,13 @@ def test_continuation_binding_upgrade_interruption_resumes(
 
 
 def test_continuation_binding_upgrade_refuses_active_and_old_executor(
-    enrollment, monkeypatch, tmp_path
+    scout_enrollment, monkeypatch, tmp_path
 ):
     from emuru import deployment
     from emuru.projects import supervisor_lifecycle
 
-    home, policy, _grant, card = enrollment
-    supervisor.enroll(
-        home, home, ROOT, "coder", policy, card.id, image="sha256:" + "a" * 64
-    )
+    home, _policy, _grant, card, scout = scout_enrollment
+    enroll_scout(home, scout, card, image="sha256:" + "a" * 64)
     monkeypatch.setattr(
         supervisor_lifecycle,
         "inspect_idle",

@@ -33,7 +33,6 @@ BUILD_FILES = (
     "infra/docker/secret-exec.py",
     "infra/docker/compose.yaml",
     "infra/docker/scout.compose.yaml",
-    "infra/docker/coder.compose.yaml",
     "infra/docker/restricted-coder.compose.yaml",
     "infra/docker/repository-dispatch.compose.yaml",
     "infra/docker/publication.compose.yaml",

@@ -7,8 +7,14 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
-from test_project_controls import controls, enrollment  # noqa: F401 -- public fixtures
-from test_supervisor import ROOT
+from test_project_controls import controls  # noqa: F401 -- public fixtures
+from test_supervisor import (  # noqa: F401 -- shared pytest fixtures
+    ROOT,
+    durable,
+    enroll_scout,
+    enrollment,
+    scout_enrollment,
+)
 
 from emuru.projects import board, supervisor
 from emuru.projects.supervisor_controls import owner_control
@@ -21,15 +27,20 @@ def test_full_one_mib_metadata_keeps_real_hold_cancel_capacity_for_two_bindings(
     home, grant, first, queue, deliver = controls
     second = SimpleNamespace(**vars(first))
     second.id = "t_cabba"
-    second_grant = {**grant, "task": second.id, "grant_id": "e" * 32}
+    second_policy = json.loads((home.parent / "scout-policy.json").read_text())
+    second_policy["tasks"] = [second.id]
     policy = home.parent / "second-grant.json"
-    policy.write_text(json.dumps(second_grant))
+    policy.write_text(json.dumps(second_policy))
     policy.chmod(0o600)
 
     class Native:
         @staticmethod
         def get_task(_db, task):
             return {first.id: first, second.id: second}.get(task)
+
+        @staticmethod
+        def list_tasks(_db, **kwargs):
+            return []
 
     @contextmanager
     def readonly(*_):
@@ -38,16 +49,12 @@ def test_full_one_mib_metadata_keeps_real_hold_cancel_capacity_for_two_bindings(
     monkeypatch.setattr(board, "project_board_readonly", readonly)
     verified_identity = supervisor.identity(ROOT, "sha256:" + "a" * 64)
     monkeypatch.setattr(supervisor, "identity", lambda root, image: verified_identity)
-    supervisor.enroll(
-        home, home, ROOT, "coder", policy, second.id, "sha256:" + "a" * 64
-    )
+    enroll_scout(home, policy, second)
     initial_zero = (home / "emuru-projects/supervisor/00000001.json").read_bytes()
     registrations = 0
     for _ in range(1500):
         try:
-            supervisor.enroll(
-                home, home, ROOT, "coder", policy, second.id, "sha256:" + "a" * 64
-            )
+            enroll_scout(home, policy, second)
         except ValueError as error:
             assert "metadata admission exhausted" in str(error)
             break

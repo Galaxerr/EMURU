@@ -5,7 +5,6 @@
 #
 # Usage: bash scripts/ci/as-coder.sh <python args...>
 #   e.g. bash scripts/ci/as-coder.sh scripts/hermes/scout-check.py
-#        bash scripts/ci/as-coder.sh - < scripts/ci/rework-matrix.py
 set -euo pipefail
 
 runner=(.venv/bin/python)

@@ -71,7 +71,6 @@ def verify_completion(home, vault, root, spec, task, run, owner, bot):
             folder,
             kb,
             db,
-            capture=True,
             historical=grant["schema"] == 4,
         )
         card = kb.get_task(db, task)

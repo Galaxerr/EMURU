@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import re
-import time
 from pathlib import Path
 
 from emuru.projects import board
@@ -12,14 +11,12 @@ from emuru.projects.coder import load_grant, validate_grant
 from emuru.projects.coder_runtime import (
     LIMITS,
     _read_private,
-    catalogue_digest,
     verify_evidence,
 )
-from emuru.projects.coder_sandbox import bounded_process
 from emuru.projects.continuation_execution import is_rework
-from emuru.projects.scout import digest, git
+from emuru.projects.scout import digest
 from emuru.vault import mutations
-from emuru.vault.mutations import directory, private_directory, regular
+from emuru.vault.mutations import directory, private_directory
 
 CODER = "emuru-coder"
 SCOUT = "emuru-scout"
@@ -43,28 +40,6 @@ def _write_new(folder, name, data):
             stream.flush()
             os.fsync(stream.fileno())
         os.fsync(parent)
-
-
-def _append(folder, name, record):
-    with directory(folder) as parent:
-        fd = os.open(
-            name,
-            os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW,
-            0o600,
-            dir_fd=parent,
-        )
-        try:
-            regular(fd, private=True)
-            if os.fstat(fd).st_size > 8192:
-                raise ValueError("Coder process ledger limit exceeded.")
-            data = (json.dumps(record, sort_keys=True) + "\n").encode()
-            offset = 0
-            while offset < len(data):
-                offset += os.write(fd, data[offset:])
-            os.fsync(fd)
-            os.fsync(parent)
-        finally:
-            os.close(fd)
 
 
 def _read_json(path, limit=32768):
@@ -91,40 +66,48 @@ def check_intent(folder, grant):
 
 
 def _active_work(kb, db, except_task):
-    for agent in (SCOUT, CODER, "emuru-reviewer"):
-        for card in kb.list_tasks(db, assignee=agent, include_archived=True):
-            if card.id != except_task and card.status in ACTIVE:
-                return card
+    for card in kb.list_tasks(db, assignee=SCOUT, include_archived=True):
+        if card.id != except_task and card.status in ACTIVE:
+            return card
     return None
 
 
-def ensure_idle(home, root, task_id, *, rework_grant=None):
-    attempts = Path(home) / "emuru-projects/coder-attempts"
-    if attempts.exists():
-        with directory(attempts) as parent:
-            private_directory(parent)
-            entries = os.listdir(parent)
-        with board.project_board_readonly(home, root) as (kb, db):
-            for entry in entries:
-                if not re.fullmatch(r"[0-9a-f]{32}", entry):
-                    raise ValueError("Coder attempt identity is invalid.")
-                folder = attempts / entry
-                if rework_grant is not None and entry == rework_grant["rework"]["loop"]:
-                    continue
-                intent = _read_json(folder / "intent.json")
-                card = kb.get_task(db, intent["task"])
-                if card is None or status(kb, db, card, home, root)["status"] not in {
-                    "tested local result / awaiting owner review",
-                    "verified",
-                }:
-                    raise ValueError(
-                        "Coder intent unresolved; explicit reconciliation required."
-                    )
-
+def ensure_idle(home, root, task_id):
+    board.require_no_legacy_coder_claim(home, root)
     with board.project_board_readonly(home, root) as (kb, db):
         active = _active_work(kb, db, task_id)
     if active:
         raise ValueError("Another Scout or coder task is active or unresolved.")
+
+
+def require_resolved_attempts(home, root):
+    attempts = Path(home) / "emuru-projects/coder-attempts"
+    try:
+        with directory(attempts) as parent:
+            private_directory(parent)
+            entries = os.listdir(parent)
+    except FileNotFoundError:
+        return set()
+    resolved = set()
+    with board.project_board_readonly(home, root) as (kb, db):
+        for entry in entries:
+            if not re.fullmatch(r"[0-9a-f]{32}", entry):
+                raise ValueError("Coder attempt identity is invalid.")
+            folder = attempts / entry
+            intent = check_intent(folder, load_grant(folder / "grant.json"))
+            card = kb.get_task(db, intent["task"])
+            if card is None or status(kb, db, card, home, root)["status"] not in {
+                "tested local result / awaiting owner review",
+                "verified",
+                "changes_requested",
+                "review_rejected",
+                "tests_failed",
+                "blocked",
+                "stopped",
+            }:
+                raise ValueError("Legacy coder claim remains unresolved.")
+            resolved.add(card.id)
+    return resolved
 
 
 def _find_attempt(home, task_id):
@@ -157,22 +140,8 @@ def _find_attempt(home, task_id):
     return matches[0] if matches else None
 
 
-def authorize(
-    home,
-    vault,
-    root,
-    task_id,
-    grant,
-    *,
-    run_id=None,
-    review=False,
-    readonly=False,
-    capture=False,
-    historical=False,
-):
-    """Reopen current approval and native task before any worker or claim starts."""
-    if (capture or historical) and not (readonly and review and run_id is not None):
-        raise ValueError("Capture verification cannot authorize execution.")
+def verify_review_binding(home, vault, root, task_id, grant):
+    """Read the exact retained grant, approved spec and task for review evidence."""
     grant = validate_grant(grant)
     from emuru.projects.continuation_batch import card_matches
     from emuru.projects.continuation_execution import admission_records
@@ -185,36 +154,13 @@ def authorize(
     if is_rework(grant):
         from emuru.projects import rework
 
-        rework.authorize(
-            home,
-            vault,
-            root,
-            grant,
-            starting=not review and run_id is None,
-            capture=capture,
-        )
+        rework.verify_parent_review(home, vault, root, grant)
     if grant["schema"] == 4:
         from emuru.projects.continuation_batch import require_task
 
         records = admission_records(home)
-        admitted = any(
-            r["kind"] == "coder-stage"
-            and r.get("phase") == "admitted"
-            and r["grant_sha256"] == digest(grant)
-            for r in records
-        )
-        if (
-            require_task(
-                home,
-                records,
-                grant,
-                review=review,
-                admitted=admitted,
-                historical=historical or capture,
-            )
-            is None
-        ):
-            raise ValueError("Continuation requires approved batch authority.")
+        if require_task(home, records, grant, review=True, historical=True) is None:
+            raise ValueError("Continuation requires retained batch authority.")
     if task_id != grant["task"]:
         raise ValueError("Coder task does not match its grant.")
     preview = mutations.approved_project(
@@ -223,7 +169,7 @@ def authorize(
         grant["proposal"],
         grant["owner"],
         grant["bot"],
-        **({"readonly": True} if readonly else {}),
+        readonly=True,
     )
     project = board._digest(
         [
@@ -234,68 +180,22 @@ def authorize(
         ]
     )
     if (
-        (not capture and not historical and not preview["current"])
-        or grant["vault"] != digest(os.path.abspath(vault))
+        grant["vault"] != digest(os.path.abspath(vault))
         or grant["project"] != project
         or grant["revision"] != preview["after_revision"]
         or grant["approval"] != preview["approval_digest"]
     ):
         raise ValueError("Coder grant approval is stale or mismatched.")
-    if (
-        git(Path(grant["path"]), "rev-parse", "--verify", "HEAD").decode().strip()
-        != grant["baseline"]
-    ):
-        raise ValueError("Coder repository baseline changed.")
-    if grant["catalogue"] != catalogue_digest():
-        raise ValueError("Coder check catalogue changed.")
-    context = board.project_board_readonly if readonly else board.project_board
-    with context(home, root) as (kb, db):
+    with board.project_board_readonly(home, root) as (kb, db):
         card = kb.get_task(db, task_id)
         binding = json.loads(card.body) if card else {}
         task = binding.get("task")
-        if run_id is None and not capture and not review:
-            from emuru.projects.continuation import _records
-
-            if any(
-                r["kind"] == "task-binding" and r["task"] == task_id
-                for r in _records(home)
-            ):
-                from emuru.projects.continuation_batch import require_task
-
-                records = _records(home)
-                admitted = any(
-                    r["kind"] == "coder-stage"
-                    and r.get("phase") == "admitted"
-                    and r["grant_sha256"] == digest(grant)
-                    for r in records
-                )
-                if require_task(home, records, grant, admitted=admitted) is None:
-                    raise ValueError(
-                        "Continuation execution requires the later batch-authority implementation."
-                    )
         approved_tasks = board.spec_tasks(preview["content"])
         if (
             card is None
             or card.tenant != project
             or card.created_by != "emuru-owner"
-            or (review and grant["schema"] not in {2, 3, 4})
-            or (
-                not review
-                and (
-                    (
-                        (card.assignee != CODER or card.status != "ready")
-                        if is_rework(grant)
-                        else (card.assignee is not None or card.status != "blocked")
-                    )
-                    if run_id is None
-                    else (
-                        card.assignee != CODER
-                        or card.status != "running"
-                        or card.claim_lock != CODER
-                        or card.current_run_id != run_id
-                    )
-                )
-            )
+            or grant["schema"] not in {2, 3, 4}
             or binding.get("schema") != 1
             or not card_matches(
                 home, records if grant["schema"] == 4 else (), grant, card
@@ -307,105 +207,6 @@ def authorize(
         ):
             raise ValueError("Native task does not match the approved coder grant.")
         return grant
-
-
-def create_attempt(home, grant, *, supervision=None):
-    """Exclusive-create the immutable grant and intent before native claim."""
-    initialized = time.monotonic_ns()
-    from emuru.projects.supervisor import refuse_unsupported
-
-    if supervision is None:
-        refuse_unsupported(home)
-    else:
-        supervision.check()
-        initialized = supervision.stage["started_ns"]
-    if is_rework(grant):
-        from emuru.projects.rework import preflight
-
-        preflight(attempt_path(home, grant), grant)
-    root = Path(home) / "emuru-projects"
-    with directory(root) as parent:
-        private_directory(parent)
-        try:
-            os.mkdir("coder-attempts", 0o700, dir_fd=parent)
-        except FileExistsError:
-            pass
-    attempts = root / "coder-attempts"
-    with directory(attempts) as parent:
-        private_directory(parent)
-        os.mkdir(grant["grant_id"], 0o700, dir_fd=parent)
-        os.fsync(parent)
-    folder = attempts / grant["grant_id"]
-    _write_new(folder, "grant.json", json.dumps(grant, sort_keys=True).encode())
-    _write_new(
-        folder,
-        "intent.json",
-        json.dumps(
-            {
-                "schema": 1,
-                "task": grant["task"],
-                "grant_sha256": digest(grant),
-                "phase": "intent",
-            },
-            sort_keys=True,
-        ).encode(),
-    )
-    if grant["schema"] in {2, 3, 4}:
-        from emuru.projects.reviewer import reserve_loop
-
-        reserve_loop(folder, grant, initialized)
-    if is_rework(grant):
-        from emuru.projects.rework import link
-
-        link(folder, grant)
-    return folder
-
-
-def claim(home, vault, root, task_id, grant, folder, *, supervision=None):
-    """Claim original task only after durable intent and shared exclusion checks."""
-    from emuru.projects.supervisor import refuse_unsupported
-
-    if supervision is None:
-        refuse_unsupported(home)
-    authorize(home, vault, root, task_id, grant)
-    if supervision is not None:
-        return supervision.claim(folder)
-    return _claim_native(home, root, task_id, grant, folder)
-
-
-def _claim_native(home, root, task_id, grant, folder):
-    with board.project_board(home, root) as (kb, db):
-        active = _active_work(kb, db, task_id)
-        if active:
-            raise ValueError("Another Scout or coder task is active or unresolved.")
-        card = kb.get_task(db, task_id)
-        if not card or (
-            not is_rework(grant) and not kb.assign_task(db, task_id, CODER)
-        ):
-            raise ValueError("Native coder assignment refused.")
-        if not is_rework(grant) and not kb.unblock_task(db, task_id):
-            raise ValueError("Native coder authorization refused.")
-        claimed = kb.claim_task(db, task_id, claimer=CODER, ttl_seconds=660)
-        if not claimed or claimed.assignee != CODER or claimed.claim_lock != CODER:
-            raise ValueError("Native coder claim refused.")
-        run = {"task": task_id, "run": claimed.current_run_id}
-        _write_new(folder, "run.json", json.dumps(run, sort_keys=True).encode())
-        return run
-
-
-def process_event(folder, name, kind, phase):
-    if (
-        not name.startswith("emuru-coder-")
-        or len(name) > 128
-        or kind not in {"inference", "check", "gateway", "reviewer"}
-        or phase not in {"starting", "stopped", "uncertain"}
-    ):
-        raise ValueError("Invalid coder process identity.")
-    _append(
-        folder,
-        "processes.jsonl",
-        {"name": name, "kind": kind, "phase": phase},
-    )
 
 
 def _processes(folder):
@@ -439,31 +240,6 @@ def _processes(folder):
     return events
 
 
-def record_launcher(folder):
-    """Bind PID reuse and host reboot before any native claim or worker effects."""
-    pid = os.getpid()
-    _write_new(
-        folder,
-        "launcher.json",
-        json.dumps(
-            {
-                "pid": pid,
-                "start_time": Path(f"/proc/{pid}/stat")
-                .read_text()
-                .rsplit(")", 1)[1]
-                .split()[19],
-                "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
-            },
-            sort_keys=True,
-        ).encode(),
-    )
-
-
-def _launcher_stopped(folder):
-    record = _read_json(Path(folder) / "launcher.json")
-    return launcher_stopped(record)
-
-
 def launcher_stopped(record):
     """Shared boot/start-time fenced process observation; never PID alone."""
     if (
@@ -484,322 +260,6 @@ def launcher_stopped(record):
     except FileNotFoundError:
         return True
     return state[19] != record["start_time"] or state[0] == "Z"
-
-
-def _cleanup_gateway_secrets(root, receipt):
-    if set(receipt) != {"folder"} or not isinstance(receipt["folder"], str):
-        raise ValueError("Coder gateway private-file binding is invalid.")
-    folder = Path(receipt["folder"])
-    if (
-        folder.name != "gateway"
-        or folder.parent.parent != Path(root) / ".runtime"
-        or not re.fullmatch(r"emuru-coder-gateway-[a-z0-9_]+", folder.parent.name)
-    ):
-        raise ValueError("Coder gateway private-file path is invalid.")
-    try:
-        with directory(folder.parent) as parent:
-            private_directory(parent)
-            try:
-                gateway = os.open(
-                    "gateway",
-                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                    dir_fd=parent,
-                )
-            except FileNotFoundError:
-                return
-            try:
-                private_directory(gateway)
-                for name in ("provider.key", "gateway.key"):
-                    try:
-                        secret = os.open(
-                            name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=gateway
-                        )
-                    except FileNotFoundError:
-                        continue
-                    try:
-                        regular(secret, private=True)
-                        os.unlink(name, dir_fd=gateway)
-                    finally:
-                        os.close(secret)
-                os.fsync(gateway)
-            finally:
-                os.close(gateway)
-    except FileNotFoundError:
-        return
-
-
-def cleanup(home, root, task_id, grant):
-    """Stop only durably named attempt resources; preserve all task/evidence state."""
-    from emuru.projects import supervisor
-
-    if supervisor.enabled(home):
-        from emuru.projects.supervisor_coder import recover
-
-        return recover(home, None, root, task_id, grant, cleanup=True)
-    folder = _find_attempt(home, task_id)
-    if folder is None or digest(load_grant(folder / "grant.json")) != digest(grant):
-        raise ValueError("Coder cleanup grant does not match its intent.")
-    intent = _read_json(folder / "intent.json")
-    if intent.get("grant_sha256") != digest(grant):
-        raise ValueError("Coder cleanup intent binding changed.")
-    if grant["schema"] in {2, 3, 4}:
-        from emuru.projects.reviewer import check_loop
-
-        check_loop(folder, grant)
-    if not _launcher_stopped(folder):
-        raise ValueError("Coder launcher may still execute; preserve ownership.")
-    states = {}
-    for event in _processes(folder):
-        states[event["name"]] = event
-
-    def inspect(command):
-        observed = bounded_process(["docker", *command], b"", 10, 65536)
-        if observed["exit_code"]:
-            raise ValueError("Coder cleanup inspection failed; preserve ownership.")
-        return observed["stdout"].strip()
-
-    for name, event in states.items():
-        if not re.fullmatch(r"emuru-coder-[a-z0-9-]{8,100}", name):
-            raise ValueError("Coder cleanup process identity is invalid.")
-        query = ["ps", "-aq", "--filter", f"name=^/{name}$"]
-        if inspect(query):
-            inspect(["rm", "--force", name])
-        if inspect(query):
-            raise ValueError("Coder cleanup termination is uncertain.")
-        if event["kind"] == "gateway":
-            match = re.fullmatch(r"emuru-coder-gateway-([0-9a-f]{16})", name)
-            if match is None:
-                raise ValueError("Coder gateway network identity is invalid.")
-            for kind in ("model", "egress"):
-                network = f"emuru-coder-{kind}-" + match[1]
-                query = ["network", "ls", "-q", "--filter", f"name=^{network}$"]
-                if inspect(query):
-                    inspect(["network", "rm", network])
-                if inspect(query):
-                    raise ValueError("Coder cleanup network removal is uncertain.")
-        if event["phase"] != "stopped":
-            process_event(folder, name, event["kind"], "stopped")
-    try:
-        gateway = _read_json(folder / "gateway.json")
-    except FileNotFoundError:
-        if any(event["kind"] == "gateway" for event in states.values()):
-            raise ValueError("Coder gateway private-file binding unavailable.")
-    else:
-        _cleanup_gateway_secrets(root, gateway)
-    try:
-        gateway = _read_json(folder / "review-gateway.json")
-    except FileNotFoundError:
-        pass
-    else:
-        _cleanup_gateway_secrets(root, gateway)
-    return {
-        "status": "uncertain",
-        "detail": "recorded resources removed; ownership and evidence preserved; explicit reconciliation required",
-    }
-
-
-def reconcile(home, vault, root, task_id, grant):
-    """Explicit metadata-only finalization; caller holds the shared dispatcher lock."""
-    from emuru.projects import supervisor
-
-    if supervisor.enabled(home):
-        from emuru.projects.supervisor_coder import recover
-
-        return recover(home, vault, root, task_id, grant)
-    folder = _find_attempt(home, task_id)
-    if folder is None or digest(load_grant(folder / "grant.json")) != digest(grant):
-        raise ValueError("Coder reconciliation grant does not match its intent.")
-    if grant["schema"] in {2, 3, 4}:
-        from emuru.projects.reviewer import check_loop
-
-        check_loop(folder, grant)
-    if not _launcher_stopped(folder):
-        raise ValueError("Coder launcher may still execute; preserve ownership.")
-    if grant["schema"] in {2, 3, 4} and (folder / "review").exists():
-        from emuru.projects.reviewer import reconcile
-
-        return reconcile(home, vault, root, task_id, grant, folder)
-    with board.project_board_readonly(home, root) as (kb, db):
-        card = kb.get_task(db, task_id)
-        prior = status(kb, db, card, home, root)
-        if prior["status"] == "tested local result / awaiting owner review":
-            return prior
-    run = _read_json(folder / "run.json")
-    authorize(home, vault, root, task_id, grant, run_id=run["run"])
-    events = _processes(folder)
-    states = {}
-    for event in events:
-        states[event["name"]] = event
-    # Successful absence inspection proves removal; inspect errors never prove death.
-    for name in states:
-        observed = bounded_process(
-            ["docker", "ps", "-aq", "--filter", f"name=^/{name}$"], b"", 5, 4096
-        )
-        if observed["exit_code"] or observed["stdout"].strip():
-            raise ValueError(
-                "Coder process termination is not verified; preserve ownership."
-            )
-    for event in states.values():
-        if event["kind"] == "gateway":
-            match = re.fullmatch(r"emuru-coder-gateway-([0-9a-f]{16})", event["name"])
-            if match is None:
-                raise ValueError("Coder gateway network identity is invalid.")
-            for kind in ("model", "egress"):
-                network = f"emuru-coder-{kind}-" + match[1]
-                observed = bounded_process(
-                    ["docker", "network", "ls", "-q", "--filter", f"name=^{network}$"],
-                    b"",
-                    5,
-                    4096,
-                )
-                if observed["exit_code"] or observed["stdout"].strip():
-                    raise ValueError(
-                        "Coder gateway cleanup is unproven; operator --cleanup required."
-                    )
-    data = _read_private(folder / "evidence.json", LIMITS["artifact_bytes"])
-    verify_evidence(folder, hashlib.sha256(data).hexdigest(), task_run=run)
-    for event in states.values():
-        if event["phase"] != "stopped":
-            process_event(folder, event["name"], event["kind"], "stopped")
-    if grant["schema"] in {2, 3, 4} and not json.loads(data)["success"]:
-        return _record_failure(
-            home, root, task_id, grant, folder, run, json.loads(data)
-        )
-    if grant["schema"] in {2, 3, 4}:
-        raise ValueError(
-            "Successful coder evidence has no durable review handoff; preserve ownership."
-        )
-    return finish(home, vault, root, task_id, grant, folder, run)
-
-
-def finish(home, vault, root, task_id, grant, folder, run):
-    task_run = {"task": task_id, "run": run["run"]}
-    data = _read_private(Path(folder) / "evidence.json", LIMITS["artifact_bytes"])
-    report = verify_evidence(
-        folder, hashlib.sha256(data).hexdigest(), task_run=task_run
-    )
-    events = _processes(folder)
-    processes = {}
-    for event in events:
-        processes[event["name"]] = event["phase"]
-    if any(phase != "stopped" for phase in processes.values()):
-        raise ValueError("Coder process termination is not verified.")
-    if report["success"] and not {"gateway", "inference", "check"} <= {
-        event["kind"] for event in events
-    }:
-        raise ValueError("Coder completion lacks required process observations.")
-    if not report["success"]:
-        return _record_failure(home, root, task_id, grant, folder, run, report)
-    try:
-        authorize(home, vault, root, task_id, grant, run_id=run["run"])
-    except ValueError:
-        return _record_failure(
-            home,
-            root,
-            task_id,
-            grant,
-            folder,
-            run,
-            report,
-            failure="authorization_stale",
-        )
-    if grant["schema"] in {2, 3, 4}:
-        from emuru.projects.reviewer import begin
-
-        return begin(home, vault, root, task_id, grant, folder, run)
-    return _complete_success(
-        home,
-        root,
-        task_id,
-        grant,
-        folder,
-        run,
-        report,
-        hashlib.sha256(data).hexdigest(),
-    )
-
-
-def _complete_success(home, root, task_id, grant, folder, run, report, evidence_sha256):
-    with board.project_board(home, root) as (kb, db):
-        card = kb.get_task(db, task_id)
-        _require_run(card, run["run"])
-        refs = _attach_artifacts(kb, db, task_id, grant, folder, run["run"])
-        receipt = {
-            "schema": 1,
-            "status": "tested local result / awaiting owner review",
-            "task": task_id,
-            "run": run["run"],
-            "grant_id": grant["grant_id"],
-            "grant_sha256": digest(grant),
-            "evidence_sha256": evidence_sha256,
-            "diff_sha256": report["diff_sha256"],
-            "attachments": refs,
-        }
-        _verify_artifact_rows(
-            kb,
-            db,
-            task_id,
-            grant,
-            folder,
-            {
-                "evidence.json": receipt["evidence_sha256"],
-                "diff.patch": report["diff_sha256"],
-            },
-        )
-        if not kb.complete_task(
-            db,
-            task_id,
-            result=json.dumps(receipt, sort_keys=True),
-            metadata={"coder": receipt},
-            expected_run_id=run["run"],
-        ):
-            raise ValueError("Native coder completion refused.")
-    return receipt
-
-
-def _require_run(card, run_id):
-    if (
-        not card
-        or card.status != "running"
-        or card.assignee != CODER
-        or card.current_run_id != run_id
-        or card.claim_lock != CODER
-    ):
-        raise ValueError("Native coder run ownership changed.")
-
-
-def _attach_artifacts(kb, db, task_id, grant, folder, run_id):
-    refs = []
-    for filename in ("evidence.json", "diff.patch"):
-        card = kb.get_task(db, task_id)
-        _require_run(card, run_id)
-        path = Path(folder) / filename
-        data = _read_private(path, grant["limits"]["artifact_bytes"])
-        ref = next(
-            (
-                item.id
-                for item in kb.list_attachments(db, task_id)
-                if item.filename == filename
-                and item.stored_path == str(path)
-                and item.size == len(data)
-                and item.uploaded_by == "emuru-coder-runner"
-            ),
-            None,
-        )
-        if ref is None:
-            ref = kb.add_attachment(
-                db,
-                task_id,
-                filename=filename,
-                stored_path=str(path),
-                content_type="application/json"
-                if filename.endswith("json")
-                else "text/x-diff",
-                size=len(data),
-                uploaded_by="emuru-coder-runner",
-            )
-        refs.append(ref)
-    return refs
 
 
 def _verify_artifact_rows(kb, db, task_id, grant, folder, expected):
@@ -891,7 +351,7 @@ def _status(kb, db, card, home, root, folder, grant):
         receipt = json.loads(card.result) if card.result else None
     except (TypeError, json.JSONDecodeError):
         pass
-    if card.status == "done" and isinstance(receipt, dict):
+    if card.status in {"done", "archived"} and isinstance(receipt, dict):
         if not process_state or any(
             phase != "stopped" for phase in process_state.values()
         ):
@@ -962,14 +422,6 @@ def _status(kb, db, card, home, root, folder, grant):
         ):
             return {"status": "uncertain", "detail": "native run identity changed"}
     if card.status == "running":
-        for name, phase in process_state.items():
-            if phase != "starting":
-                continue
-            observed = bounded_process(["docker", "inspect", name], b"", 5, 65536)
-            if not observed["exit_code"]:
-                rows = json.loads(observed["stdout"])
-                if len(rows) == 1 and rows[0].get("State", {}).get("Running"):
-                    return {"status": "running", "run": run["run"]}
         if process_state and all(
             phase == "stopped" for phase in process_state.values()
         ):
@@ -980,7 +432,7 @@ def _status(kb, db, card, home, root, folder, grant):
             return {
                 "status": "awaiting reconciliation",
                 "run": run["run"],
-                "detail": "operator --reconcile after proving launcher and containers stopped",
+                "detail": "Historical evidence retained; terminal ownership proof required.",
             }
         return {
             "status": "uncertain",
@@ -1021,33 +473,4 @@ def _status(kb, db, card, home, root, folder, grant):
     return {
         "status": "uncertain",
         "detail": "attempt has no verified terminal evidence",
-    }
-
-
-def _record_failure(home, root, task_id, grant, folder, run, report, failure=None):
-    if grant["schema"] in {2, 3, 4}:
-        from emuru.projects.reviewer import check_loop
-
-        check_loop(folder, grant)
-    failure = failure or report.get("failure") or "blocked"
-    if not re.fullmatch(r"[a-z_]+", failure):
-        failure = "blocked"
-    with board.project_board(home, root) as (kb, db):
-        card = kb.get_task(db, task_id)
-        _require_run(card, run["run"])
-        refs = _attach_artifacts(kb, db, task_id, grant, folder, run["run"])
-        if not kb.block_task(
-            db,
-            task_id,
-            reason=f"Coder attempt {failure}; explicit fresh grant and reconciliation required.",
-            kind="needs_input",
-            expected_run_id=run["run"],
-        ):
-            raise ValueError("Native coder failure transition refused.")
-    return {
-        "task": task_id,
-        "run": run["run"],
-        "status": "tests_failed" if failure == "tests_failed" else "blocked",
-        "failure": failure,
-        "attachments": refs,
     }

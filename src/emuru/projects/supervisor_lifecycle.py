@@ -166,9 +166,7 @@ def inspect_idle(home, root, records, *, host=True, native=True):
 
     if pending(records):
         raise ValueError("Repository work active or uncertain; sleep fence retained.")
-    if any(
-        r["kind"] == "repository-intent" for r in records
-    ) and running_repository_cards(home):
+    if running_repository_cards(home):
         raise ValueError(
             "Native repository board owns active work; sleep fence retained."
         )
@@ -285,7 +283,11 @@ def clear_after_wake(home, root, *, image):
             if not fenced(records):
                 return None
             # Source/pin/schema must match before clearing any restriction.
-            for enrollment in (r for r in records if r["kind"] == "enrollment"):
+            for enrollment in (
+                r
+                for r in records
+                if r["kind"] == "enrollment" and r["stage"] == "scout"
+            ):
                 if enrollment["identity"] != supervisor.identity(root, image):
                     raise ValueError("Supervisor source/image/pin/schema incompatible.")
             inspect_idle(home, root, records)

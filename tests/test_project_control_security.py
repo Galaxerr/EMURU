@@ -4,9 +4,14 @@
 
 from test_project_controls import (  # noqa: F401 -- shared public-boundary fixtures
     controls,
-    enrollment,
 )
-from test_supervisor import ROOT, durable
+from test_supervisor import (  # noqa: F401 -- shared pytest fixtures
+    ROOT,
+    durable,
+    enroll_scout,
+    enrollment,
+    scout_enrollment,
+)
 
 from emuru.projects import supervisor
 from emuru.projects.supervisor_controls import outcome
