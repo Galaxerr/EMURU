@@ -1,6 +1,8 @@
 """Disposable publisher transport and durable approval tests."""
 
+import sqlite3
 import time
+from contextlib import closing
 
 import pytest
 
@@ -32,6 +34,7 @@ class Endpoint:
         self.stale = False
         self.lost = False
         self.rejected = False
+        self.report_http = True
 
     def prepare_push(self, effect, changes):
         return {"expected": ZERO, "commit": COMMIT}
@@ -53,13 +56,15 @@ class Endpoint:
             raise QualificationError(
                 "PR head requires active update and deletion restrictions."
             )
+        return BASELINE
 
     def pull_request(self, effect, changes, claim):
         self.verify_locked_head(effect)
         self.require_no_pr(effect)
         claim()
         if self.rejected:
-            publication_response.get()("PR creation", 422, "ABCD:12FF")
+            if self.report_http:
+                publication_response.get()("PR creation", 422, "ABCD:12FF")
             raise QualificationError("Fixture PR rejected.")
         self.opened += 1
         if self.lost:
@@ -134,7 +139,10 @@ def test_push_and_pr_require_separate_approvals_and_reconcile_after_restart(setu
     assert endpoint.opened == 1
 
 
-def test_pr_recovery_keeps_original_claim_and_requires_fresh_approval(setup):
+@pytest.mark.parametrize("report_http", [True, False])
+def test_pr_recovery_keeps_original_claim_and_requires_fresh_approval(
+    setup, report_http
+):
     publisher, endpoint, state = setup
     push = push_preview(publisher)
     approve(publisher, push)
@@ -147,14 +155,21 @@ def test_pr_recovery_keeps_original_claim_and_requires_fresh_approval(setup):
     }
     original = publisher.preview(BINDING, target, {}, "request-3")
     endpoint.rejected = True
+    endpoint.report_http = report_http
     assert approve(publisher, original, "request-4")["status"] == "uncertain"
     restarted = Publisher(state, endpoint, clock=lambda: original["issued"] + 601)
-    assert restarted.status(original["id"], 12, 34)["http"] == {
-        "operation": "PR creation",
-        "status": 422,
-        "request_id": "ABCD:12FF",
-    }
+    assert restarted.status(original["id"], 12, 34)["http"] == (
+        {"operation": "PR creation", "status": 422, "request_id": "ABCD:12FF"}
+        if report_http
+        else None
+    )
     recover = target | {"recovery_of": original["id"]}
+    if not report_http:
+        with pytest.raises(ValueError, match="uncertain original"):
+            restarted.preview(BINDING, recover, {}, "request-5")
+        # A journal from before HTTP receipts has no pending receipt row.
+        with closing(sqlite3.connect(restarted.path)) as db, db:
+            db.execute("DELETE FROM http_receipts WHERE preview=?", (original["id"],))
     with pytest.raises(ValueError, match="unchanged"):
         restarted.preview(BINDING, recover | {"title": "Changed"}, {}, "request-5")
     endpoint.opened = 1
@@ -173,6 +188,33 @@ def test_pr_recovery_keeps_original_claim_and_requires_fresh_approval(setup):
     assert result["status"] == "uncertain"
     assert result["receipt"] is None
     assert result["recovery_claim"] == successor["id"]
+
+
+@pytest.mark.parametrize("found_at", ["head", "commit"])
+def test_recovery_refuses_prs_retargeted_to_another_base(monkeypatch, found_at):
+    from contextlib import nullcontext
+    from urllib.parse import parse_qs, urlparse
+
+    from emuru.projects.github_transport import GitHub
+
+    transport = GitHub("project", 72)
+    monkeypatch.setattr(transport, "token", lambda _: nullcontext("fixture"))
+
+    def read(_, path):
+        if path.startswith("/pulls?"):
+            assert parse_qs(urlparse(path).query) == {
+                "state": ["all"],
+                "head": ["Galaxerr:qualification"],
+            }
+            return [{"base": {"ref": "retargeted"}}] if found_at == "head" else []
+        assert path == f"/commits/{COMMIT}/pulls"
+        return [{"base": {"ref": "retargeted"}}]
+
+    monkeypatch.setattr(transport, "call", read)
+    with pytest.raises(QualificationError, match="show no PR"):
+        transport.require_no_pr(
+            {"branch": "qualification", "base": "main", "commit": COMMIT}
+        )
 
 
 @pytest.mark.parametrize(

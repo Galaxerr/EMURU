@@ -155,8 +155,6 @@ def api(method, path, *, bearer=None, body=None, status=200):
             if not re.fullmatch(r"[0-9A-Fa-f:]{1,80}", request_id):
                 request_id = None
             observer = publication_response.get()
-            if observer is not None:
-                observer(operation, response.status, request_id)
             if observer is not None or response.status != status:
                 logging.getLogger(__name__).log(
                     logging.WARNING if response.status != status else logging.INFO,
@@ -165,6 +163,8 @@ def api(method, path, *, bearer=None, body=None, status=200):
                     response.status,
                     request_id or "unknown",
                 )
+            if observer is not None:
+                observer(operation, response.status, request_id)
         if (
             response.status == 422
             and method == "POST"

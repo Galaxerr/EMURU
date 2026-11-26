@@ -249,7 +249,7 @@ def render(result):
         details.update({key: result[key] for key in ("base", "title", "body")})
     if result["receipt"]:
         details["receipt"] = result["receipt"]
-    for key in ("http", "recovery_of", "recovery_claim"):
+    for key in ("base_commit", "http", "recovery_of", "recovery_claim"):
         if result.get(key) is not None:
             details[key] = result[key]
     details["id"] = result["id"]

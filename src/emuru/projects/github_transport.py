@@ -298,8 +298,8 @@ class GitHub:
             )
             base = self.head(git, effect["base"])
             app.require(base != ZERO, "PR base branch is missing.")
-            if "recovery_of" in effect:
-                app.require(base == effect["baseline"], "PR recovery base changed.")
+            app.require(base == effect.get("base_commit", base), "PR base changed.")
+            return base
 
     def matching_pr(self, effect, row):
         return (
@@ -343,21 +343,19 @@ class GitHub:
             )
             return {"number": row["number"], "id": row["id"], "actor": app.BOT}
 
-    def pull_requests(self, token, effect):
-        query = urlencode(
-            {
-                "state": "all",
-                "head": f"{app.OWNER}:{effect['branch']}",
-                "base": effect["base"],
-            }
-        )
+    def pull_requests(self, token, effect, *, exact_base=True):
+        filters = {"state": "all", "head": f"{app.OWNER}:{effect['branch']}"}
+        if exact_base:
+            filters["base"] = effect["base"]
+        query = urlencode(filters)
         return self.call(token, "/pulls?" + query)
 
     def require_no_pr(self, effect):
         with self.token("pr-read") as token:
             app.require(
-                self.pull_requests(token, effect) == [],
-                "PR recovery requires GitHub to show no PR in any state for these refs.",
+                self.pull_requests(token, effect, exact_base=False) == []
+                and self.call(token, f"/commits/{effect['commit']}/pulls") == [],
+                "PR recovery requires GitHub to show no PR for this head or commit.",
             )
 
     def find_pr(self, effect):

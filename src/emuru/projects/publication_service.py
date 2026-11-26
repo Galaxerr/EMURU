@@ -2,8 +2,8 @@
 
 import fcntl
 import http.client
-import logging
 import json
+import logging
 import os
 import resource
 import socket

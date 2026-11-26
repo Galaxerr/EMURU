@@ -237,7 +237,9 @@ class Publisher:
                 "Supply the exact PR title and body.",
             )
             effect.update(branch=push["branch"], commit=push["commit"])
-            self.remote_call(self.remote.verify_locked_head, effect)
+            effect["base_commit"] = self.remote_call(
+                self.remote.verify_locked_head, effect
+            )
             if "recovery_of" in target:
                 self.require_recovery(effect)
         else:
@@ -264,14 +266,18 @@ class Publisher:
         require(
             row["state"] == "uncertain"
             and row["approval_request"] is not None
-            and (row["http_status"] is None or not 200 <= row["http_status"] < 300)
+            and (row["http_status"] is None or row["http_status"] >= 300)
             and original["operation"] == "pr"
             and "recovery_of" not in original
             and self.clock() >= original["issued"] + 600
+            and (
+                "base_commit" not in original
+                or original["base_commit"] == effect["base_commit"]
+            )
             and all(
                 original.get(key) == value
                 for key, value in effect.items()
-                if key not in {"issued", "request_digest", "recovery_of"}
+                if key not in {"issued", "request_digest", "recovery_of", "base_commit"}
             ),
             "Recovery requires the unchanged, expired, uncertain original PR approval.",
         )
@@ -289,7 +295,11 @@ class Publisher:
     def record_http(self, identifier, operation, status, request_id):
         with closing(self.connect()) as db:
             db.execute(
-                "INSERT INTO http_receipts VALUES (?, ?, ?, ?)",
+                """
+                INSERT INTO http_receipts VALUES (?, ?, ?, ?)
+                ON CONFLICT(preview) DO UPDATE SET status=excluded.status,
+                    request_id=excluded.request_id WHERE http_receipts.status=0
+                """,
                 (identifier, operation, status, request_id),
             )
 
@@ -338,7 +348,8 @@ class Publisher:
                 < min(effect["issued"] + 300, binding["policy_expires"]),
                 "Publication preview expired.",
             )
-            with closing(self.connect()) as db:
+            with closing(self.connect()) as db, db:
+                db.execute("BEGIN IMMEDIATE")
                 claimed = db.execute(
                     """
                     UPDATE previews SET approval_request=?, state='uncertain', changes='{}'
@@ -370,10 +381,15 @@ class Publisher:
                         request,
                     ),
                 )
-            require(
-                claimed.rowcount == 1,
-                "Publication already claimed or another effect on these refs is uncertain.",
-            )
+                require(
+                    claimed.rowcount == 1,
+                    "Publication already claimed or another effect on these refs is uncertain.",
+                )
+                if effect["operation"] == "pr":
+                    db.execute(
+                        "INSERT INTO http_receipts VALUES (?, 'PR creation', 0, NULL)",
+                        (identifier,),
+                    )
 
         observer = github_app.publication_response.set(
             lambda *response: self.record_http(identifier, *response)
@@ -449,6 +465,6 @@ class Publisher:
                 "status": row["http_status"],
                 "request_id": row["request_id"],
             }
-            if row["http_status"] is not None
+            if row["http_status"]
             else None,
         }
