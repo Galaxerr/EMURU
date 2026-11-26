@@ -2,6 +2,7 @@
 
 import fcntl
 import http.client
+import logging
 import json
 import os
 import resource
@@ -65,6 +66,7 @@ def dispatch(publisher, message, confirm=None):
 
 
 def serve():
+    logging.basicConfig(level=logging.INFO)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.umask(0o077)
     owner = int(os.environ["EMURU_PUBLICATION_OWNER_UID"])

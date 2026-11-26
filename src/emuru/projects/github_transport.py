@@ -296,9 +296,10 @@ class GitHub:
                 self.head(git, effect["branch"]) == effect["commit"],
                 "PR branch head is stale.",
             )
-            app.require(
-                self.head(git, effect["base"]) != ZERO, "PR base branch is missing."
-            )
+            base = self.head(git, effect["base"])
+            app.require(base != ZERO, "PR base branch is missing.")
+            if "recovery_of" in effect:
+                app.require(base == effect["baseline"], "PR recovery base changed.")
 
     def matching_pr(self, effect, row):
         return (
@@ -317,15 +318,8 @@ class GitHub:
 
     def pull_request(self, effect, _, claim):
         with self.token("pr") as token:
-            query = urlencode(
-                {
-                    "state": "all",
-                    "head": f"{app.OWNER}:{effect['branch']}",
-                    "base": effect["base"],
-                }
-            )
             app.require(
-                not self.call(token, "/pulls?" + query),
+                self.pull_requests(token, effect) == [],
                 "A pull request already exists for these refs.",
             )
             self.verify_locked_head(effect)
@@ -349,7 +343,7 @@ class GitHub:
             )
             return {"number": row["number"], "id": row["id"], "actor": app.BOT}
 
-    def find_pr(self, effect):
+    def pull_requests(self, token, effect):
         query = urlencode(
             {
                 "state": "all",
@@ -357,10 +351,20 @@ class GitHub:
                 "base": effect["base"],
             }
         )
+        return self.call(token, "/pulls?" + query)
+
+    def require_no_pr(self, effect):
+        with self.token("pr-read") as token:
+            app.require(
+                self.pull_requests(token, effect) == [],
+                "PR recovery requires GitHub to show no PR in any state for these refs.",
+            )
+
+    def find_pr(self, effect):
         with self.token("pr-read") as token:
             matches = [
                 row
-                for row in self.call(token, "/pulls?" + query)
+                for row in self.pull_requests(token, effect)
                 if self.matching_pr(effect, row)
             ]
         if len(matches) != 1:

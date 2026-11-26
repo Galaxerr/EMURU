@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from emuru.projects.github_app import QualificationError
+from emuru.projects.github_app import QualificationError, publication_response
 from emuru.projects.github_transport import ZERO
 from emuru.projects.repository_publication import Publisher
 
@@ -31,6 +31,7 @@ class Endpoint:
         self.opened = 0
         self.stale = False
         self.lost = False
+        self.rejected = False
 
     def prepare_push(self, effect, changes):
         return {"expected": ZERO, "commit": COMMIT}
@@ -55,11 +56,19 @@ class Endpoint:
 
     def pull_request(self, effect, changes, claim):
         self.verify_locked_head(effect)
+        self.require_no_pr(effect)
         claim()
+        if self.rejected:
+            publication_response.get()("PR creation", 422, "ABCD:12FF")
+            raise QualificationError("Fixture PR rejected.")
         self.opened += 1
         if self.lost:
             raise OSError("response lost")
         return self.find_pr(effect)
+
+    def require_no_pr(self, effect):
+        if self.opened:
+            raise QualificationError("Fixture PR already exists.")
 
     def find_pr(self, effect):
         return (
@@ -123,6 +132,47 @@ def test_push_and_pr_require_separate_approvals_and_reconcile_after_restart(setu
     assert approve(restarted, pr, "request-4")["status"] == "uncertain"
     assert Publisher(state, endpoint).status(pr["id"], 12, 34)["receipt"]["number"] == 5
     assert endpoint.opened == 1
+
+
+def test_pr_recovery_keeps_original_claim_and_requires_fresh_approval(setup):
+    publisher, endpoint, state = setup
+    push = push_preview(publisher)
+    approve(publisher, push)
+    target = {
+        "operation": "pr",
+        "push": push["id"],
+        "base": "main",
+        "title": "Reviewed",
+        "body": "Exact\ntext",
+    }
+    original = publisher.preview(BINDING, target, {}, "request-3")
+    endpoint.rejected = True
+    assert approve(publisher, original, "request-4")["status"] == "uncertain"
+    restarted = Publisher(state, endpoint, clock=lambda: original["issued"] + 601)
+    assert restarted.status(original["id"], 12, 34)["http"] == {
+        "operation": "PR creation",
+        "status": 422,
+        "request_id": "ABCD:12FF",
+    }
+    recover = target | {"recovery_of": original["id"]}
+    with pytest.raises(ValueError, match="unchanged"):
+        restarted.preview(BINDING, recover | {"title": "Changed"}, {}, "request-5")
+    endpoint.opened = 1
+    with pytest.raises(QualificationError, match="already exists"):
+        restarted.preview(BINDING, recover, {}, "request-5")
+    endpoint.opened = 0
+    successor = restarted.preview(BINDING, recover, {}, "request-5")
+    assert successor["id"] != original["id"]
+    assert approve(restarted, original, "request-6")["status"] == "uncertain"
+    with pytest.raises(ValueError, match="already claimed"):
+        approve(restarted, successor, "request-4")
+    endpoint.rejected = False
+    assert approve(restarted, successor, "request-6")["status"] == "published"
+    assert endpoint.opened == 1
+    result = restarted.status(original["id"], 12, 34)
+    assert result["status"] == "uncertain"
+    assert result["receipt"] is None
+    assert result["recovery_claim"] == successor["id"]
 
 
 @pytest.mark.parametrize(

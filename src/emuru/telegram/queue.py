@@ -68,6 +68,7 @@ REPOSITORY_CONTROLS = {
 REPOSITORY_PUBLICATION_COMMANDS = {
     "publish-push",
     "publish-pr",
+    "publish-recover-pr",
     "publish-approve",
     "publish-status",
 }

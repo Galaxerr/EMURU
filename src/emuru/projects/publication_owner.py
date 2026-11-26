@@ -192,6 +192,16 @@ def command(home, vault, text, owner, bot):
         push = call({"kind": "lookup", "identifier": fields[2]} | lookup)
         attempt = push["attempt"]
         target = {"operation": "pr", "push": fields[2], "base": fields[3]} | content
+    elif action == "publish-recover-pr" and len(fields) == 3 and not rest:
+        original = call({"kind": "lookup", "identifier": fields[2]} | lookup)
+        require(
+            original["operation"] == "pr" and original["status"] == "uncertain",
+            "Use the original uncertain PR preview digest.",
+        )
+        attempt = original["attempt"]
+        target = {
+            key: original[key] for key in ("operation", "push", "base", "title", "body")
+        } | {"recovery_of": fields[2]}
     else:
         raise PublicationError(
             "Use /project publish-push <attempt> <branch>, /project publish-pr <push-preview-digest> <base> followed by a new line containing JSON title and body, or /project publish-status <preview-digest>."
@@ -239,6 +249,9 @@ def render(result):
         details.update({key: result[key] for key in ("base", "title", "body")})
     if result["receipt"]:
         details["receipt"] = result["receipt"]
+    for key in ("http", "recovery_of", "recovery_claim"):
+        if result.get(key) is not None:
+            details[key] = result[key]
     details["id"] = result["id"]
     message = json.dumps(details, ensure_ascii=False, indent=2)
     if result["status"] == "preview":

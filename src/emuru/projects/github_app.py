@@ -15,6 +15,7 @@ import stat
 import subprocess
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 
 APP_ID = 5891667
@@ -28,6 +29,7 @@ KEY_PARENT = "/etc/emuru"
 PERMISSIONS = {"contents": "write", "pull_requests": "write", "metadata": "read"}
 METADATA_ONLY = {"metadata": "read"}
 MAX_RESPONSE = 4 * 1024 * 1024
+publication_response = ContextVar("github_publication_response", default=None)
 
 
 class QualificationError(RuntimeError):
@@ -141,15 +143,28 @@ def api(method, path, *, bearer=None, body=None, status=200):
             method, path, json.dumps(body) if body is not None else None, headers
         )
         response = connection.getresponse()
-        if method == "POST" and path.endswith("/pulls") and response.status != status:
+        operation = (
+            "PR creation"
+            if method == "POST" and path.endswith("/pulls")
+            else "push activity"
+            if method == "GET" and "/activity?" in path
+            else None
+        )
+        if operation is not None:
             request_id = response.getheader("X-GitHub-Request-Id", "")
-            logging.getLogger(__name__).warning(
-                "GitHub PR creation returned HTTP %d (request %s)",
-                response.status,
-                request_id
-                if re.fullmatch(r"[0-9A-Fa-f:]{1,80}", request_id)
-                else "unknown",
-            )
+            if not re.fullmatch(r"[0-9A-Fa-f:]{1,80}", request_id):
+                request_id = None
+            observer = publication_response.get()
+            if observer is not None:
+                observer(operation, response.status, request_id)
+            if observer is not None or response.status != status:
+                logging.getLogger(__name__).log(
+                    logging.WARNING if response.status != status else logging.INFO,
+                    "GitHub %s returned HTTP %d (request %s)",
+                    operation,
+                    response.status,
+                    request_id or "unknown",
+                )
         if (
             response.status == 422
             and method == "POST"

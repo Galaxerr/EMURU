@@ -94,6 +94,12 @@ class Publisher:
                     receipt TEXT, state TEXT NOT NULL CHECK (state IN ('preview', 'uncertain', 'published'))
                 )
             """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS http_receipts (
+                    preview TEXT PRIMARY KEY, operation TEXT NOT NULL,
+                    status INTEGER NOT NULL, request_id TEXT
+                )
+            """)
             self.discard_expired_payloads(db)
 
     def discard_expired_payloads(self, db):
@@ -138,7 +144,13 @@ class Publisher:
         )
         with closing(self.connect()) as db:
             row = db.execute(
-                "SELECT * FROM previews WHERE id=?", (identifier,)
+                """
+                SELECT previews.*, http_receipts.operation AS http_operation,
+                       http_receipts.status AS http_status, http_receipts.request_id
+                FROM previews LEFT JOIN http_receipts ON previews.id=http_receipts.preview
+                WHERE previews.id=?
+                """,
+                (identifier,),
             ).fetchone()
         require(row is not None, "Unknown publication preview.")
         effect = json.loads(row["effect"])
@@ -201,7 +213,8 @@ class Publisher:
             effect.update(self.remote_call(self.remote.prepare_push, effect, changes))
         elif operation == "pr":
             require(
-                set(target) == {"operation", "base", "push", "title", "body"}
+                set(target) - {"recovery_of"}
+                == {"operation", "base", "push", "title", "body"}
                 and not changes,
                 "Unsupported pull request preview.",
             )
@@ -225,6 +238,8 @@ class Publisher:
             )
             effect.update(branch=push["branch"], commit=push["commit"])
             self.remote_call(self.remote.verify_locked_head, effect)
+            if "recovery_of" in target:
+                self.require_recovery(effect)
         else:
             raise PublicationError(
                 "Only branch push and pull request creation are supported."
@@ -242,6 +257,41 @@ class Publisher:
                 ),
             )
         return self.report(*self.row(identifier))
+
+    def require_recovery(self, effect):
+        identifier = effect["recovery_of"]
+        row, original = self.row(identifier)
+        require(
+            row["state"] == "uncertain"
+            and row["approval_request"] is not None
+            and (row["http_status"] is None or not 200 <= row["http_status"] < 300)
+            and original["operation"] == "pr"
+            and "recovery_of" not in original
+            and self.clock() >= original["issued"] + 600
+            and all(
+                original.get(key) == value
+                for key, value in effect.items()
+                if key not in {"issued", "request_digest", "recovery_of"}
+            ),
+            "Recovery requires the unchanged, expired, uncertain original PR approval.",
+        )
+        with closing(self.connect()) as db:
+            used = db.execute(
+                """
+                SELECT 1 FROM previews WHERE approval_request IS NOT NULL
+                AND json_extract(effect, '$.recovery_of')=?
+                """,
+                (identifier,),
+            ).fetchone()
+        require(not used, "A recovery approval was already consumed.")
+        self.remote_call(self.remote.require_no_pr, original)
+
+    def record_http(self, identifier, operation, status, request_id):
+        with closing(self.connect()) as db:
+            db.execute(
+                "INSERT INTO http_receipts VALUES (?, ?, ?, ?)",
+                (identifier, operation, status, request_id),
+            )
 
     def approve(
         self, identifier, binding, request, *, ci_disabled, head_locked, guard=None
@@ -274,6 +324,9 @@ class Publisher:
             digest(changes) == effect["changes_sha256"],
             "Stored publication changes differ from the preview.",
         )
+        recovery = effect.get("recovery_of")
+        if recovery is not None:
+            self.require_recovery(effect)
 
         def claim():
             if guard is not None:
@@ -292,18 +345,39 @@ class Publisher:
                     WHERE id=? AND state='preview' AND approval_request IS NULL
                     AND NOT EXISTS (
                         SELECT 1 FROM previews WHERE branch=? AND state='uncertain'
+                        AND id IS NOT ?
                     )
+                    AND (? IS NULL OR (
+                        EXISTS (SELECT 1 FROM previews WHERE id=? AND state='uncertain')
+                        AND NOT EXISTS (
+                            SELECT 1 FROM previews WHERE approval_request IS NOT NULL
+                            AND json_extract(effect, '$.recovery_of')=?
+                        )
+                    ))
                     AND NOT EXISTS (
                         SELECT 1 FROM previews WHERE preview_request=? OR approval_request=?
                     )
                     """,
-                    (request, identifier, effect["branch"], request, request),
+                    (
+                        request,
+                        identifier,
+                        effect["branch"],
+                        recovery,
+                        recovery,
+                        recovery,
+                        recovery,
+                        request,
+                        request,
+                    ),
                 )
             require(
                 claimed.rowcount == 1,
                 "Publication already claimed or another effect on these refs is uncertain.",
             )
 
+        observer = github_app.publication_response.set(
+            lambda *response: self.record_http(identifier, *response)
+        )
         try:
             operation = (
                 self.remote.push
@@ -317,14 +391,22 @@ class Publisher:
             if current[0]["state"] == "uncertain":
                 return self.report(*current)
             raise
+        finally:
+            github_app.publication_response.reset(observer)
         return self.finish(identifier, receipt)
 
     def finish(self, identifier, receipt):
         if receipt is not None:
             with closing(self.connect()) as db:
                 db.execute(
-                    "UPDATE previews SET state='published', receipt=?, changes='{}' WHERE id=? AND state='uncertain'",
-                    (json.dumps(receipt), identifier),
+                    """
+                    UPDATE previews SET state='published', receipt=?, changes='{}'
+                    WHERE id=? AND state='uncertain' AND NOT EXISTS (
+                        SELECT 1 FROM previews AS successor WHERE approval_request IS NOT NULL
+                        AND json_extract(successor.effect, '$.recovery_of')=?
+                    )
+                    """,
+                    (json.dumps(receipt), identifier, identifier),
                 )
         return self.report(*self.row(identifier))
 
@@ -335,6 +417,16 @@ class Publisher:
             "Unknown publication preview.",
         )
         if row["state"] == "uncertain":
+            with closing(self.connect()) as db:
+                successor = db.execute(
+                    """
+                    SELECT id FROM previews WHERE approval_request IS NOT NULL
+                    AND json_extract(effect, '$.recovery_of')=?
+                    """,
+                    (identifier,),
+                ).fetchone()
+            if successor:
+                return self.report(row, effect) | {"recovery_claim": successor["id"]}
             try:
                 reconcile = (
                     self.remote.find_push
@@ -352,4 +444,11 @@ class Publisher:
             "id": row["id"],
             "status": row["state"],
             "receipt": json.loads(row["receipt"]) if row["receipt"] else None,
+            "http": {
+                "operation": row["http_operation"],
+                "status": row["http_status"],
+                "request_id": row["request_id"],
+            }
+            if row["http_status"] is not None
+            else None,
         }
