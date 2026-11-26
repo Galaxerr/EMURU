@@ -196,7 +196,7 @@ def command(home, vault, text, owner, bot):
         original = call({"kind": "lookup", "identifier": fields[2]} | lookup)
         require(
             original["operation"] == "pr" and original["status"] == "uncertain",
-            "Use the original uncertain PR preview digest.",
+            "Use the latest uncertain PR preview digest.",
         )
         attempt = original["attempt"]
         target = {

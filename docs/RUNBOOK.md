@@ -123,15 +123,16 @@ directory read-only. Preserve the private publication state across restart.
    actors, which the App's repository permissions do not expose.
 3. If a response is lost, request `/project publish-status <preview-digest>`.
    If a PR approval remains uncertain ten minutes after its preview, use
-   `/project publish-recover-pr <original-pr-preview-digest>` for a fresh preview.
+   `/project publish-recover-pr <latest-uncertain-pr-preview-digest>` for a fresh preview.
    Recovery requires active enrollment and the unchanged, protected head. The
    fresh preview shows the exact base commit, which the publisher checks again
    at approval. Older previews may lack a recorded base commit.
    The publisher refuses recovery if a new approval has no persisted HTTP
-   response, if GitHub returned success, or if GitHub lists any PR for the head
-   branch or commit, including closed PRs. Compare the fresh preview and send its
-   separate approval. The original approval remains consumed, and the publisher
-   permits only one recovery claim.
+   response, if a recorded response falls outside HTTP 400–599, or if GitHub
+   lists any PR for the head branch or commit, including closed PRs. Older claims
+   made before HTTP receipts are eligible. Compare each fresh preview and send a
+   separate approval. The original and recovery claims remain consumed. The
+   publisher allows at most three attempts in the chain, including the original.
    The publisher reconciles the exact push activity or PR through the pinned
    App. Uncertain effects fence further effects on the affected branch.
    Status polling performs remote reads and never repeats the write.

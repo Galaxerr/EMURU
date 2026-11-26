@@ -4,7 +4,7 @@ import json
 import re
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, nullcontext
 
 from emuru.projects import github_app
 from emuru.projects.scout import (
@@ -14,6 +14,8 @@ from emuru.projects.scout import (
     digest,
     selected_path,
 )
+
+MAX_PR_ATTEMPTS = 3
 
 
 class PublicationError(ValueError):
@@ -142,12 +144,14 @@ class Publisher:
         db.row_factory = sqlite3.Row
         return db
 
-    def row(self, identifier):
+    def row(self, identifier, connection=None):
         require(
             isinstance(identifier, str) and re.fullmatch(r"[0-9a-f]{64}", identifier),
             "Supply the exact publication preview digest.",
         )
-        with closing(self.connect()) as db:
+        with (
+            closing(self.connect()) if connection is None else nullcontext(connection)
+        ) as db:
             row = db.execute(
                 """
                 SELECT previews.*, http_receipts.operation AS http_operation,
@@ -268,36 +272,52 @@ class Publisher:
         return self.report(*self.row(identifier))
 
     def require_recovery(self, effect):
-        identifier = effect["recovery_of"]
-        row, original = self.row(identifier)
-        require(
-            row["state"] == "uncertain"
-            and row["approval_request"] is not None
-            and (row["http_status"] is None or row["http_status"] >= 300)
-            and original["operation"] == "pr"
-            and "recovery_of" not in original
-            and self.clock() >= original["issued"] + 600
-            and (
-                "base_commit" not in original
-                or original["base_commit"] == effect["base_commit"]
-            )
-            and all(
-                original.get(key) == value
-                for key, value in effect.items()
-                if key not in {"issued", "request_digest", "recovery_of", "base_commit"}
-            ),
-            "Recovery requires the unchanged, expired, uncertain original PR approval.",
-        )
         with closing(self.connect()) as db:
-            used = db.execute(
-                """
-                SELECT 1 FROM previews WHERE approval_request IS NOT NULL
-                AND json_extract(effect, '$.recovery_of')=?
-                """,
-                (identifier,),
-            ).fetchone()
-        require(not used, "A recovery approval was already consumed.")
-        self.remote_call(self.remote.require_no_pr, original)
+            self.recovery_lineage(db, effect)
+        self.remote_call(self.remote.require_no_pr, effect)
+
+    def recovery_lineage(self, db, effect):
+        if "recovery_of" not in effect:
+            return []
+        predecessor = effect["recovery_of"]
+        require(
+            isinstance(predecessor, str), "Supply the exact publication preview digest."
+        )
+        used = db.execute(
+            """
+            SELECT 1 FROM previews WHERE approval_request IS NOT NULL
+            AND json_extract(effect, '$.recovery_of')=?
+            """,
+            (predecessor,),
+        ).fetchone()
+        require(not used, "A recovery approval was already consumed for this claim.")
+        lineage = []
+        while predecessor is not None:
+            require(
+                len(lineage) < MAX_PR_ATTEMPTS - 1 and predecessor not in lineage,
+                "Pull request recovery attempt limit reached.",
+            )
+            row, earlier = self.row(predecessor, db)
+            status = row["http_status"]
+            require(
+                row["state"] == "uncertain"
+                and row["approval_request"] is not None
+                and (status is None or 400 <= status <= 599)
+                and earlier["operation"] == "pr"
+                and self.clock() >= earlier["issued"] + 600
+                and earlier.get("base_commit", effect["base_commit"])
+                == effect["base_commit"]
+                and all(
+                    earlier.get(key) == value
+                    for key, value in effect.items()
+                    if key
+                    not in {"issued", "request_digest", "recovery_of", "base_commit"}
+                ),
+                "Recovery requires an unchanged, expired, uncertain PR approval with an eligible HTTP outcome.",
+            )
+            lineage.append(predecessor)
+            predecessor = earlier.get("recovery_of")
+        return lineage
 
     def record_http(self, identifier, operation, status, request_id, error=None):
         with closing(self.connect()) as db, db:
@@ -347,8 +367,7 @@ class Publisher:
             digest(changes) == effect["changes_sha256"],
             "Stored publication changes differ from the preview.",
         )
-        recovery = effect.get("recovery_of")
-        if recovery is not None:
+        if "recovery_of" in effect:
             self.require_recovery(effect)
 
         def claim():
@@ -363,21 +382,15 @@ class Publisher:
             )
             with closing(self.connect()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
+                lineage = self.recovery_lineage(db, effect)
                 claimed = db.execute(
                     """
                     UPDATE previews SET approval_request=?, state='uncertain', changes='{}'
                     WHERE id=? AND state='preview' AND approval_request IS NULL
                     AND NOT EXISTS (
                         SELECT 1 FROM previews WHERE branch=? AND state='uncertain'
-                        AND id IS NOT ?
+                        AND id NOT IN (SELECT value FROM json_each(?))
                     )
-                    AND (? IS NULL OR (
-                        EXISTS (SELECT 1 FROM previews WHERE id=? AND state='uncertain')
-                        AND NOT EXISTS (
-                            SELECT 1 FROM previews WHERE approval_request IS NOT NULL
-                            AND json_extract(effect, '$.recovery_of')=?
-                        )
-                    ))
                     AND NOT EXISTS (
                         SELECT 1 FROM previews WHERE preview_request=? OR approval_request=?
                     )
@@ -386,10 +399,7 @@ class Publisher:
                         request,
                         identifier,
                         effect["branch"],
-                        recovery,
-                        recovery,
-                        recovery,
-                        recovery,
+                        json.dumps(lineage),
                         request,
                         request,
                     ),

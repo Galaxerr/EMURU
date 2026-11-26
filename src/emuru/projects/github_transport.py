@@ -340,7 +340,16 @@ class GitHub:
                 self.matching_pr(effect, row),
                 "GitHub pull request identity differs from the approved preview.",
             )
-            return {"number": row["number"], "id": row["id"], "actor": app.BOT}
+            return self.pr_receipt(row)
+
+    def pr_receipt(self, row):
+        return {
+            "number": row["number"],
+            "id": row["id"],
+            "actor": app.BOT,
+            "url": f"https://github.com/{app.OWNER}/{self.name}/pull/{row['number']}",
+            "sha": row["head"]["sha"],
+        }
 
     def pull_requests(self, token, effect, *, exact_base=True):
         filters = {"state": "all", "head": f"{app.OWNER}:{effect['branch']}"}
@@ -366,5 +375,4 @@ class GitHub:
             ]
         if len(matches) != 1:
             return None
-        row = matches[0]
-        return {"number": row["number"], "id": row["id"], "actor": app.BOT}
+        return self.pr_receipt(matches[0])

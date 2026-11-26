@@ -214,7 +214,7 @@ def test_pr_recovery_keeps_original_claim_and_requires_fresh_approval(
     )
     recover = target | {"recovery_of": original["id"]}
     if not report_http:
-        with pytest.raises(ValueError, match="uncertain original"):
+        with pytest.raises(ValueError, match="eligible HTTP outcome"):
             restarted.preview(BINDING, recover, {}, "request-5")
         # A journal from before HTTP receipts has no pending receipt row.
         with closing(sqlite3.connect(restarted.path)) as db, db:
@@ -237,6 +237,63 @@ def test_pr_recovery_keeps_original_claim_and_requires_fresh_approval(
     assert result["status"] == "uncertain"
     assert result["receipt"] is None
     assert result["recovery_claim"] == successor["id"]
+
+
+@pytest.mark.parametrize("status", [422, 500])
+def test_pr_recovery_chain_stops_after_three_consumed_approvals(
+    setup, monkeypatch, status
+):
+    publisher, endpoint, _ = setup
+    now = int(time.time())
+    publisher.clock = lambda: now
+    push = push_preview(publisher)
+    approve(publisher, push)
+    target = {
+        "operation": "pr",
+        "push": push["id"],
+        "base": "main",
+        "title": "Reviewed",
+        "body": "Exact",
+    }
+    connection = Mock()
+    response = connection.getresponse.return_value
+    response.status = status
+    response.getheader.return_value = "ABCD:12FF"
+    response.read.return_value = b"{}"
+    monkeypatch.setattr(
+        github_app.http.client, "HTTPSConnection", Mock(return_value=connection)
+    )
+    endpoint.rejected = True
+    root = publisher.preview(BINDING, target, {}, "original-preview")
+    assert approve(publisher, root, "original-approval")["http"]["status"] == status
+
+    now += 601
+    first_target = target | {"recovery_of": root["id"]}
+    first = publisher.preview(BINDING, first_target, {}, "first-preview")
+    sibling = publisher.preview(BINDING, first_target, {}, "sibling-preview")
+    assert approve(publisher, first, "first-approval")["http"]["status"] == status
+    with pytest.raises(ValueError, match="already consumed"):
+        approve(publisher, sibling, "sibling-approval")
+
+    now += 601
+    second_target = target | {"recovery_of": first["id"]}
+    endpoint.opened = 1
+    with pytest.raises(QualificationError, match="already exists"):
+        publisher.preview(BINDING, second_target, {}, "second-preview")
+    endpoint.opened = 0
+    second = publisher.preview(BINDING, second_target, {}, "second-preview")
+    with pytest.raises(ValueError, match="already claimed"):
+        approve(publisher, second, "first-approval")
+    assert approve(publisher, second, "second-approval")["http"]["status"] == status
+    assert publisher.status(root["id"], 12, 34)["recovery_claim"] == first["id"]
+    assert publisher.status(first["id"], 12, 34)["recovery_claim"] == second["id"]
+
+    now += 601
+    with pytest.raises(ValueError, match="attempt limit"):
+        publisher.preview(
+            BINDING, target | {"recovery_of": second["id"]}, {}, "third-preview"
+        )
+    assert connection.request.call_count == 3
 
 
 @pytest.mark.parametrize("found_at", ["head", "commit"])
@@ -597,7 +654,13 @@ def test_pr_transport_requires_locked_exact_head_and_reconciles_exact_actor(
     assert bool(claimed) == accepted
     if accepted:
         assert remote.find_pr(effect) == (
-            {"number": 1, "id": 100, "actor": github_app.BOT}
+            {
+                "number": 1,
+                "id": 100,
+                "actor": github_app.BOT,
+                "url": "https://github.com/Galaxerr/project/pull/1",
+                "sha": COMMIT,
+            }
             if defect == "lost"
             else None
         )
