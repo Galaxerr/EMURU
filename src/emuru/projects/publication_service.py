@@ -104,8 +104,16 @@ def serve():
                 int(os.environ["EMURU_PUBLICATION_GITHUB_REPOSITORY_ID"]),
             ),
         )
+        listener.settimeout(60)
+        prune_at = time.monotonic() + 60
         while True:
-            connection, _ = listener.accept()
+            if time.monotonic() >= prune_at:
+                publisher.prune_pr_diagnostics()
+                prune_at = time.monotonic() + 60
+            try:
+                connection, _ = listener.accept()
+            except TimeoutError:
+                continue
             with connection:
                 try:
                     channel = RepositoryChannel(

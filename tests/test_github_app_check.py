@@ -15,6 +15,55 @@ APP_ID = 123_456
 NOW = datetime(2026, 11, 24, tzinfo=UTC)
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Actual credential abc123",
+        "Rejected value ghp_example",
+        "Rejected value abc123",
+        "See https://example.com/path",
+        "Rejected value eyJabc.payload.signature",
+        "Rejected value AABBCCDDEEFF001122334455",
+    ],
+)
+def test_pr_rejection_omits_credential_like_messages(message):
+    response = Mock()
+    response.read.return_value = json.dumps(
+        {"errors": [{"resource": "PullRequest", "code": "custom", "message": message}]}
+    ).encode()
+    public, private = check.pr_rejection(response, "abc123")
+    assert public["errors"][0]["message"] == "[redacted]"
+    assert private == []
+
+
+@pytest.mark.parametrize(
+    ("body", "classification"),
+    [
+        (b"\xff", "non-json"),
+        (b"{", "non-json"),
+        (b"[]", "unexpected-json"),
+        (b" " * (check.MAX_PR_ERROR_BODY + 1), "oversized"),
+    ],
+)
+def test_pr_rejection_rejects_malformed_and_oversized_bodies(body, classification):
+    response = Mock()
+    response.read.return_value = body
+    assert check.pr_rejection(response, None) == ({"body": classification}, [])
+    response.read.assert_called_once_with(check.MAX_PR_ERROR_BODY + 1)
+
+
+def test_pr_rejection_limits_private_messages_and_removes_controls():
+    response = Mock()
+    response.read.return_value = json.dumps(
+        {"errors": [{"message": "\u001b\u202e" + "界" * 400}] * 5},
+        ensure_ascii=False,
+    ).encode()
+    public, private = check.pr_rejection(response, None)
+    assert public["errors"] == [{"message": "[redacted]"}] * 5
+    assert [row["error_index"] for row in private] == list(range(4))
+    assert {row["message"] for row in private} == {"界" * 341}
+
+
 @pytest.fixture
 def endpoint():
     jwt = secrets.token_urlsafe()
@@ -281,7 +330,7 @@ def test_pr_failure_logs_status_and_request_id_only(monkeypatch, caplog):
         check.api("POST", "/repos/Galaxerr/project/pulls", bearer=secret, status=201)
     assert "HTTP 422 (request ABCD:12FF)" in caplog.text
     assert secret not in caplog.text
-    response.read.assert_called_once_with(check.MAX_RESPONSE + 1)
+    response.read.assert_called_once_with(check.MAX_PR_ERROR_BODY + 1)
 
 
 def test_signer_signs_rs256_and_refuses_symlink(tmp_path, monkeypatch):

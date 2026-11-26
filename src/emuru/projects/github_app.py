@@ -14,6 +14,7 @@ import ssl
 import stat
 import subprocess
 import time
+import unicodedata
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
@@ -29,6 +30,16 @@ KEY_PARENT = "/etc/emuru"
 PERMISSIONS = {"contents": "write", "pull_requests": "write", "metadata": "read"}
 METADATA_ONLY = {"metadata": "read"}
 MAX_RESPONSE = 4 * 1024 * 1024
+MAX_PR_ERROR_BODY = 16 * 1024
+MAX_PR_MESSAGE_BYTES = 1024
+MAX_PR_MESSAGES = 4
+PR_CREDENTIAL_LIKE = re.compile(
+    r"https?://|\b(?:bearer|authorization|token|password|secret|credential|"
+    r"api[-_ ]?key|private[-_ ]?key)\b|-----BEGIN|"
+    r"\b(?:gh[opusr]_|github_pat_|sk[-_]|eyJ[A-Za-z0-9_-]*\.)|"
+    r"\b[0-9]{6,}:[\w-]{10,}\b|[A-Za-z0-9_+/=-]{24,}",
+    re.IGNORECASE,
+)
 publication_response = ContextVar("github_publication_response", default=None)
 
 
@@ -164,9 +175,9 @@ def api(method, path, *, bearer=None, body=None, status=200):
                     request_id or "unknown",
                 )
             if operation == "PR creation" and not 200 <= response.status < 300:
-                error = pr_rejection(response)
+                error, messages = pr_rejection(response, bearer)
                 if observer is not None:
-                    observer(operation, response.status, request_id, error)
+                    observer(operation, response.status, request_id, error, messages)
             elif observer is not None:
                 observer(operation, response.status, request_id)
         if (
@@ -187,19 +198,19 @@ def api(method, path, *, bearer=None, body=None, status=200):
         connection.close()
 
 
-def pr_rejection(response):
+def pr_rejection(response, bearer):
     try:
-        data = response.read(MAX_RESPONSE + 1)
+        data = response.read(MAX_PR_ERROR_BODY + 1)
     except (OSError, http.client.HTTPException):
-        return {"body": "unreadable"}
-    if len(data) > MAX_RESPONSE:
-        return {"body": "oversized"}
+        return {"body": "unreadable"}, []
+    if len(data) > MAX_PR_ERROR_BODY:
+        return {"body": "oversized"}, []
     try:
         error = json.loads(data)
     except (ValueError, RecursionError):
-        return {"body": "non-json"}
+        return {"body": "non-json"}, []
     if not isinstance(error, dict):
-        return {"body": "unexpected-json"}
+        return {"body": "unexpected-json"}, []
 
     # Reflected request content must never enter durable receipts or owner chat.
     safe_values = {
@@ -233,6 +244,7 @@ def pr_rejection(response):
         for key in ("message", "documentation_url")
         if isinstance(error.get(key), str)
     }
+    messages = []
     if isinstance(errors := error.get("errors"), list):
         details["errors"] = [
             {
@@ -243,7 +255,25 @@ def pr_rejection(response):
             for row in errors[:16]
             if isinstance(row, dict)
         ]
-    return details or {"body": "unrecognized-json"}
+        for index, row in enumerate(errors[:16]):
+            if not isinstance(row, dict) or not isinstance(
+                message := row.get("message"), str
+            ):
+                continue
+            if (bearer and bearer in message) or PR_CREDENTIAL_LIKE.search(message):
+                continue
+            message = "".join(
+                " " if unicodedata.category(char).startswith("C") else char
+                for char in message
+            ).strip()
+            if message:
+                bounded = message.encode()[:MAX_PR_MESSAGE_BYTES].decode(
+                    "utf-8", errors="ignore"
+                )
+                messages.append({"error_index": index, "message": bounded})
+            if len(messages) == MAX_PR_MESSAGES:
+                break
+    return details or {"body": "unrecognized-json"}, messages
 
 
 def token_rejection(raw):

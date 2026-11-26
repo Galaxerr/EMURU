@@ -1,6 +1,7 @@
 """Exact, one-use publication previews and the App publisher's effect journal."""
 
 import json
+import logging
 import re
 import sqlite3
 import time
@@ -16,6 +17,8 @@ from emuru.projects.scout import (
 )
 
 MAX_PR_ATTEMPTS = 3
+PR_DIAGNOSTIC_TTL = 7 * 24 * 60 * 60
+MAX_PR_DIAGNOSTICS = 64
 
 
 class PublicationError(ValueError):
@@ -107,7 +110,24 @@ class Publisher:
                     preview TEXT PRIMARY KEY, error TEXT NOT NULL
                 )
             """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS private_pr_diagnostics (
+                    preview TEXT PRIMARY KEY, retained_at INTEGER NOT NULL,
+                    messages TEXT NOT NULL
+                )
+            """)
             self.discard_expired_payloads(db)
+        self.prune_pr_diagnostics()
+
+    def prune_pr_diagnostics(self):
+        try:
+            with closing(self.connect()) as db:
+                db.execute(
+                    "DELETE FROM private_pr_diagnostics WHERE retained_at <= ?",
+                    (int(self.clock()) - PR_DIAGNOSTIC_TTL,),
+                )
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning("Private PR diagnostic cleanup failed.")
 
     def discard_expired_payloads(self, db):
         db.execute(
@@ -319,7 +339,9 @@ class Publisher:
             predecessor = earlier.get("recovery_of")
         return lineage
 
-    def record_http(self, identifier, operation, status, request_id, error=None):
+    def record_http(
+        self, identifier, operation, status, request_id, error=None, messages=()
+    ):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             saved = db.execute(
@@ -335,6 +357,35 @@ class Publisher:
                     "INSERT INTO http_receipt_errors VALUES (?, ?)",
                     (identifier, json.dumps(error)),
                 )
+        # Diagnostic failures must leave the HTTP receipt and consumed claim intact.
+        if saved.rowcount and messages:
+            self.record_pr_diagnostic(identifier, messages)
+
+    def record_pr_diagnostic(self, identifier, messages):
+        try:
+            with closing(self.connect()) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute(
+                    "INSERT INTO private_pr_diagnostics VALUES (?, ?, ?)",
+                    (
+                        identifier,
+                        int(self.clock()),
+                        json.dumps(messages, ensure_ascii=False),
+                    ),
+                )
+                db.execute(
+                    """
+                    DELETE FROM private_pr_diagnostics WHERE preview IN (
+                        SELECT preview FROM private_pr_diagnostics
+                        ORDER BY retained_at DESC, rowid DESC LIMIT -1 OFFSET ?
+                    )
+                    """,
+                    (MAX_PR_DIAGNOSTICS,),
+                )
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning(
+                "Private PR diagnostic persistence failed."
+            )
 
     def approve(
         self, identifier, binding, request, *, ci_disabled, head_locked, guard=None

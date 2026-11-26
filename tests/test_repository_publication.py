@@ -142,6 +142,92 @@ def test_push_and_pr_require_separate_approvals_and_reconcile_after_restart(setu
     assert endpoint.opened == 1
 
 
+@pytest.mark.parametrize("failure", [None, "persistence", "interruption"])
+def test_private_pr_diagnostics_preserve_claim_fencing(
+    setup, monkeypatch, caplog, failure
+):
+    publisher, endpoint, state = setup
+    push = push_preview(publisher)
+    approve(publisher, push)
+    preview = publisher.preview(
+        BINDING,
+        {
+            "operation": "pr",
+            "push": push["id"],
+            "base": "main",
+            "title": "Reviewed",
+            "body": "Exact",
+        },
+        {},
+        "request-3",
+    )
+    endpoint.rejected = True
+    message = "GitHub cannot resolve these two branches."
+    connection = Mock()
+    response = connection.getresponse.return_value
+    response.status = 422
+    response.getheader.return_value = "ABCD:12FF"
+    response.read.return_value = json.dumps(
+        {"errors": [{"resource": "PullRequest", "code": "custom", "message": message}]}
+    ).encode()
+    monkeypatch.setattr(
+        github_app.http.client, "HTTPSConnection", Mock(return_value=connection)
+    )
+    if failure == "persistence":
+        with closing(publisher.connect()) as db:
+            db.execute("""
+                CREATE TRIGGER reject_diagnostic BEFORE INSERT ON private_pr_diagnostics
+                BEGIN SELECT RAISE(ABORT, 'diagnostic insert failed'); END
+                """)
+    if failure == "interruption":
+        connection.close.side_effect = KeyboardInterrupt
+        with pytest.raises(KeyboardInterrupt):
+            approve(publisher, preview, "request-4")
+    else:
+        approve(publisher, preview, "request-4")
+    restarted = Publisher(state, endpoint)
+    result = restarted.status(preview["id"], 12, 34)
+    assert result["status"] == "uncertain"
+    assert result["http"]["status"] == 422
+    assert result["http"]["request_id"] == "ABCD:12FF"
+    assert message not in json.dumps(result)
+    assert message not in caplog.text
+    assert "diagnostic insert failed" not in caplog.text
+    with closing(restarted.connect()) as db:
+        row, _ = restarted.row(preview["id"], db)
+        assert row["approval_request"] == "request-4"
+        rows = db.execute("SELECT messages FROM private_pr_diagnostics").fetchall()
+    assert [json.loads(r[0]) for r in rows] == (
+        [] if failure == "persistence" else [[{"error_index": 0, "message": message}]]
+    )
+    assert approve(restarted, preview, "request-5")["status"] == "uncertain"
+    assert connection.getresponse.call_count == 1
+
+
+def test_private_pr_diagnostics_are_bounded_and_expire_on_restart(setup):
+    from emuru.projects.repository_publication import (
+        MAX_PR_DIAGNOSTICS,
+        PR_DIAGNOSTIC_TTL,
+    )
+
+    publisher, endpoint, state = setup
+    now = int(time.time())
+    publisher.clock = lambda: now
+    for index in range(MAX_PR_DIAGNOSTICS + 1):
+        publisher.record_pr_diagnostic(
+            str(index), [{"error_index": 0, "message": "fixture"}]
+        )
+    with closing(publisher.connect()) as db:
+        rows = db.execute("SELECT preview FROM private_pr_diagnostics").fetchall()
+    assert len(rows) == MAX_PR_DIAGNOSTICS
+    assert "0" not in {row[0] for row in rows}
+    restarted = Publisher(state, endpoint, clock=lambda: now + PR_DIAGNOSTIC_TTL)
+    with closing(restarted.connect()) as db:
+        assert (
+            db.execute("SELECT count(*) FROM private_pr_diagnostics").fetchone()[0] == 0
+        )
+
+
 @pytest.mark.parametrize("report_http", [True, False])
 def test_pr_recovery_keeps_original_claim_and_requires_fresh_approval(
     setup, report_http, monkeypatch
