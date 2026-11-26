@@ -221,6 +221,28 @@ def test_same_version_queue_with_missing_schema_is_rejected_unchanged(managed):
     assert (path.read_bytes(), path.stat().st_mtime_ns) == before
 
 
+def test_stopped_previous_queue_preserves_receipts_and_creates_no_authority(managed):
+    home, _ = managed
+    path = home / "emuru-telegram/queue.sqlite3"
+    settings = load_telegram_settings(ROOT / "infra/hermes/telegram-settings.json")
+    queue = TelegramQueue(path, settings, 42)
+    queue.db.execute("DROP TABLE repository_origins")
+    queue.db.execute(
+        "INSERT INTO updates (bot_id, update_id, user_id, chat_id, message_id, "
+        "message_date, received_at, state) VALUES (7, 99, 42, 42, 99, 1, 1, 'completed')"
+    )
+    queue.close()
+    before = files(home)
+    deployment.sync_profile(ROOT, home, apply=True)
+    assert files(home) == before
+    queue = TelegramQueue(path, settings, 42)
+    try:
+        assert queue.status() == {"completed": 1}
+        assert queue.db.execute("SELECT * FROM repository_origins").fetchall() == []
+    finally:
+        queue.close()
+
+
 @pytest.fixture
 def legacy_proposals(managed):
     home, _ = managed
@@ -599,8 +621,32 @@ def test_rollback_selects_verified_snapshot_without_sync_or_state_replacement(
     managed, tmp_path, monkeypatch
 ):
     home, _ = managed
+    queue_path = Path("emuru-telegram/queue.sqlite3")
+    settings = load_telegram_settings(ROOT / "infra/hermes/telegram-settings.json")
+    queue = TelegramQueue(home / queue_path, settings, 42)
+    try:
+        update = {
+            "update_id": 99,
+            "message": {
+                "message_id": 99,
+                "date": int(queue.now()),
+                "chat": {"id": 42, "type": "private"},
+                "from": {"id": 42, "is_bot": False},
+                "text": "Fix the disposable repository.",
+            },
+        }
+        assert queue.stage(7, [update], receive=True) == ["queued"]
+        receipt = queue.claim_receipt(7)
+        queue.finish_receipt(receipt["sequence"], delivered=True)
+        restored = tmp_path / "restored/profiles/emuru"
+        shutil.copytree(home, restored)
+        assert (restored / f"{queue_path}-wal").stat().st_size > 0
+        assert (restored / f"{queue_path}-shm").stat().st_size > 0
+    finally:
+        queue.close()
+    home = restored
     identity = deployment.source_identity(ROOT)
-    snapshot = deployment.snapshot_source(ROOT, tmp_path, identity)
+    snapshot = deployment.snapshot_source(ROOT, home.parents[1], identity)
     module = runpy.run_path(str(ROOT / "scripts/hermes/container.py"))
     scope = module["prepare_update"].__globals__
     calls = []
@@ -619,6 +665,11 @@ def test_rollback_selects_verified_snapshot_without_sync_or_state_replacement(
     assert env["EMURU_IMAGE"] == "sha256:verified"
     assert calls[0][0][-3:] == ["rollback-check", "--expect", identity]
     assert "profile-sync" not in calls[0][0]
+    deployment.check_state(home, target_root=snapshot)
+    with deployment._database_snapshot(home / queue_path) as db:
+        assert db.execute("SELECT update_id, error_code FROM updates").fetchall() == [
+            (99, "receipt_delivered")
+        ]
     assert files(home) == before
 
 

@@ -1051,8 +1051,21 @@ class NativeTelegram:
             from emuru.projects.repository_admission import TOOLS
 
             tools = TOOLS
+
+        def text_only():
+            admission = self._current.get().repository_admission
+            # Groq can parse the acknowledgment as a tool call while tools are enabled.
+            return (
+                admission is not None
+                and admission.provider == "groq"
+                and admission.plan is not None
+            )
+
         install_guard(
-            agent_class, permitted=self.inference_permitted, extra_tools=tools
+            agent_class,
+            permitted=self.inference_permitted,
+            extra_tools=tools,
+            text_only=text_only,
         )
 
     def install_tool_guard(self, tool_executor):
@@ -1393,9 +1406,18 @@ class NativeTelegram:
             if turn.repository_admission is not None:
                 history = kwargs["history"] if "history" in kwargs else args[2]
                 session_id = kwargs["session_id"] if "session_id" in kwargs else args[4]
-                from emuru.projects.repository_admission import PROVENANCE
+                from emuru.projects.repository_admission import GUIDANCE, PROVENANCE
 
                 turn.repository_admission.bind_history(history, session_id)
+                if "context_prompt" in kwargs:
+                    kwargs["context_prompt"] = "\n\n".join(
+                        part for part in (kwargs["context_prompt"], GUIDANCE) if part
+                    )
+                else:
+                    context_prompt = "\n\n".join(
+                        part for part in (args[1], GUIDANCE) if part
+                    )
+                    args = (args[0], context_prompt, *args[2:])
                 kwargs["persist_user_display_metadata"] = {
                     **(kwargs.get("persist_user_display_metadata") or {}),
                     PROVENANCE: turn.repository_admission.provenance,

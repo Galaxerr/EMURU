@@ -29,7 +29,7 @@ SCOPE = {
     "write": ["app.py"],
     "create": [],
     "checks": ["unit"],
-    "providers": ["approved"],
+    "providers": ["groq"],
 }
 NEW_SCOPE = SCOPE | {
     "read": ["README.md", "app.py"],
@@ -135,7 +135,7 @@ async def qualify(home):
         HERMES_HOME=str(home),
         EMURU_HERMES_PROFILE_HOME=str(home),
         EMURU_REPOSITORY_INTAKE="1",
-        EMURU_REPOSITORY_PROVIDER="approved",
+        EMURU_REPOSITORY_PROVIDER="groq",
         EMURU_GATEWAY_KEY="synthetic-key",
         TELEGRAM_ALLOWED_USERS="42",
         TELEGRAM_ALLOW_ALL_USERS="false",
@@ -203,6 +203,8 @@ async def qualify(home):
             text, refs, expected = CASES[active]
             payload = json.loads(request.content)
             messages = payload["messages"]
+            if active == 3:
+                assert admission.GUIDANCE in json.dumps(messages)
             turn_start = max(
                 i for i, message in enumerate(messages) if message["role"] == "user"
             )
@@ -228,6 +230,9 @@ async def qualify(home):
                 raise AssertionError(
                     [content[:200] for content in tool_contents]
                 ) from error
+            assert (payload.get("tool_choice") == "none") == (
+                bool(tool_results) and tool_results[-1]["status"] == "prepared"
+            )
             message = {"role": "assistant", "content": "Fixture response."}
             if refs is not None and not tool_results:
                 source = (
@@ -238,12 +243,18 @@ async def qualify(home):
                 call = (admission.RESOLVE, {"references": refs, "source": source})
             elif len(tool_results) == 1 and expected == "resolved":
                 assert tool_results[-1]["status"] == expected, tool_results
+                assert admission.PREPARE in tool_results[-1]["next_step"]
                 assert tool_results[-1]["allowed_scope"] == (
                     NEW_SCOPE if active >= 20 else SCOPE
                 )
                 call = (
                     admission.PREPARE,
-                    PROPOSED.get(active, NEW_SCOPE if active >= 20 else SCOPE),
+                    PROPOSED.get(
+                        active,
+                        NEW_SCOPE
+                        if active >= 20
+                        else SCOPE | {"operations": ["edit", "check"]},
+                    ),
                 )
             else:
                 call = None

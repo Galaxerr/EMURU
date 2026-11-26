@@ -10,7 +10,7 @@ from emuru.hermes.profile import HealthError, vault_tools
 from emuru.models.gateway import settings
 
 
-def install_guard(agent_class, permitted=None, *, extra_tools=()):
+def install_guard(agent_class, permitted=None, *, extra_tools=(), text_only=None):
     """Guard actual SDK construction and each call, including interactive switches."""
     if agent_class.__dict__.get("_emuru_inference_guard"):
         return
@@ -101,6 +101,13 @@ def install_guard(agent_class, permitted=None, *, extra_tools=()):
                 for tool in (kwargs.get("tools") or [])
             ):
                 raise HealthError("inference_tool_schema_refused")
+            if text_only is not None and text_only():
+                kwargs["tool_choice"] = "none"
+                if "tool_choice" in (kwargs.get("extra_body") or {}):
+                    kwargs["extra_body"] = {
+                        **kwargs["extra_body"],
+                        "tool_choice": "none",
+                    }
             return original_create(*args, **kwargs)
 
         resource.create = create

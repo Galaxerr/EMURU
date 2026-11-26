@@ -8,7 +8,7 @@ from emuru.vault import mutations
 
 
 @contextmanager
-def dispatcher_lock(home):
+def dispatcher_lock(home, *, create=True):
     with mutations.directory(home) as parent:
         mutations.private_directory(parent)
     folder = home / "emuru-projects"
@@ -16,7 +16,7 @@ def dispatcher_lock(home):
         mutations.private_directory(parent)
         fd = os.open(
             "scout.lock",
-            os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
+            (os.O_CREAT if create else 0) | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
             0o600,
             dir_fd=parent,
         )

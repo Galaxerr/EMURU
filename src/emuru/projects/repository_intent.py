@@ -948,9 +948,7 @@ def status(home, attempt, owner, bot):
         events = history(records, attempt)
         if events and events[-1]["phase"] == "finished":
             final = events[-1]
-            evidence = Journal(home, events[0]["engine"]).read_evidence(
-                attempt, final["evidence"]
-            )
+            evidence = Journal(home).read_evidence(attempt, final["evidence"])
             if final["outcome"] != "completed":
                 evidence.pop("patch", None)
             evidence.pop("native_evidence_sha256", None)

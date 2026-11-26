@@ -381,7 +381,7 @@ def cycle(home, root, provider, *, complete=gateway, socket_path=SOCKET, stoppin
 def dispatch(home, root, provider, complete, socket_path, *, stopping=None):
     if os.geteuid() == CODER_UID:
         raise ValueError("Owner and restricted coder must use distinct identities.")
-    journal = Journal(home, NATIVE_ENGINE)
+    journal = Journal(home)
     pending = journal.pending()
     if pending:
         attempt = pending[0][0]["attempt"]
@@ -432,9 +432,7 @@ def dispatch(home, root, provider, complete, socket_path, *, stopping=None):
         return False
     try:
         with connect(socket_path, deadline) as channel:
-            with journal.effect(
-                attempt, fingerprint, "claim", engine=NATIVE_ENGINE, resume=resume
-            ):
+            with journal.effect(attempt, fingerprint, claim=True, resume=resume):
                 journal.native_run = board.claim_repository_card(
                     home,
                     root,

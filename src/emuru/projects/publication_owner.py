@@ -56,7 +56,7 @@ def reviewed(home, records, attempt, owner, bot, repository, *, files=False):
         "Publication enrollment expired or was revoked.",
     )
     evidence_id = events[-1]["evidence"]
-    report = Journal(home, NATIVE_ENGINE).read_evidence(attempt, evidence_id)
+    report = Journal(home).read_evidence(attempt, evidence_id)
     require_native_evidence(grant, authority.bound_checks(home, policy), report)
     binding = {
         "attempt": attempt,

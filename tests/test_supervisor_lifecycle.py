@@ -2,6 +2,8 @@
 
 # ruff: noqa: F811 -- pytest injects imported fixtures by parameter name.
 
+from contextlib import nullcontext
+
 import pytest
 from test_project_controls import controls  # noqa: F401
 from test_reviewer_supervisor import checked  # noqa: F401
@@ -185,6 +187,43 @@ def test_rollback_unknown_or_old_executor_preserves_every_byte(enrollment, tmp_p
     before = durable(home)
     with pytest.raises(ValueError, match="schema"):
         check_review_state(home, ROOT)
+    assert durable(home) == before
+
+
+def test_rollback_refuses_active_work_before_service_io(admission, monkeypatch):
+    import runpy
+
+    from emuru.projects import supervisor_lifecycle as lifecycle
+
+    home, launch, _kind = admission
+    launch()
+    lifecycle.fence(home)
+    module = runpy.run_path(str(ROOT / "scripts/hermes/container.py"))
+    scope = module["wake"].__globals__
+    monkeypatch.setitem(scope, "lifecycle_lock", nullcontext)
+    monkeypatch.setitem(scope, "saved_deployment", lambda _: {"EMURU_PROFILE": home})
+    monkeypatch.setitem(
+        scope,
+        "require_systemd_idle",
+        lambda: pytest.fail("Rollback reached service I/O"),
+    )
+    before = durable(home)
+    with pytest.raises(ValueError, match="Rollback requires reconciled project work"):
+        module["wake"](rollback_source="a" * 64)
+    assert durable(home) == before
+
+
+def test_rollback_requires_fence_without_creating_lock(enrollment):
+    from emuru.projects import supervisor_lifecycle as lifecycle
+
+    home, policy, _grant, card = enrollment
+    supervisor.enroll(home, home, ROOT, "coder", policy, card.id, "sha256:" + "a" * 64)
+    lock = home / "emuru-projects/scout.lock"
+    lock.unlink(missing_ok=True)
+    before = durable(home)
+    with pytest.raises(ValueError, match="Rollback requires a project sleep fence"):
+        lifecycle.wake_inspection(home, ROOT, rollback=True)
+    assert not lock.exists()
     assert durable(home) == before
 
 

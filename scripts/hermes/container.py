@@ -467,7 +467,8 @@ def ensure_image(root=None, *, build=True):
 
 def prepare_update(command, values, rollback_source=None):
     """Prepare one release without changing credentials, bindings, or database state."""
-    home = Path(values["EMURU_PROFILE"]).parents[1]
+    profile_home = Path(values["EMURU_PROFILE"])
+    home = profile_home.parents[1]
     if rollback_source is None:
         identity, image = ensure_image()
         snapshot = snapshot_source(ROOT, home, identity)
@@ -479,7 +480,13 @@ def prepare_update(command, values, rollback_source=None):
             raise ValueError("Rollback source snapshot mismatch")
         from emuru.deployment import check_review_state
 
-        check_review_state(Path(values["EMURU_PROFILE"]), snapshot)
+        check_review_state(profile_home, snapshot)
+        if supervisor.enabled(profile_home):
+            target = snapshot / "src/emuru/deployment.py"
+            if "def check_rollback_projects(" not in target.read_text():
+                raise ValueError(
+                    "Rollback target lacks the pinned project state reader"
+                )
         # Orchestration and runtime must match; schema/guidance checks run in the target image.
         for name in (
             "infra/docker/compose.yaml",
@@ -611,7 +618,16 @@ def wake(home=None, *, rollback_source=None):
     with lifecycle_lock(), ExitStack() as resources:
         values = saved_deployment(home)
         profile_home = Path(values["EMURU_PROFILE"])
-        project_warning = supervisor_lifecycle.wake_inspection(profile_home, ROOT)
+        if rollback_source is None:
+            project_warning = supervisor_lifecycle.wake_inspection(profile_home, ROOT)
+        else:
+            project_warning = supervisor_lifecycle.wake_inspection(
+                profile_home, ROOT, rollback=True
+            )
+        if rollback_source is not None and project_warning:
+            raise ValueError(
+                f"Rollback requires reconciled project work. {project_warning}"
+            )
         require_systemd_idle()
         command = [
             "docker",

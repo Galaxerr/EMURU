@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -148,7 +149,12 @@ def check_state(home, *, allow_proposal_upgrade=False, target_root=None):
             )
             baseline = TelegramQueue(reference, settings, 1)
             baseline.close()
-            if _schema(queue) != _schema(reference):
+            version, entries = _schema(reference)
+            previous = (
+                version,
+                [row for row in entries if row[1] != "repository_origins"],
+            )
+            if _schema(queue) not in ((version, entries), previous):
                 raise ValueError("Queue migration requires explicit approval")
     journal = home / "emuru-mutations/mutations.sqlite"
     if journal.exists():
@@ -285,6 +291,29 @@ def stopped_profile(home):
 def sync_profile(root, home, *, apply=False):
     with stopped_profile(home):
         return _sync_profile(root, home, apply=apply)
+
+
+def check_rollback_projects(home, root):
+    from emuru.projects import supervisor
+    from emuru.projects import supervisor_lifecycle as lifecycle
+    from emuru.projects.dispatcher import dispatcher_lock
+
+    if not supervisor.enabled(home):
+        return
+    runtime = profile.installed_runtime(root)
+    version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    packages = runtime / ".venv" / "lib" / version / "site-packages"
+    if not packages.is_dir():
+        raise ValueError("Pinned project reader dependencies are unavailable")
+    sys.path[:0] = [str(runtime), str(packages)]
+    try:
+        with dispatcher_lock(home, create=False):
+            records = lifecycle.snapshot(home)
+            if not lifecycle.fenced(records):
+                raise ValueError("Rollback requires a project sleep fence.")
+            lifecycle.inspect_idle(home, root, records, host=False)
+    finally:
+        del sys.path[:2]
 
 
 def upgrade_proposals(home):
@@ -607,6 +636,7 @@ def main():
         result = sync_profile(root, profile.profile_home())
         if result["profile_changed"] or result["guidance_changed"]:
             raise SystemExit("Rollback requires matching managed profile and guidance")
+        check_rollback_projects(profile.profile_home(), root)
         print(json.dumps(result))
     elif args.command == "continuation-upgrade":
         print(json.dumps(upgrade_continuation(profile.profile_home(), root)))

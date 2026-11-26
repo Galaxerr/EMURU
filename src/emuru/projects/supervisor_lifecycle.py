@@ -159,7 +159,7 @@ def require_absent(kind, identity):
         raise ValueError("Exact project resource stop unproven; sleep fence retained.")
 
 
-def inspect_idle(home, root, records):
+def inspect_idle(home, root, records, *, host=True, native=True):
     """A free lock alone proves nothing about a dead launcher's surviving work."""
     from emuru.projects.board import running_repository_cards
     from emuru.projects.repository_lifecycle import pending
@@ -180,7 +180,7 @@ def inspect_idle(home, root, records):
             or stage["phase"] != "admitted"
         ):
             continue
-        if not coder_board.launcher_stopped(stage["launcher"]):
+        if host and not coder_board.launcher_stopped(stage["launcher"]):
             raise ValueError(
                 "Project launcher active or uncertain; sleep fence retained."
             )
@@ -188,26 +188,34 @@ def inspect_idle(home, root, records):
         if stage["kind"] == "stage":
             from emuru.projects.supervisor_scout import all_stopped, projection
 
-            stopped = all_stopped(records, stage)
+            stopped = not host or all_stopped(records, stage)
         else:
             from emuru.projects.supervisor_coder import projection, resources_stopped
 
-            stopped = resources_stopped(events)
+            stopped = not host or resources_stopped(events)
         if not stopped:
             raise ValueError("Project resources uncertain; sleep fence retained.")
-        for event in events:
-            if event["phase"] == "client-bound" and not coder_board.launcher_stopped(
-                event["process"]
-            ):
-                raise ValueError("Project client active; sleep fence retained.")
-            if event["phase"] == "created":
-                require_absent("container", event["container_id"])
-            elif event["phase"] == "network-created":
-                require_absent("network", event["network_id"])
-        enrollment = next(r for r in records if r["generation"] == stage["enrollment"])
-        detail = projection(home, root, records, enrollment)
-        if detail.get("execution") != "finished":
-            raise ValueError("Project outcome uncertain; sleep fence retained.")
+        if host:
+            for event in events:
+                if event[
+                    "phase"
+                ] == "client-bound" and not coder_board.launcher_stopped(
+                    event["process"]
+                ):
+                    raise ValueError("Project client active; sleep fence retained.")
+                if event["phase"] == "created":
+                    require_absent("container", event["container_id"])
+                elif event["phase"] == "network-created":
+                    require_absent("network", event["network_id"])
+        if native:
+            enrollment = next(
+                r for r in records if r["generation"] == stage["enrollment"]
+            )
+            detail = projection(home, root, records, enrollment)
+            if detail.get("execution") != "finished":
+                raise ValueError("Project outcome uncertain; sleep fence retained.")
+    if not native:
+        return
     from emuru.vault.mutations import _read_database
 
     folder = Path(home) / "emuru-projects"
@@ -249,14 +257,19 @@ def sleeping(home, root):
         yield
 
 
-def wake_inspection(home, root):
+def wake_inspection(home, root, *, rollback=False):
     """Read only, including when diagnostics must retain uncertain ownership."""
     if not supervisor.enabled(home):
         return None
     check_compatible(home, root)
+    if rollback and not fenced(snapshot(home)):
+        raise ValueError("Rollback requires a project sleep fence.")
     try:
-        with dispatcher_lock(Path(home)):
-            inspect_idle(home, root, snapshot(home))
+        with dispatcher_lock(Path(home), create=not rollback):
+            if rollback:
+                inspect_idle(home, root, snapshot(home), native=False)
+            else:
+                inspect_idle(home, root, snapshot(home))
     except (ValueError, OSError, sqlite3.Error, ImportError) as error:
         return f"Project work not proven idle; sleep fence retained ({type(error).__name__})."
     return None

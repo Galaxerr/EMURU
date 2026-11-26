@@ -21,7 +21,7 @@ def qualify(home, root, repo, intents):
     def complete(body, provider, deadline):
         nonlocal review_count
 
-        assert provider == "approved"
+        assert provider == "groq"
         message = {"role": "assistant", "content": "done"}
         finish = "stop"
         messages = body["messages"]
@@ -108,7 +108,7 @@ def qualify(home, root, repo, intents):
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         }
 
-    passed = cycle(home, root, "approved", complete=complete)
+    passed = cycle(home, root, "groq", complete=complete)
     report = status(home, intents[0]["attempt"], 42, 7)
     assert passed, (report, calls)
     assert report["outcome"] == "completed", report
@@ -119,7 +119,7 @@ def qualify(home, root, repo, intents):
         == ["read_file", "read_file", "write_file", CHECK_TOOL, "final", "review"] * 2
     )
     failing = True
-    assert not cycle(home, root, "approved", complete=complete)
+    assert not cycle(home, root, "groq", complete=complete)
     failure = status(home, intents[1]["attempt"], 42, 7)
     assert failure["outcome"] == "failed", failure
     assert failure["check_history"][0]["exit"] == 1 and not failure["review_history"], (
@@ -186,7 +186,7 @@ def qualify_api(home, root, attempt):
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         }
 
-    passed = cycle(home, root, "approved", complete=complete)
+    passed = cycle(home, root, "groq", complete=complete)
     report = status(home, attempt, 42, 7)
     assert passed and report["outcome"] == "completed", report
     assert (Path(report["workspace"]) / "app.py").read_text() == code

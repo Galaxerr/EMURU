@@ -242,8 +242,8 @@ def require_native_evidence(grant, contracts, evidence):
 
 
 class Journal:
-    def __init__(self, home, engine):
-        self.home, self.engine = Path(home), engine
+    def __init__(self, home):
+        self.home = Path(home)
         self.native_run = None
 
     def binding(self, attempt):
@@ -271,7 +271,7 @@ class Journal:
             result = []
             for attempt in pending(records):
                 events = history(records, attempt)
-                if events[0]["engine"] != self.engine:
+                if events[0]["engine"] != NATIVE_ENGINE:
                     raise ValueError(
                         "Unresolved repository attempt belongs to another engine."
                     )
@@ -302,41 +302,23 @@ class Journal:
         return None
 
     @contextmanager
-    def effect(self, attempt, fingerprint, phase=None, *, resume=None, **fields):
-        with transaction(self.home, write=phase is not None) as (records, append):
+    def effect(self, attempt, fingerprint, *, claim=False, resume=None):
+        with transaction(self.home, write=claim) as (records, append):
             grant = authority.require_reservation(records, attempt, fingerprint)
             self.require_card(records, attempt, ready=resume == "ready")
-            if self.engine == NATIVE_ENGINE or phase in {"sending", "starting"}:
-                self.require_baseline(records, grant)
-            if phase == "claim":
+            self.require_baseline(records, grant)
+            if claim:
                 from emuru.projects.supervisor_scout import unresolved
 
                 if unresolved(records):
                     raise ValueError("Legacy project work remains active or uncertain.")
-                if fields.get("engine") != self.engine:
-                    raise ValueError(
-                        "Repository claim engine differs from enrolled engine."
-                    )
                 if resume:
                     events = history(records, attempt)
-                    if len(events) != 1 or events[0]["engine"] != self.engine:
+                    if len(events) != 1 or events[0]["engine"] != NATIVE_ENGINE:
                         raise ValueError("Repository claim cannot be resumed.")
-            else:
-                events = history(records, attempt)
-                if phase is not None and (
-                    not events or events[0]["engine"] != self.engine
-                ):
-                    raise ValueError("Repository effect has no launcher ownership.")
-            if phase is not None and resume is None:
-                append(attempt, fingerprint, phase, **fields)
+                else:
+                    append(attempt, fingerprint, "claim", engine=NATIVE_ENGINE)
             yield grant
-
-    def receipt(self, attempt, fingerprint, phase, **fields):
-        with transaction(self.home, write=True) as (records, append):
-            events = history(records, attempt)
-            if not events or events[0]["engine"] != self.engine:
-                raise ValueError("Repository stage has no launcher ownership.")
-            append(attempt, fingerprint, phase, **fields)
 
     def require_baseline(self, records, grant):
         from emuru.vault.mutations import directory
@@ -452,25 +434,20 @@ class Journal:
     def finish(self, attempt, fingerprint, outcome, evidence):
         with transaction(self.home, write=True) as (records, append):
             events = history(records, attempt)
-            if not events or events[0]["engine"] != self.engine:
-                raise ValueError("Repository result has no launcher ownership.")
-            if (outcome == "completed" or self.engine != NATIVE_ENGINE) and any(
-                r["kind"] == "repository-intent" and r["attempt"] == attempt
-                for r in records
-            ):
-                self.require_card(records, attempt)
+            if not events or events[0]["engine"] != NATIVE_ENGINE:
+                raise ValueError("Repository result has no native ownership.")
             if outcome == "completed":
+                self.require_card(records, attempt)
                 grant = authority.require_reservation(records, attempt, fingerprint)
                 self.require_baseline(records, grant)
                 contracts = authority.bound_checks(
                     self.home, authority._active(records, grant["repository"])
                 )
-                if self.engine == NATIVE_ENGINE:
-                    require_native_evidence(grant, contracts, evidence)
+                require_native_evidence(grant, contracts, evidence)
             evidence_id = self.store_evidence(attempt, evidence)
-            if outcome == "completed" and self.engine == NATIVE_ENGINE:
+            if outcome == "completed":
                 append(attempt, fingerprint, "native-verified", output=evidence_id)
-            elif self.engine == NATIVE_ENGINE:
+            else:
                 append(
                     attempt,
                     fingerprint,
@@ -478,15 +455,6 @@ class Journal:
                     output=evidence_id,
                     outcome=outcome,
                 )
-            else:
-                append(
-                    attempt,
-                    fingerprint,
-                    "finished",
-                    outcome=outcome,
-                    evidence=evidence_id,
-                )
-                return
 
     def reconcile(self, root, intent, fingerprint):
         from emuru.projects import board
