@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from emuru.projects import github_app
+from emuru.projects import github_app, publication_service
 from emuru.projects.github_app import QualificationError
 from emuru.projects.github_transport import ZERO
 from emuru.projects.repository_publication import Publisher
@@ -142,7 +142,9 @@ def test_push_and_pr_require_separate_approvals_and_reconcile_after_restart(setu
     assert endpoint.opened == 1
 
 
-@pytest.mark.parametrize("failure", [None, "persistence", "interruption"])
+@pytest.mark.parametrize(
+    "failure", [None, "persistence", "body_interruption", "diagnostic_interruption"]
+)
 def test_private_pr_diagnostics_preserve_claim_fencing(
     setup, monkeypatch, caplog, failure
 ):
@@ -174,13 +176,18 @@ def test_private_pr_diagnostics_preserve_claim_fencing(
         github_app.http.client, "HTTPSConnection", Mock(return_value=connection)
     )
     if failure == "persistence":
-        with closing(publisher.connect()) as db:
+        with publisher.connect_diagnostics() as db:
             db.execute("""
                 CREATE TRIGGER reject_diagnostic BEFORE INSERT ON private_pr_diagnostics
                 BEGIN SELECT RAISE(ABORT, 'diagnostic insert failed'); END
                 """)
-    if failure == "interruption":
-        connection.close.side_effect = KeyboardInterrupt
+    if failure == "body_interruption":
+        response.read.side_effect = KeyboardInterrupt
+    elif failure == "diagnostic_interruption":
+        monkeypatch.setattr(
+            publisher, "record_pr_diagnostic", Mock(side_effect=KeyboardInterrupt)
+        )
+    if failure in {"body_interruption", "diagnostic_interruption"}:
         with pytest.raises(KeyboardInterrupt):
             approve(publisher, preview, "request-4")
     else:
@@ -196,9 +203,13 @@ def test_private_pr_diagnostics_preserve_claim_fencing(
     with closing(restarted.connect()) as db:
         row, _ = restarted.row(preview["id"], db)
         assert row["approval_request"] == "request-4"
+        assert not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='private_pr_diagnostics'"
+        ).fetchone()
+    with restarted.connect_diagnostics() as db:
         rows = db.execute("SELECT messages FROM private_pr_diagnostics").fetchall()
     assert [json.loads(r[0]) for r in rows] == (
-        [] if failure == "persistence" else [[{"error_index": 0, "message": message}]]
+        [] if failure else [[{"error_index": 0, "message": message}]]
     )
     assert approve(restarted, preview, "request-5")["status"] == "uncertain"
     assert connection.getresponse.call_count == 1
@@ -217,15 +228,29 @@ def test_private_pr_diagnostics_are_bounded_and_expire_on_restart(setup):
         publisher.record_pr_diagnostic(
             str(index), [{"error_index": 0, "message": "fixture"}]
         )
-    with closing(publisher.connect()) as db:
+    with publisher.connect_diagnostics() as db:
         rows = db.execute("SELECT preview FROM private_pr_diagnostics").fetchall()
     assert len(rows) == MAX_PR_DIAGNOSTICS
     assert "0" not in {row[0] for row in rows}
     restarted = Publisher(state, endpoint, clock=lambda: now + PR_DIAGNOSTIC_TTL)
-    with closing(restarted.connect()) as db:
+    with restarted.connect_diagnostics() as db:
         assert (
             db.execute("SELECT count(*) FROM private_pr_diagnostics").fetchone()[0] == 0
         )
+
+
+def test_idle_publisher_prunes_private_diagnostics(monkeypatch):
+    connection = object()
+    listener = Mock()
+    publisher = Mock()
+    listener.accept.side_effect = [TimeoutError, (connection, None)]
+    monotonic = Mock(side_effect=[0, 0, 60])
+    monkeypatch.setattr(publication_service.time, "monotonic", monotonic)
+    assert (
+        next(publication_service.accept_connections(listener, publisher)) is connection
+    )
+    listener.settimeout.assert_called_once_with(60)
+    publisher.prune_pr_diagnostics.assert_called_once_with()
 
 
 @pytest.mark.parametrize("report_http", [True, False])

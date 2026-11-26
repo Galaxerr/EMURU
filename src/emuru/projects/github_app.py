@@ -34,7 +34,8 @@ MAX_PR_ERROR_BODY = 16 * 1024
 MAX_PR_MESSAGE_BYTES = 1024
 MAX_PR_MESSAGES = 4
 PR_CREDENTIAL_LIKE = re.compile(
-    r"https?://|\b(?:bearer|authorization|token|password|secret|credential|"
+    r"[a-z][a-z0-9+.-]*://|\b(?:bearer|authorization|x-auth|cookie|tokens?|passwords?|"
+    r"secrets?|credentials?|"
     r"api[-_ ]?key|private[-_ ]?key)\b|-----BEGIN|"
     r"\b(?:gh[opusr]_|github_pat_|sk[-_]|eyJ[A-Za-z0-9_-]*\.)|"
     r"\b[0-9]{6,}:[\w-]{10,}\b|[A-Za-z0-9_+/=-]{24,}",
@@ -163,7 +164,9 @@ def api(method, path, *, bearer=None, body=None, status=200):
         )
         if operation is not None:
             request_id = response.getheader("X-GitHub-Request-Id", "")
-            if not re.fullmatch(r"[0-9A-Fa-f:]{1,80}", request_id):
+            if (bearer and bearer in request_id) or not re.fullmatch(
+                r"[0-9A-Fa-f:]{1,80}", request_id
+            ):
                 request_id = None
             observer = publication_response.get()
             if observer is not None or response.status != status:
@@ -174,12 +177,15 @@ def api(method, path, *, bearer=None, body=None, status=200):
                     response.status,
                     request_id or "unknown",
                 )
-            if operation == "PR creation" and not 200 <= response.status < 300:
-                error, messages = pr_rejection(response, bearer)
-                if observer is not None:
-                    observer(operation, response.status, request_id, error, messages)
-            elif observer is not None:
+            if observer is not None:
                 observer(operation, response.status, request_id)
+            if (
+                observer is not None
+                and operation == "PR creation"
+                and not 200 <= response.status < 300
+            ):
+                error, messages = pr_rejection(response, bearer)
+                observer(operation, response.status, request_id, error, messages)
         if (
             response.status == 422
             and method == "POST"

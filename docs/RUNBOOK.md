@@ -138,15 +138,15 @@ directory read-only. Preserve the private publication state across restart.
    Status polling performs remote reads and never repeats the write.
 
 GitHub PR validation text is untrusted. The publisher keeps eligible messages
-in `private_pr_diagnostics` in the publisher-only `publication.sqlite`.
+in `private_pr_diagnostics` in the publisher-only `private-pr-diagnostics.sqlite`.
 The Telegram socket and ordinary logs expose only sanitized receipt fields.
 The publisher reads up to 16 KiB of the error body and retains up to four
 messages of 1 KiB each. It omits messages matching the active bearer or
 credential-like patterns and strips control characters. These filters are
 heuristic, so operators must treat the private table as sensitive. Inspect it
 through a read-only SQLite connection under the publisher identity, using the
-exact preview digest. Do not export the publisher database as release evidence
-or include this table in routine backups. The publisher keeps at most 64
+exact preview digest. Keep this separate database out of release evidence
+and routine backups. The publisher keeps at most 64
 records and prunes records after seven days at startup and during operation.
 Diagnostic cleanup and the record limit never remove approval or HTTP receipts.
 

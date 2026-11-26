@@ -5,7 +5,7 @@ import logging
 import re
 import sqlite3
 import time
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 
 from emuru.projects import github_app
 from emuru.projects.scout import (
@@ -84,6 +84,7 @@ def validate_binding(binding):
 class Publisher:
     def __init__(self, directory, remote, *, clock=time.time):
         self.path = directory / "publication.sqlite"
+        self.diagnostics_path = directory / "private-pr-diagnostics.sqlite"
         self.remote = remote
         self.clock = clock
         with closing(self.connect()) as db:
@@ -110,24 +111,35 @@ class Publisher:
                     preview TEXT PRIMARY KEY, error TEXT NOT NULL
                 )
             """)
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS private_pr_diagnostics (
-                    preview TEXT PRIMARY KEY, retained_at INTEGER NOT NULL,
-                    messages TEXT NOT NULL
-                )
-            """)
             self.discard_expired_payloads(db)
         self.prune_pr_diagnostics()
 
     def prune_pr_diagnostics(self):
+        if not self.diagnostics_path.exists():
+            return
         try:
-            with closing(self.connect()) as db:
+            with self.connect_diagnostics() as db:
                 db.execute(
                     "DELETE FROM private_pr_diagnostics WHERE retained_at <= ?",
                     (int(self.clock()) - PR_DIAGNOSTIC_TTL,),
                 )
         except sqlite3.Error:
             logging.getLogger(__name__).warning("Private PR diagnostic cleanup failed.")
+
+    @contextmanager
+    def connect_diagnostics(self):
+        with closing(
+            sqlite3.connect(self.diagnostics_path, isolation_level=None)
+        ) as db:
+            db.execute("PRAGMA max_page_count=256")
+            db.execute("PRAGMA secure_delete=ON")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS private_pr_diagnostics (
+                    preview TEXT PRIMARY KEY, retained_at INTEGER NOT NULL,
+                    messages TEXT NOT NULL
+                )
+            """)
+            yield db
 
     def discard_expired_payloads(self, db):
         db.execute(
@@ -344,26 +356,31 @@ class Publisher:
     ):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            if error is None:
+                db.execute(
+                    """
+                    INSERT INTO http_receipts VALUES (?, ?, ?, ?)
+                    ON CONFLICT(preview) DO UPDATE SET status=excluded.status,
+                        request_id=excluded.request_id WHERE http_receipts.status=0
+                    """,
+                    (identifier, operation, status, request_id),
+                )
+                return
             saved = db.execute(
                 """
-                INSERT INTO http_receipts VALUES (?, ?, ?, ?)
-                ON CONFLICT(preview) DO UPDATE SET status=excluded.status,
-                    request_id=excluded.request_id WHERE http_receipts.status=0
+                INSERT OR IGNORE INTO http_receipt_errors
+                SELECT preview, ? FROM http_receipts
+                WHERE preview=? AND operation=? AND status=? AND request_id IS ?
                 """,
-                (identifier, operation, status, request_id),
+                (json.dumps(error), identifier, operation, status, request_id),
             )
-            if saved.rowcount and error is not None:
-                db.execute(
-                    "INSERT INTO http_receipt_errors VALUES (?, ?)",
-                    (identifier, json.dumps(error)),
-                )
         # Diagnostic failures must leave the HTTP receipt and consumed claim intact.
         if saved.rowcount and messages:
             self.record_pr_diagnostic(identifier, messages)
 
     def record_pr_diagnostic(self, identifier, messages):
         try:
-            with closing(self.connect()) as db, db:
+            with self.connect_diagnostics() as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute(
                     "INSERT INTO private_pr_diagnostics VALUES (?, ?, ?)",

@@ -330,7 +330,7 @@ def test_pr_failure_logs_status_and_request_id_only(monkeypatch, caplog):
         check.api("POST", "/repos/Galaxerr/project/pulls", bearer=secret, status=201)
     assert "HTTP 422 (request ABCD:12FF)" in caplog.text
     assert secret not in caplog.text
-    response.read.assert_called_once_with(check.MAX_PR_ERROR_BODY + 1)
+    response.read.assert_not_called()
 
 
 def test_signer_signs_rs256_and_refuses_symlink(tmp_path, monkeypatch):
