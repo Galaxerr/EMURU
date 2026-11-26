@@ -5,6 +5,7 @@ import base64
 import grp
 import http.client
 import json
+import logging
 import os
 import pwd
 import re
@@ -140,6 +141,15 @@ def api(method, path, *, bearer=None, body=None, status=200):
             method, path, json.dumps(body) if body is not None else None, headers
         )
         response = connection.getresponse()
+        if method == "POST" and path.endswith("/pulls") and response.status != status:
+            request_id = response.getheader("X-GitHub-Request-Id", "")
+            logging.getLogger(__name__).warning(
+                "GitHub PR creation returned HTTP %d (request %s)",
+                response.status,
+                request_id
+                if re.fullmatch(r"[0-9A-Fa-f:]{1,80}", request_id)
+                else "unknown",
+            )
         if (
             response.status == 422
             and method == "POST"

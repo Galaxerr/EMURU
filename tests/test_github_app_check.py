@@ -267,6 +267,22 @@ def test_token_rejection_never_echoes_github_error_body(monkeypatch):
     assert secret not in str(exc.value)
 
 
+def test_pr_failure_logs_status_and_request_id_only(monkeypatch, caplog):
+    connection = Mock()
+    response = connection.getresponse.return_value
+    response.status = 422
+    response.getheader.return_value = "ABCD:12FF"
+    secret = secrets.token_urlsafe()
+    monkeypatch.setattr(
+        check.http.client, "HTTPSConnection", Mock(return_value=connection)
+    )
+    with pytest.raises(check.QualificationError, match="HTTP 422"):
+        check.api("POST", "/repos/Galaxerr/project/pulls", bearer=secret, status=201)
+    assert "HTTP 422 (request ABCD:12FF)" in caplog.text
+    assert secret not in caplog.text
+    response.read.assert_not_called()
+
+
 def test_signer_signs_rs256_and_refuses_symlink(tmp_path, monkeypatch):
     parent = tmp_path / "emuru"
     parent.mkdir(mode=0o755)
