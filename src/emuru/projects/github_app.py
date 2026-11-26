@@ -163,7 +163,11 @@ def api(method, path, *, bearer=None, body=None, status=200):
                     response.status,
                     request_id or "unknown",
                 )
-            if observer is not None:
+            if operation == "PR creation" and not 200 <= response.status < 300:
+                error = pr_rejection(response)
+                if observer is not None:
+                    observer(operation, response.status, request_id, error)
+            elif observer is not None:
                 observer(operation, response.status, request_id)
         if (
             response.status == 422
@@ -181,6 +185,65 @@ def api(method, path, *, bearer=None, body=None, status=200):
         return json.loads(data) if data else {}
     finally:
         connection.close()
+
+
+def pr_rejection(response):
+    try:
+        data = response.read(MAX_RESPONSE + 1)
+    except (OSError, http.client.HTTPException):
+        return {"body": "unreadable"}
+    if len(data) > MAX_RESPONSE:
+        return {"body": "oversized"}
+    try:
+        error = json.loads(data)
+    except (ValueError, RecursionError):
+        return {"body": "non-json"}
+    if not isinstance(error, dict):
+        return {"body": "unexpected-json"}
+
+    # Reflected request content must never enter durable receipts or owner chat.
+    safe_values = {
+        "message": ("Validation Failed", "Forbidden", "Not Found", "Bad Request"),
+        "resource": ("PullRequest", "Issue", "Repository"),
+        "field": (
+            "head",
+            "head_repo",
+            "base",
+            "title",
+            "body",
+            "draft",
+            "maintainer_can_modify",
+        ),
+        "code": (
+            "missing",
+            "missing_field",
+            "invalid",
+            "already_exists",
+            "unprocessable",
+            "custom",
+        ),
+        "documentation_url": (
+            "https://docs.github.com/rest/pulls/pulls#create-a-pull-request",
+            "https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request",
+            "https://docs.github.com/rest",
+        ),
+    }
+    details = {
+        key: error[key] if error[key] in safe_values[key] else "[redacted]"
+        for key in ("message", "documentation_url")
+        if isinstance(error.get(key), str)
+    }
+    if isinstance(errors := error.get("errors"), list):
+        details["errors"] = [
+            {
+                key: row[key] if row[key] in safe_values[key] else "[redacted]"
+                for key in ("resource", "field", "code", "message")
+                if isinstance(row.get(key), str)
+            }
+            for row in errors[:16]
+            if isinstance(row, dict)
+        ]
+    return details or {"body": "unrecognized-json"}
 
 
 def token_rejection(raw):

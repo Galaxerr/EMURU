@@ -273,6 +273,7 @@ def test_pr_failure_logs_status_and_request_id_only(monkeypatch, caplog):
     response.status = 422
     response.getheader.return_value = "ABCD:12FF"
     secret = secrets.token_urlsafe()
+    response.read.return_value = json.dumps({"message": secret}).encode()
     monkeypatch.setattr(
         check.http.client, "HTTPSConnection", Mock(return_value=connection)
     )
@@ -280,7 +281,7 @@ def test_pr_failure_logs_status_and_request_id_only(monkeypatch, caplog):
         check.api("POST", "/repos/Galaxerr/project/pulls", bearer=secret, status=201)
     assert "HTTP 422 (request ABCD:12FF)" in caplog.text
     assert secret not in caplog.text
-    response.read.assert_not_called()
+    response.read.assert_called_once_with(check.MAX_RESPONSE + 1)
 
 
 def test_signer_signs_rs256_and_refuses_symlink(tmp_path, monkeypatch):

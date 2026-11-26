@@ -1,12 +1,15 @@
 """Disposable publisher transport and durable approval tests."""
 
+import json
 import sqlite3
 import time
 from contextlib import closing
+from unittest.mock import Mock
 
 import pytest
 
-from emuru.projects.github_app import QualificationError, publication_response
+from emuru.projects import github_app
+from emuru.projects.github_app import QualificationError
 from emuru.projects.github_transport import ZERO
 from emuru.projects.repository_publication import Publisher
 
@@ -64,7 +67,7 @@ class Endpoint:
         claim()
         if self.rejected:
             if self.report_http:
-                publication_response.get()("PR creation", 422, "ABCD:12FF")
+                github_app.api("POST", "/repos/Galaxerr/project/pulls", status=201)
             raise QualificationError("Fixture PR rejected.")
         self.opened += 1
         if self.lost:
@@ -141,7 +144,7 @@ def test_push_and_pr_require_separate_approvals_and_reconcile_after_restart(setu
 
 @pytest.mark.parametrize("report_http", [True, False])
 def test_pr_recovery_keeps_original_claim_and_requires_fresh_approval(
-    setup, report_http
+    setup, report_http, monkeypatch
 ):
     publisher, endpoint, state = setup
     push = push_preview(publisher)
@@ -156,10 +159,56 @@ def test_pr_recovery_keeps_original_claim_and_requires_fresh_approval(
     original = publisher.preview(BINDING, target, {}, "request-3")
     endpoint.rejected = True
     endpoint.report_http = report_http
+    diagnostic = {
+        "message": "Validation Failed",
+        "errors": [
+            {
+                "resource": "PullRequest",
+                "field": "head",
+                "code": "invalid",
+                "message": "[redacted]",
+            }
+        ],
+        "documentation_url": "https://docs.github.com/rest/pulls/pulls#create-a-pull-request",
+    }
+    connection = Mock()
+    response = connection.getresponse.return_value
+    response.status = 422
+    response.getheader.return_value = "ABCD:12FF"
+    reflected = {"errors": [diagnostic["errors"][0] | {"message": "reflected secret"}]}
+    response.read.return_value = json.dumps(diagnostic | reflected).encode()
+    receipts_at_close = []
+
+    def read_receipt_before_close():
+        with closing(sqlite3.connect(publisher.path)) as db:
+            receipts_at_close.extend(
+                db.execute(
+                    """
+                    SELECT status, request_id, error FROM http_receipts
+                    JOIN http_receipt_errors USING (preview) WHERE preview=?
+                    """,
+                    (original["id"],),
+                )
+            )
+
+    connection.close.side_effect = read_receipt_before_close
+    monkeypatch.setattr(
+        github_app.http.client, "HTTPSConnection", Mock(return_value=connection)
+    )
     assert approve(publisher, original, "request-4")["status"] == "uncertain"
+    assert connection.close.call_count == int(report_http)
+    assert [
+        (status, request_id, json.loads(error))
+        for status, request_id, error in receipts_at_close
+    ] == ([(422, "ABCD:12FF", diagnostic)] if report_http else [])
     restarted = Publisher(state, endpoint, clock=lambda: original["issued"] + 601)
     assert restarted.status(original["id"], 12, 34)["http"] == (
-        {"operation": "PR creation", "status": 422, "request_id": "ABCD:12FF"}
+        {
+            "operation": "PR creation",
+            "status": 422,
+            "request_id": "ABCD:12FF",
+            "error": diagnostic,
+        }
         if report_http
         else None
     )
@@ -469,7 +518,6 @@ def test_pr_transport_requires_locked_exact_head_and_reconciles_exact_actor(
         "base": "main",
         "title": "Reviewed fix",
         "body": "exact\nbody",
-        "maintainer_can_modify": False,
     }
     row = {
         "id": 100,

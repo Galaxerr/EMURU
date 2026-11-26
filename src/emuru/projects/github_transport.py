@@ -334,7 +334,6 @@ class GitHub:
                     "base": effect["base"],
                     "title": effect["title"],
                     "body": effect["body"],
-                    "maintainer_can_modify": False,
                 },
             )
             app.require(

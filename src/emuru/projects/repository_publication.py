@@ -100,6 +100,11 @@ class Publisher:
                     status INTEGER NOT NULL, request_id TEXT
                 )
             """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS http_receipt_errors (
+                    preview TEXT PRIMARY KEY, error TEXT NOT NULL
+                )
+            """)
             self.discard_expired_payloads(db)
 
     def discard_expired_payloads(self, db):
@@ -146,8 +151,10 @@ class Publisher:
             row = db.execute(
                 """
                 SELECT previews.*, http_receipts.operation AS http_operation,
-                       http_receipts.status AS http_status, http_receipts.request_id
+                       http_receipts.status AS http_status, http_receipts.request_id,
+                       http_receipt_errors.error AS http_error
                 FROM previews LEFT JOIN http_receipts ON previews.id=http_receipts.preview
+                LEFT JOIN http_receipt_errors ON previews.id=http_receipt_errors.preview
                 WHERE previews.id=?
                 """,
                 (identifier,),
@@ -292,9 +299,10 @@ class Publisher:
         require(not used, "A recovery approval was already consumed.")
         self.remote_call(self.remote.require_no_pr, original)
 
-    def record_http(self, identifier, operation, status, request_id):
-        with closing(self.connect()) as db:
-            db.execute(
+    def record_http(self, identifier, operation, status, request_id, error=None):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            saved = db.execute(
                 """
                 INSERT INTO http_receipts VALUES (?, ?, ?, ?)
                 ON CONFLICT(preview) DO UPDATE SET status=excluded.status,
@@ -302,6 +310,11 @@ class Publisher:
                 """,
                 (identifier, operation, status, request_id),
             )
+            if saved.rowcount and error is not None:
+                db.execute(
+                    "INSERT INTO http_receipt_errors VALUES (?, ?)",
+                    (identifier, json.dumps(error)),
+                )
 
     def approve(
         self, identifier, binding, request, *, ci_disabled, head_locked, guard=None
@@ -464,6 +477,11 @@ class Publisher:
                 "operation": row["http_operation"],
                 "status": row["http_status"],
                 "request_id": row["request_id"],
+                **(
+                    {"error": json.loads(row["http_error"])}
+                    if row["http_error"]
+                    else {}
+                ),
             }
             if row["http_status"]
             else None,
