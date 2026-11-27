@@ -2370,3 +2370,116 @@ def test_conversational_repository_preview_requires_separate_clean_owner_approva
         )
 
     asyncio.run(asyncio.wait_for(check(), 5))
+
+
+@pytest.mark.parametrize("note", ["project", "decline", "ordinary", "edit", "failed"])
+def test_repository_offer_follows_only_a_saved_new_project_note(
+    boundary, tmp_path, monkeypatch, note
+):
+    from vault_helpers import create_vault
+
+    from emuru.vault import mutations
+
+    b = boundary
+    home = tmp_path / "profile"
+    home.mkdir(mode=0o700)
+    vault = create_vault(tmp_path)
+    for name, value in {
+        "mutation-policy.json": {
+            "enabled": True,
+            "roots": ["10_Projects"],
+            "vault_path": str(vault),
+        },
+        "vault-target.json": {"mode": "real", "vault_path": str(vault)},
+    }.items():
+        record = home / name
+        record.write_text(json.dumps(value))
+        record.chmod(0o600)
+    b.execution.mutation_target = (home, vault)
+    monkeypatch.setenv("EMURU_REPOSITORY_CREATION", "1")
+    path = "10_Projects/Lantern.md"
+    if note == "edit":
+        (vault / path).write_text("# Existing Lantern\n")
+    preview = None
+
+    async def model(payload, session):
+        nonlocal preview
+        preview = mutations.propose_note(
+            home,
+            vault,
+            path,
+            content="# Lantern\nPrivate note contents.\n",
+            expected_revision=mutations._hash((vault / path).read_bytes())
+            if note == "edit"
+            else None,
+            anchor="# Existing Lantern\n" if note == "edit" else None,
+            replacement="# Lantern\nPrivate note contents.\n"
+            if note == "edit"
+            else None,
+            authenticated_id=mutations.authenticated_request(home, vault),
+        )
+        return TurnResult(True)
+
+    async def operator(operation, identity, writers_paused, approval_digest):
+        if note == "failed":
+            raise ValueError("Fixture save refused.")
+        return mutations.apply_proposal(
+            home,
+            vault,
+            identity,
+            approval_digest,
+            writers_paused=writers_paused,
+            owner=42,
+            bot=7,
+            application_request=mutations.authenticated_request(home, vault),
+        )
+
+    monkeypatch.setattr(b.execution, "_execute_native", model)
+    monkeypatch.setattr(b.execution, "_operator", operator)
+
+    async def request(uid, text):
+        payload = raw(uid, text)
+        payload["message"]["message_id"] += 1000
+        b.bot.batch = [b.Update(payload)]
+        await b.bot.get_updates()
+        assert await b.bridge.once()
+
+    def offers():
+        return [
+            data["text"]
+            for endpoint, data in b.network
+            if endpoint == "sendMessage"
+            and "prepare a GitHub repository" in data["text"]
+        ]
+
+    async def check():
+        await request(
+            1,
+            "Create a note for Lantern."
+            if note == "ordinary"
+            else "Create a project note for Lantern.",
+        )
+        assert not offers()
+        apply = f"/apply {preview['proposal_id']} writers-paused"
+        await request(2, apply)
+        if note == "failed":
+            assert not (vault / path).exists()
+        else:
+            assert "Private note contents." in (vault / path).read_text()
+        if note not in {"project", "decline"}:
+            assert not offers()
+            return
+        assert len(offers()) == 1 and "Private note contents." not in offers()[0]
+        await request(3, apply)
+        assert len(offers()) == 1
+        if note == "decline":
+            await request(4, "/reject")
+            assert b.network[-1][1]["text"] == "Repository action declined."
+            assert (vault / path).exists()
+            return
+        await request(4, "/accept")
+        assert "Create Galaxerr/lantern on GitHub?" in b.network[-1][1]["text"]
+        await request(5, "No")
+        assert (vault / path).exists()
+
+    asyncio.run(asyncio.wait_for(check(), 10))

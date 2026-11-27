@@ -104,6 +104,10 @@ ask «Create a repository called Lantern» and check the owner, name, visibility
 and README initialization before accepting. Use the Accept button, `/accept`,
 or an explicit reply such as «I approve».
 
+An explicit request such as «Create a project note for Lantern» can also start
+the flow. Once the new note is saved, accepting its repository offer opens a
+separate creation preview. Declining either prompt leaves the note saved.
+
 If the new repository requires selection, select it in the App's GitHub
 installation settings and check `/project repository-created Lantern`. The
 publisher verifies access against the numeric repository ID from the creation

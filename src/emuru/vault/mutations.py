@@ -391,6 +391,9 @@ def journal(home: Path, *, capture_upgrade=False):
                         owner TEXT NOT NULL, bot TEXT NOT NULL, vault TEXT NOT NULL,
                         update_id TEXT NOT NULL, request_id TEXT NOT NULL REFERENCES owner_requests(id),
                         PRIMARY KEY(owner,bot,vault,update_id));
+                    CREATE TABLE IF NOT EXISTS project_note_requests (
+                        request_id TEXT PRIMARY KEY REFERENCES owner_requests(id),
+                        repository_name TEXT NOT NULL);
                     CREATE TABLE IF NOT EXISTS proposal_bindings (
                         proposal_id TEXT PRIMARY KEY REFERENCES proposals(id),
                         request_id TEXT NOT NULL REFERENCES owner_requests(id),
@@ -817,6 +820,34 @@ def application_outcomes(home, vault_root, owner, bot, update_id):
             (str(owner), str(bot), os.path.abspath(vault_root), str(update_id)),
         ).fetchall()
         return [_receipt(db, row[0]) for row in identities]
+
+
+def record_project_note_request(home, request, repository_name):
+    with journal(home) as db:
+        db.execute(
+            "INSERT OR IGNORE INTO project_note_requests VALUES (?, ?)",
+            (request, repository_name),
+        )
+        db.commit()
+
+
+def saved_project_note(home, vault_root, owner, bot, update):
+    with journal(home) as db:
+        return db.execute(
+            """
+            SELECT n.request_id, n.repository_name
+            FROM request_updates u
+            JOIN application_requests a ON a.request_id=u.request_id
+            JOIN receipts r ON r.proposal_id=a.proposal_id
+            JOIN proposals p ON p.id=a.proposal_id
+            JOIN proposal_bindings b ON b.proposal_id=p.id
+            JOIN project_note_requests n ON n.request_id=b.request_id
+            WHERE u.owner=? AND u.bot=? AND u.vault=? AND u.update_id=?
+            AND r.outcome IN ('applied', 'index_pending') AND r.before_hash IS NULL
+            AND p.target GLOB '10_Projects/*.md'
+            """,
+            (str(owner), str(bot), os.path.abspath(vault_root), str(update)),
+        ).fetchone()
 
 
 def owner_preview(home, vault_root, identity, owner, bot):

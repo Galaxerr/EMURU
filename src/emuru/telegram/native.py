@@ -565,7 +565,11 @@ class NativeTelegram:
         text = payload["message"]["text"]
         if queue_module.project_control(text):
             return await self.project_control(payload)
-        from emuru.telegram.repository_conversation import handle
+        from emuru.telegram.repository_conversation import (
+            handle,
+            offer_saved_project,
+            project_note_name,
+        )
 
         if await handle(self, payload, session_key):
             return TurnResult(True)
@@ -685,6 +689,14 @@ class NativeTelegram:
         mutations.activate_request(home, identity, self.queue.path, bot, uid)
         try:
             mutations.authenticated_request(home, vault)
+            if (
+                not repeated
+                and not command.startswith("/")
+                and os.environ.get("EMURU_REPOSITORY_CREATION") == "1"
+                and (name := project_note_name(text))
+                and self.queue.repository_receipt(bot, uid)
+            ):
+                mutations.record_project_note_request(home, identity, name)
             if command == "/project":
                 from emuru.projects.board import project_command
 
@@ -850,6 +862,9 @@ class NativeTelegram:
                                         await self._app.bot.send_message(
                                             chat_id=owner, text=part
                                         )
+                                    await offer_saved_project(
+                                        self, home, vault, owner, bot, uid
+                                    )
                     except (ValueError, OSError) as error:
                         result = str(error)
                     await self._app.bot.send_message(chat_id=owner, text=result)
@@ -1038,6 +1053,16 @@ class NativeTelegram:
                         text = f"Repository preview for request {uid} is awaiting confirmation. Recover it with /project repository-status {uid}."
         with self._turn_scope(uid, notice=True):
             await self._app.bot.send_message(chat_id=self.queue.owner_id, text=text)
+            if status is None and self.mutation_target is not None and outcomes:
+                from emuru.telegram.repository_conversation import offer_saved_project
+
+                await offer_saved_project(
+                    self,
+                    *self.mutation_target,
+                    self.queue.owner_id,
+                    self.identity()[0],
+                    uid,
+                )
 
     def inference_permitted(self, agent):
         turn = self._current.get()

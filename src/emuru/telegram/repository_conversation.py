@@ -18,6 +18,17 @@ CREATE = re.compile(
     r"(?:(?:called|named)\s+)?(?P<name>[a-z0-9._-]{1,100}?)[.!?]?",
     re.IGNORECASE,
 )
+PROJECT_NOTE = re.compile(
+    r"(?:please\s+)?(?:(?:can|could|would) you\s+)?"
+    r"(?:create|save|write|make)\s+(?:a\s+)?(?:new\s+)?"
+    r"project note\s+(?:for|called|named|titled)\s+([^\r\n]{1,100})",
+    re.IGNORECASE,
+)
+
+
+def project_note_name(text):
+    match = PROJECT_NOTE.fullmatch(text.strip())
+    return re.sub(r"[^a-z0-9]+", "-", match[1].casefold()).strip("-") if match else ""
 
 
 def creation_request(text):
@@ -110,6 +121,28 @@ async def preview_creation(execution, bot, update, target):
         f"Visibility: {visibility}. GitHub will initialize a README.\n"
         "Accept here, send /accept, or say “I approve” within five minutes.",
     )
+
+
+async def offer_saved_project(execution, home, vault, owner, bot, update):
+    if os.environ.get("EMURU_REPOSITORY_CREATION") != "1":
+        return
+    saved = mutations.saved_project_note(home, vault, owner, bot, update)
+    if saved is not None:
+        request, name = saved
+        row = prepare(
+            execution.queue,
+            bot,
+            update,
+            "note-offer",
+            {"name": name, "private": True},
+            source=f"note-offer:{request}",
+        )
+        await present(
+            execution,
+            row,
+            "Project note saved. Would you like to prepare a GitHub repository preview? "
+            "Accept here, send /accept, or say “I approve” within five minutes.",
+        )
 
 
 def creation_report(result):
@@ -255,6 +288,9 @@ async def handle(execution, payload, session_key):
                 result = "Repository action declined."
             elif not creation_enabled:
                 result = "GitHub repository creation is disabled."
+            elif row["kind"] == "note-offer":
+                await preview_creation(execution, bot, uid, json.loads(row["payload"]))
+                return True
             else:
 
                 def still_confirmed():
