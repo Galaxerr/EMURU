@@ -780,3 +780,18 @@ def test_rollback_refuses_retired_repository_writers(managed, monkeypatch, route
     with pytest.raises(ValueError, match="retired coder launcher"):
         module["prepare_update"]([], {"EMURU_PROFILE": str(home)}, identity)
     assert files(home) == before
+
+
+def test_previous_mutation_schema_accepts_additive_project_note_journal(managed):
+    from emuru.vault.mutations import journal
+
+    home, _ = managed
+    with journal(home) as db:
+        db.execute("DROP TABLE project_note_requests")
+        db.commit()
+    before = files(home)
+    deployment.sync_profile(ROOT, home, apply=True)
+    assert files(home) == before
+    with journal(home) as db:
+        assert db.execute("SELECT * FROM project_note_requests").fetchall() == []
+    deployment.check_state(home)

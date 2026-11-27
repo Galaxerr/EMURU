@@ -190,6 +190,13 @@ def check_state(home, *, allow_proposal_upgrade=False, target_root=None):
                 pass
             actual = _schema(journal)
             expected = _schema(reference / "emuru-mutations/mutations.sqlite")
+            # The journal opens this additive table lazily. Compare any existing
+            # definition exactly and allow a pre-conversation journal without it.
+            note_table = next(
+                row for row in expected[1] if row[1] == "project_note_requests"
+            )
+            actual = (actual[0], [row for row in actual[1] if row != note_table])
+            expected = (expected[0], [row for row in expected[1] if row != note_table])
             if actual != expected:
                 legacy = (
                     expected[0],
