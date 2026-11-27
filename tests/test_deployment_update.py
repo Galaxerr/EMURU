@@ -227,6 +227,7 @@ def test_stopped_previous_queue_preserves_receipts_and_creates_no_authority(mana
     settings = load_telegram_settings(ROOT / "infra/hermes/telegram-settings.json")
     queue = TelegramQueue(path, settings, 42)
     queue.db.execute("DROP TABLE repository_origins")
+    queue.db.execute("DROP TABLE repository_prompts")
     queue.db.execute(
         "INSERT INTO updates (bot_id, update_id, user_id, chat_id, message_id, "
         "message_date, received_at, state) VALUES (7, 99, 42, 42, 99, 1, 1, 'completed')"

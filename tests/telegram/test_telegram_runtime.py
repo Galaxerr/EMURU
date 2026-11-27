@@ -69,11 +69,15 @@ def boundary(tmp_path, policy, runtime, monkeypatch):
             if text.startswith(("I can’t reach", "I couldn’t finish")):
                 reports.append(1)
             api_kwargs = kwargs.pop("api_kwargs", None)
-            return await self._post(
+            result = await self._post(
                 "sendMessage",
                 {"chat_id": chat_id, "text": text, **kwargs},
                 api_kwargs=api_kwargs,
             )
+            buttons = (kwargs.get("reply_markup") or {}).get("inline_keyboard", [])
+            if buttons and buttons[0][0]["callback_data"].startswith("emuru:repo:"):
+                return NS(message_id=500)
+            return result
 
         async def send_document(self, chat_id, document, **kwargs):
             return await self._post(
@@ -2283,3 +2287,86 @@ def test_repository_patch_guard_checks_effective_recipient(boundary):
 
     asyncio.run(send())
     assert not boundary.network
+
+
+@pytest.mark.parametrize(
+    "approval", ["button", "/accept", "I approve", "decline", "expired"]
+)
+def test_conversational_repository_preview_requires_separate_clean_owner_approval(
+    boundary, monkeypatch, approval
+):
+    from telegram_helpers import callback_update
+
+    from emuru.projects import publication_service
+
+    b = boundary
+    calls = []
+    monkeypatch.setenv("EMURU_REPOSITORY_CREATION", "1")
+
+    def publisher(message, *, guard):
+        guard()
+        calls.append(message)
+        return {
+            "status": "created",
+            "repository": "Galaxerr/Lantern",
+            "repository_id": 1234,
+        }
+
+    monkeypatch.setattr(publication_service, "call", publisher)
+
+    async def request(payload):
+        if "message" in payload:
+            payload["message"]["message_id"] += 1000
+        b.bot.batch = [NS(to_json=lambda: json.dumps(payload))]
+        await b.bot.get_updates()
+        if b.queue.status().get("queued"):
+            assert await b.bridge.once()
+
+    async def check():
+        await request(raw(1, "Create a public repository called Obsolete."))
+        obsolete = b.network[-1][1]["reply_markup"]["inline_keyboard"][0][0][
+            "callback_data"
+        ]
+        await request(raw(2, "Create a repository called Lantern."))
+        preview = b.network[-1][1]
+        assert "Galaxerr/Lantern" in preview["text"]
+        assert "private" in preview["text"] and "README" in preview["text"]
+        button = preview["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        assert calls == []
+
+        stale = callback_update(3, "", "")
+        stale["callback_query"]["data"] = obsolete
+        await request(stale)
+        assert calls == []
+
+        forwarded = raw(4, "/accept")
+        forwarded["message"]["forward_origin"] = {"type": "user"}
+        await request(forwarded)
+        await request(raw(5, "/accept", owner_id=77))
+        assert calls == []
+
+        if approval == "button":
+            accepted = callback_update(6, "", "")
+            accepted["callback_query"]["data"] = button
+        elif approval == "expired":
+            b.queue.clock = lambda: 100301
+            accepted = raw(6, "/accept", date=100301)
+        else:
+            accepted = raw(6, "No" if approval == "decline" else approval)
+        await request(accepted)
+        await request(accepted)
+        if approval in {"decline", "expired"}:
+            assert calls == []
+            return
+        assert len(calls) == 1
+        assert calls[0] == {
+            "kind": "create",
+            "name": "Lantern",
+            "private": True,
+            "identifier": button.split(":")[-1],
+        }
+        assert any(
+            "repository ID 1234" in data.get("text", "") for _, data in b.network
+        )
+
+    asyncio.run(asyncio.wait_for(check(), 5))

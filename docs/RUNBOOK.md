@@ -94,7 +94,22 @@ name and numeric repository ID with `EMURU_PUBLICATION_REPOSITORY`,
 `EMURU_PUBLICATION_GITHUB_REPOSITORY` and
 `EMURU_PUBLICATION_GITHUB_REPOSITORY_ID`. The App, selected installation,
 account and bot identities are pinned by the publisher. The owner creates any
-new remote and confirms its selected installation separately in GitHub.
+new remote manually unless conversational creation is enabled.
+
+Set `EMURU_REPOSITORY_CREATION=1` for conversational creation. The pinned
+personal App installation needs Repository creation (write) in addition to
+Contents and Metadata. The publisher requests a separate creation token
+without Contents access and revokes it after use. In the private owner chat,
+ask «Create a repository called Lantern» and check the owner, name, visibility
+and README initialization before accepting. Use the Accept button, `/accept`,
+or an explicit reply such as «I approve».
+
+If the new repository requires selection, select it in the App's GitHub
+installation settings and check `/project repository-created Lantern`. The
+publisher verifies access against the numeric repository ID from the creation
+response. Local coding enrollment and publisher configuration still require
+their own authorization. If creation is unconfirmed, preserve the publisher
+database. A same-name repository alone cannot establish who created it.
 
 Prepare three dedicated host directories outside the source, vault and owner
 mounts. Configure `EMURU_PUBLICATION_SOCKET_DIR` with owner UID 20002, the

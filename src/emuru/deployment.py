@@ -149,11 +149,14 @@ def check_state(home, *, allow_proposal_upgrade=False, target_root=None):
             baseline = TelegramQueue(reference, settings, 1)
             baseline.close()
             version, entries = _schema(reference)
-            previous = (
-                version,
-                [row for row in entries if row[1] != "repository_origins"],
-            )
-            if _schema(queue) not in ((version, entries), previous):
+            previous = [
+                (version, [row for row in entries if row[1] not in omitted])
+                for omitted in (
+                    {"repository_prompts"},
+                    {"repository_prompts", "repository_origins"},
+                )
+            ]
+            if _schema(queue) not in ((version, entries), *previous):
                 raise ValueError("Queue migration requires explicit approval")
     journal = home / "emuru-mutations/mutations.sqlite"
     if journal.exists():

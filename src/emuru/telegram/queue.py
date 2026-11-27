@@ -318,6 +318,7 @@ def load_telegram_settings(path: Path) -> dict:
             "new",
             "stop",
             "apply",
+            "accept",
             "cancel",
             "reject",
             "propose-new",
@@ -360,11 +361,11 @@ def admit_update(update, owner_id, settings, now, bot_username="", bot_id=None):
             return None
         message, sender = query.get("message"), query.get("from")
         author = message.get("from") if isinstance(message, dict) else None
-        action = re.fullmatch(
-            r"emuru:([ar]):([0-9a-f]{32}):([0-9a-f]{16})", str(query.get("data", ""))
-        )
+        data = str(query.get("data", ""))
+        action = re.fullmatch(r"emuru:([ar]):([0-9a-f]{32}):([0-9a-f]{16})", data)
+        repository = re.fullmatch(r"emuru:repo:([ar]):([0-9a-f]{32})", data)
         if (
-            not action
+            not (action or repository)
             or not isinstance(message, dict)
             or not isinstance(sender, dict)
             or not isinstance(author, dict)
@@ -379,11 +380,14 @@ def admit_update(update, owner_id, settings, now, bot_username="", bot_id=None):
             or message.get("forward_origin")
         ):
             return None
-        text = (
-            f"/apply {action[2]} writers-paused {action[3]}"
-            if action[1] == "a"
-            else f"/cancel {action[2]} {action[3]}"
-        )
+        if repository:
+            text = f"/accept {repository[1]} {repository[2]}"
+        else:
+            text = (
+                f"/apply {action[2]} writers-paused {action[3]}"
+                if action[1] == "a"
+                else f"/cancel {action[2]} {action[3]}"
+            )
         return admit_update(
             {
                 "update_id": update["update_id"],
@@ -521,6 +525,7 @@ def admit_update(update, owner_id, settings, now, bot_username="", bot_id=None):
                 REPOSITORY_CONTROLS
                 | REPOSITORY_CAPTURE_COMMANDS
                 | REPOSITORY_PUBLICATION_COMMANDS
+                | {"repository-created"}
             ).intersection(text.split()[1:2])
         ) and not repository_origin(msg):
             return None
@@ -640,6 +645,15 @@ class TelegramQueue:
                     "CREATE TABLE IF NOT EXISTS repository_origins "
                     "(sequence INTEGER PRIMARY KEY, confirmed INTEGER NOT NULL DEFAULT 0)"
                 )
+                self.db.execute("""
+                    CREATE TABLE IF NOT EXISTS repository_prompts (
+                        id TEXT PRIMARY KEY, owner INTEGER NOT NULL, bot INTEGER NOT NULL,
+                        source TEXT NOT NULL, source_update INTEGER NOT NULL,
+                        kind TEXT NOT NULL, payload TEXT NOT NULL, expires INTEGER NOT NULL,
+                        delivery INTEGER, sent_at INTEGER, decision TEXT, decision_update INTEGER,
+                        UNIQUE (owner, bot, source), UNIQUE (owner, bot, decision_update)
+                    )
+                """)
                 self.db.execute(
                     "CREATE INDEX IF NOT EXISTS pending_updates ON updates(bot_id,state,sequence)"
                 )
@@ -771,21 +785,28 @@ class TelegramQueue:
                 ).lastrowid
                 fields = msg["text"].split(maxsplit=2)
                 confirms_repository = (
-                    project_control(msg["text"]) and fields[1] == REPOSITORY_CONFIRM
-                ) or (
-                    len(fields) >= 2
-                    and fields[0].split("@")[0] == "/project"
-                    and fields[1] in REPOSITORY_PUBLICATION_COMMANDS
+                    (project_control(msg["text"]) and fields[1] == REPOSITORY_CONFIRM)
+                    or (
+                        len(fields) >= 2
+                        and fields[0].split("@")[0] == "/project"
+                        and fields[1]
+                        in REPOSITORY_PUBLICATION_COMMANDS | {"repository-created"}
+                    )
+                    or (
+                        len(fields) == 1
+                        and fields[0].split("@")[0] in {"/accept", "/reject"}
+                    )
                 )
-                if (
-                    receive
-                    and original
+                if receive and (
+                    original
                     and (needs_receipt or confirms_repository)
                     and repository_origin(raw["message"], embedded_code=True)
+                    or "callback_query" in raw
+                    and fields[0] == "/accept"
                 ):
                     self.db.execute(
                         "INSERT INTO repository_origins(sequence,confirmed) VALUES (?,?)",
-                        (sequence, int(confirms_repository)),
+                        (sequence, int(not needs_receipt)),
                     )
                 pending_count += 1
                 states.append("queued")

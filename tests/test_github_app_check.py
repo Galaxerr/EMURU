@@ -347,3 +347,61 @@ def test_signer_signs_rs256_and_refuses_symlink(tmp_path, monkeypatch):
     key.symlink_to(public)
     with pytest.raises(OSError):
         check.sign_jwt(APP_ID, int(NOW.timestamp()))
+
+
+@pytest.mark.parametrize("target_type", ["User", "Organization"])
+def test_creation_checks_personal_authority_and_uses_dedicated_permission(
+    endpoint, target_type
+):
+    responses, _, _, path = endpoint
+    registered = check.PERMISSIONS | check.CREATION
+    responses["GET", "/app"].update(id=check.APP_ID, permissions=registered)
+    installation = responses["GET", path]
+    installation.update(
+        app_id=check.APP_ID, permissions=registered, target_type=target_type
+    )
+    installation["account"]["type"] = target_type
+    token_path = f"{path}/access_tokens"
+    responses["POST", token_path]["permissions"] = check.CREATION
+    responses["POST", "/user/repos"] = responses["GET", "/repos/Galaxerr/project"]
+    effects = []
+
+    def api(method, url, *, bearer=None, body=None, status=200):
+        if method == "POST":
+            assert status == 201
+            effects.append(url)
+            if url == token_path:
+                assert body == {
+                    "permissions": {"metadata": "read", "repository_creation": "write"}
+                }
+            else:
+                assert effects[-2] == "claim"
+                assert body == {"name": "project", "private": True, "auto_init": True}
+        if method == "DELETE":
+            effects.append(url)
+        return responses[method, url]
+
+    def create():
+        check.create_repository(
+            "project",
+            True,
+            lambda: effects.append("claim"),
+            effects.append,
+            request=api,
+            signer=lambda *_: "jwt",
+            clock=NOW.timestamp,
+        )
+
+    if target_type == "Organization":
+        with pytest.raises(check.QualificationError, match="installation identity"):
+            create()
+        assert effects == []
+    else:
+        create()
+        assert effects == [
+            token_path,
+            "claim",
+            "/user/repos",
+            72,
+            "/installation/token",
+        ]

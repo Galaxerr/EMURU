@@ -35,7 +35,7 @@ def call(message, *, guard=None):
         )
         channel.send(message)
         response = channel.receive()
-        if message["kind"] == "approve" and response == {
+        if message["kind"] in {"approve", "create"} and response == {
             "ready": message["identifier"]
         }:
             if guard is not None:
@@ -49,6 +49,15 @@ def call(message, *, guard=None):
 
 def dispatch(publisher, message, confirm=None):
     kind = message.pop("kind")
+    if kind in {"create", "creation-status"}:
+        require(
+            os.environ.get("EMURU_REPOSITORY_CREATION") == "1",
+            "GitHub repository creation is disabled.",
+        )
+        if kind == "creation-status":
+            return publisher.creation_status(**message)
+        require(confirm is not None, "Active owner approval required.")
+        return publisher.create(**message, guard=confirm)
     if kind == "preview":
         return publisher.preview(**message)
     if kind == "approve":

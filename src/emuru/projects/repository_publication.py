@@ -1,5 +1,6 @@
 """Exact, one-use publication previews and the App publisher's effect journal."""
 
+import http.client
 import json
 import re
 import sqlite3
@@ -105,7 +106,101 @@ class Publisher:
                     preview TEXT PRIMARY KEY, error TEXT NOT NULL
                 )
             """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS creations (
+                    name TEXT PRIMARY KEY COLLATE NOCASE,
+                    approval TEXT NOT NULL UNIQUE, private INTEGER NOT NULL,
+                    repository_id INTEGER UNIQUE, rejected INTEGER NOT NULL DEFAULT 0
+                )
+            """)
             self.discard_expired_payloads(db)
+
+    def creation_row(self, name):
+        with closing(self.connect()) as db:
+            return db.execute(
+                "SELECT * FROM creations WHERE name=?", (name,)
+            ).fetchone()
+
+    def creation_status(self, name):
+        row = self.creation_row(github_app.repository_name(name))
+        if row is None:
+            return {"status": "unknown"}
+        report = {"repository": f"{github_app.OWNER}/{row['name']}"}
+        if row["rejected"]:
+            return report | {"status": "rejected"}
+        if row["repository_id"] is None:
+            return report | {"status": "uncertain"}
+        report["repository_id"] = row["repository_id"]
+        try:
+            self.remote_call(
+                self.remote.verify_created, row["name"], row["repository_id"]
+            )
+        except (
+            OSError,
+            ValueError,
+            LookupError,
+            http.client.HTTPException,
+            github_app.QualificationError,
+        ):
+            return report | {"status": "selection_required"}
+        return report | {"status": "created"}
+
+    def create(self, name, private, identifier, *, guard=None):
+        github_app.repository_name(name)
+        require(
+            type(private) is bool
+            and isinstance(identifier, str)
+            and re.fullmatch(r"[0-9a-f]{32}", identifier),
+            "Invalid repository creation approval.",
+        )
+        if self.creation_row(name) is not None:
+            return self.creation_status(name)
+
+        def claim():
+            if guard is not None:
+                guard(identifier)
+            with closing(self.connect()) as db:
+                inserted = db.execute(
+                    "INSERT OR IGNORE INTO creations (name, approval, private) VALUES (?, ?, ?)",
+                    (name, identifier, private),
+                )
+                require(inserted.rowcount == 1, "Repository creation already claimed.")
+
+        def record(repository_id):
+            with closing(self.connect()) as db:
+                db.execute(
+                    "UPDATE creations SET repository_id=? WHERE approval=?",
+                    (repository_id, identifier),
+                )
+
+        try:
+            self.remote_call(self.remote.create, name, private, claim, record)
+        except github_app.APIStatusError as error:
+            if error.status == 422:
+                with closing(self.connect()) as db:
+                    db.execute(
+                        "UPDATE creations SET rejected=1 WHERE approval=? AND repository_id IS NULL",
+                        (identifier,),
+                    )
+            if self.creation_row(name) is None:
+                raise
+        except (
+            OSError,
+            ValueError,
+            LookupError,
+            http.client.HTTPException,
+            github_app.QualificationError,
+        ):
+            if self.creation_row(name) is None:
+                raise
+        return self.creation_status(name)
+
+    def require_creation_identity(self):
+        row = self.creation_row(self.remote.name)
+        require(
+            row is None or row["repository_id"] == self.remote.repository_id,
+            "Configured repository does not match a confirmed creation receipt.",
+        )
 
     def discard_expired_payloads(self, db):
         db.execute(
@@ -174,6 +269,7 @@ class Publisher:
     def preview(self, binding, target, changes, request):
         validate_binding(binding)
         require(target.get("operation") == "push", "Only branch push is supported.")
+        self.require_creation_identity()
         with closing(self.connect()) as db:
             self.discard_expired_payloads(db)
             previous = db.execute(
@@ -249,6 +345,7 @@ class Publisher:
         if row["state"] != "preview":
             return self.report(row, effect)
         require(effect["operation"] == "push", "Only branch push is supported.")
+        self.require_creation_identity()
         require(ci_disabled is True, "Confirm privileged CI is disabled.")
         require(
             request != row["preview_request"],

@@ -28,12 +28,19 @@ INSTALLATION_ID = 185097153
 KEY_PARENT = "/etc/emuru"
 PERMISSIONS = {"contents": "write", "metadata": "read"}
 METADATA_ONLY = {"metadata": "read"}
+CREATION = METADATA_ONLY | {"repository_creation": "write"}
 MAX_RESPONSE = 4 * 1024 * 1024
 publication_response = ContextVar("github_publication_response", default=None)
 
 
 class QualificationError(RuntimeError):
     pass
+
+
+class APIStatusError(QualificationError):
+    def __init__(self, method, path, status):
+        self.status = status
+        super().__init__(f"GitHub API {method} {path} returned HTTP {status}.")
 
 
 class TokenRevocationError(QualificationError):
@@ -168,10 +175,8 @@ def api(method, path, *, bearer=None, body=None, status=200):
         ):
             raise QualificationError(token_rejection(response.read(8192)))
         # GitHub error bodies can reflect request data. Never print them.
-        require(
-            response.status == status,
-            f"GitHub API {method} {path} returned HTTP {response.status}.",
-        )
+        if response.status != status:
+            raise APIStatusError(method, path, response.status)
         data = response.read(MAX_RESPONSE + 1)
         require(len(data) <= MAX_RESPONSE, "GitHub response exceeded the size limit.")
         return json.loads(data) if data else {}
@@ -206,13 +211,15 @@ def token_rejection(raw):
     return message
 
 
-def verify_identity(app_id, jwt, request):
+def verify_identity(app_id, jwt, request, *, creation=False):
     app = request("GET", "/app", bearer=jwt)
+    permissions = PERMISSIONS | CREATION if creation else app["permissions"]
     require(
         app["id"] == app_id
         and app["slug"] == SLUG
         and app["owner"]["id"] == OWNER_ID
-        and app["permissions"] == PERMISSIONS,
+        and permissions in (PERMISSIONS, PERMISSIONS | CREATION)
+        and app["permissions"] == permissions,
         "GitHub App identity or registered permissions mismatch.",
     )
     path = f"/app/installations/{INSTALLATION_ID}"
@@ -224,7 +231,12 @@ def verify_identity(app_id, jwt, request):
         and installation["account"]["id"] == OWNER_ID
         and installation["account"]["login"].casefold() == OWNER.casefold()
         and installation["repository_selection"] == "selected"
-        and installation["permissions"] == PERMISSIONS
+        and installation["permissions"] == permissions
+        and (
+            not creation
+            or installation["target_type"] == "User"
+            and installation["account"]["type"] == "User"
+        )
         and installation["suspended_at"] is None,
         "GitHub installation identity, scope, permissions, or availability mismatch.",
     )
@@ -253,13 +265,18 @@ def verify(app_id, repositories=(), *, request=api, signer=sign_jwt, clock=time.
     }
 
 
-def repository_path(name, jwt, request):
+def repository_name(name):
     require(
         isinstance(name, str)
         and re.fullmatch(r"[A-Za-z0-9._-]{1,100}", name)
         and name not in {".", ".."},
         "Supply the repository name without its owner or URL.",
     )
+    return name
+
+
+def repository_path(name, jwt, request):
+    repository_name(name)
     path = f"/repos/{OWNER}/{name}"
     membership = request("GET", f"{path}/installation", bearer=jwt)
     require(
@@ -280,19 +297,12 @@ def repository_matches(row, name, repository_id):
 
 
 @contextmanager
-def scoped_token(
-    request, jwt, installation_path, name, repository_id, permissions, clock
-):
+def installation_token(request, jwt, installation_path, permissions, clock, **scope):
     result = request(
         "POST",
         f"{installation_path}/access_tokens",
         bearer=jwt,
-        body={"permissions": permissions}
-        | (
-            {"repositories": [name]}
-            if repository_id is None
-            else {"repository_ids": [repository_id]}
-        ),
+        body={"permissions": permissions} | scope,
         status=201,
     )
     token = result.get("token")
@@ -313,26 +323,7 @@ def scoped_token(
             result["permissions"] == permissions,
             "Repository token has unexpected permissions.",
         )
-        if repository_id is not None:
-            rows = result.get("repositories")
-            require(
-                isinstance(rows, list)
-                and len(rows) == 1
-                and repository_matches(rows[0], name, repository_id),
-                "Issued repository scope does not match the pinned repository.",
-            )
-        scope = request("GET", "/installation/repositories?per_page=2", bearer=token)
-        rows = scope["repositories"]
-        require(
-            scope["total_count"] == 1 and isinstance(rows, list) and len(rows) == 1,
-            "Verification token did not resolve to exactly one repository.",
-        )
-        repo = rows[0]
-        require(
-            repository_matches(repo, name, repository_id),
-            "Repository identity mismatch.",
-        )
-        yield token, repo["id"], expiration.timestamp()
+        yield token, result, fence
     finally:
         try:
             request("DELETE", "/installation/token", bearer=token, status=204)
@@ -343,6 +334,66 @@ def scoped_token(
             http.client.HTTPException,
         ):
             raise TokenRevocationError(fence) from None
+
+
+@contextmanager
+def scoped_token(
+    request, jwt, installation_path, name, repository_id, permissions, clock
+):
+    scope = (
+        {"repositories": [name]}
+        if repository_id is None
+        else {"repository_ids": [repository_id]}
+    )
+    with installation_token(
+        request, jwt, installation_path, permissions, clock, **scope
+    ) as (token, result, expiration):
+        if repository_id is not None:
+            rows = result.get("repositories")
+            require(
+                isinstance(rows, list)
+                and len(rows) == 1
+                and repository_matches(rows[0], name, repository_id),
+                "Issued repository scope does not match the pinned repository.",
+            )
+        inventory = request(
+            "GET", "/installation/repositories?per_page=2", bearer=token
+        )
+        rows = inventory["repositories"]
+        require(
+            inventory["total_count"] == 1 and isinstance(rows, list) and len(rows) == 1,
+            "Verification token did not resolve to exactly one repository.",
+        )
+        repo = rows[0]
+        require(
+            repository_matches(repo, name, repository_id),
+            "Repository identity mismatch.",
+        )
+        yield token, repo["id"], expiration
+
+
+def create_repository(
+    name, private, claim, record, *, request=api, signer=sign_jwt, clock=time.time
+):
+    repository_name(name)
+    jwt = signer(APP_ID, int(clock()))
+    path = verify_identity(APP_ID, jwt, request, creation=True)
+    # A new repository has no ID to scope. This token has no Contents permission.
+    with installation_token(request, jwt, path, CREATION, clock) as (token, _, expires):
+        require(clock() < expires, "Installation token expired before use.")
+        claim()
+        repo = request(
+            "POST",
+            "/user/repos",
+            bearer=token,
+            body={"name": name, "private": private, "auto_init": True},
+            status=201,
+        )
+        require(
+            repository_matches(repo, name, None) and repo["private"] is private,
+            "GitHub creation response differs from the approved repository.",
+        )
+        record(repo["id"])
 
 
 def verify_repository(name, jwt, installation_path, request, clock):

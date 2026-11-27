@@ -565,6 +565,10 @@ class NativeTelegram:
         text = payload["message"]["text"]
         if queue_module.project_control(text):
             return await self.project_control(payload)
+        from emuru.telegram.repository_conversation import handle
+
+        if await handle(self, payload, session_key):
+            return TurnResult(True)
         command = text.split(maxsplit=1)[0].split("@")[0]
         controls = {
             "/apply",
@@ -1189,45 +1193,38 @@ class NativeTelegram:
                 ) from None
             self._start_receipts(bot)
             await asyncio.sleep(0)
-            if self.mutation_target is not None:
-                from emuru.projects.results import is_capture_status
-                from emuru.vault import mutations
+            from emuru.projects.results import is_capture_status
+            from emuru.vault import mutations
 
-                home, vault = self.mutation_target
-                maintenance = not updates
-                for update in updates:
-                    raw = json.loads(update.to_json())
-                    message = raw.get("message")
-                    if isinstance(message, dict) and is_capture_status(
-                        message.get("text")
-                    ):
-                        continue
-                    maintenance = True
-                    if (
-                        queue_module.admit_update(
-                            raw,
-                            owner,
-                            policy,
-                            self.queue.now(),
-                            bot.username or "",
-                            bot.id,
+            maintenance = not updates
+            for update in updates:
+                raw = json.loads(update.to_json())
+                message = raw.get("message")
+                if isinstance(message, dict) and is_capture_status(message.get("text")):
+                    continue
+                maintenance = True
+                if (
+                    queue_module.admit_update(
+                        raw, owner, policy, self.queue.now(), bot.username or "", bot.id
+                    )
+                    is None
+                ):
+                    continue
+                if self.mutation_target is not None:
+                    mutations.note_owner_activity(
+                        *self.mutation_target, owner, bot.id, raw["update_id"]
+                    )
+                if "callback_query" in raw:
+                    try:
+                        await post(
+                            bot,
+                            "answerCallbackQuery",
+                            {"callback_query_id": raw["callback_query"]["id"]},
                         )
-                        is not None
-                    ):
-                        mutations.note_owner_activity(
-                            home, vault, owner, bot.id, raw["update_id"]
-                        )
-                        if "callback_query" in raw:
-                            try:
-                                await post(
-                                    bot,
-                                    "answerCallbackQuery",
-                                    {"callback_query_id": raw["callback_query"]["id"]},
-                                )
-                            except Exception:  # noqa: BLE001 -- acknowledgement failure cannot replay an action
-                                logger.warning("Telegram button acknowledgement failed")
-                if maintenance:
-                    mutations.expire_proposals(home, vault)
+                    except Exception:  # noqa: BLE001 -- acknowledgement failure cannot replay an action
+                        logger.warning("Telegram button acknowledgement failed")
+            if self.mutation_target is not None and maintenance:
+                mutations.expire_proposals(*self.mutation_target)
             return updates
 
         async def guarded_update(app, update):

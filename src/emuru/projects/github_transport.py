@@ -101,6 +101,15 @@ class GitHub:
             app.APP_ID, self.name, self.repository_id, operation, **self.options
         )
 
+    def create(self, name, private, claim, record):
+        app.create_repository(name, private, claim, record, **self.options)
+
+    def verify_created(self, name, repository_id):
+        with app.publication_token(
+            app.APP_ID, name, repository_id, "read", **self.options
+        ):
+            pass
+
     def call(self, token, suffix, *, method="GET", body=None, status=200):
         return self.request(
             method, self.path + suffix, bearer=token, body=body, status=status
