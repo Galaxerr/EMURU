@@ -473,3 +473,18 @@ def test_publisher_refuses_main_without_remote_access(setup, branch):
             "protected",
         )
     assert endpoint.pushed == 0
+
+
+def test_reconfigured_publisher_reads_history_without_accessing_the_new_remote(setup):
+    publisher, endpoint, state = setup
+    preview = push_preview(publisher)
+    endpoint.lost = True
+    assert approve(publisher, preview)["status"] == "uncertain"
+    new_remote = Mock(repository_id=99)
+    new_remote.name = "new-project"
+
+    restarted = Publisher(state, new_remote)
+    assert restarted.status(preview["id"], 12, 34)["status"] == "uncertain"
+    assert approve(restarted, preview)["status"] == "uncertain"
+    new_remote.assert_not_called()
+    assert new_remote.mock_calls == []

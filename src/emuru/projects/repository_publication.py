@@ -5,7 +5,7 @@ import json
 import re
 import sqlite3
 import time
-from contextlib import closing, nullcontext
+from contextlib import closing
 
 from emuru.projects import github_app
 from emuru.projects.scout import (
@@ -260,14 +260,12 @@ class Publisher:
         db.row_factory = sqlite3.Row
         return db
 
-    def row(self, identifier, connection=None):
+    def row(self, identifier):
         require(
             isinstance(identifier, str) and re.fullmatch(r"[0-9a-f]{64}", identifier),
             "Supply the exact publication preview digest.",
         )
-        with (
-            closing(self.connect()) if connection is None else nullcontext(connection)
-        ) as db:
+        with closing(self.connect()) as db:
             row = db.execute(
                 """
                 SELECT previews.*, http_receipts.operation AS http_operation,
@@ -281,13 +279,14 @@ class Publisher:
             ).fetchone()
         require(row is not None, "Unknown publication preview.")
         effect = json.loads(row["effect"])
-        require(
-            digest(effect) == identifier
-            and effect["repository_id"] == self.remote.repository_id
-            and effect["repository"] == f"{github_app.OWNER}/{self.remote.name}",
-            "Publication preview differs from the configured repository.",
-        )
+        require(digest(effect) == identifier, "Publication preview digest changed.")
         return row, effect
+
+    def matches_remote(self, effect):
+        return (
+            effect["repository_id"] == self.remote.repository_id
+            and effect["repository"] == f"{github_app.OWNER}/{self.remote.name}"
+        )
 
     def preview(self, binding, target, changes, request):
         validate_binding(binding)
@@ -301,7 +300,8 @@ class Publisher:
         if previous is not None:
             row, effect = self.row(previous["id"])
             require(
-                {key: effect.get(key) for key in binding} == binding
+                self.matches_remote(effect)
+                and {key: effect.get(key) for key in binding} == binding
                 and all(effect.get(key) == value for key, value in target.items())
                 and digest(changes) == effect["changes_sha256"],
                 "Publication request was already bound to another preview.",
@@ -369,6 +369,9 @@ class Publisher:
         if row["state"] != "preview":
             return self.report(row, effect)
         require(effect["operation"] == "push", "Only branch push is supported.")
+        require(
+            self.matches_remote(effect), "Publication repository configuration changed."
+        )
         self.require_creation_identity()
         working_branch(effect["branch"])
         require(ci_disabled is True, "Confirm privileged CI is disabled.")
@@ -407,6 +410,7 @@ class Publisher:
                     AND NOT EXISTS (
                         SELECT 1 FROM previews WHERE branch=? AND state='uncertain'
                         AND json_extract(effect, '$.operation')='push'
+                        AND json_extract(effect, '$.repository_id')=?
                     )
                     AND NOT EXISTS (
                         SELECT 1 FROM previews WHERE preview_request=? OR approval_request=?
@@ -416,6 +420,7 @@ class Publisher:
                         request,
                         identifier,
                         effect["branch"],
+                        effect["repository_id"],
                         request,
                         request,
                     ),
@@ -442,6 +447,11 @@ class Publisher:
 
     def finish(self, identifier, receipt):
         if receipt is not None:
+            _, effect = self.row(identifier)
+            require(
+                self.matches_remote(effect),
+                "Publication repository configuration changed.",
+            )
             with closing(self.connect()) as db:
                 db.execute(
                     """
@@ -458,7 +468,11 @@ class Publisher:
             (effect["owner"], effect["bot"]) == (owner, bot),
             "Unknown publication preview.",
         )
-        if row["state"] == "uncertain" and effect["operation"] == "push":
+        if (
+            row["state"] == "uncertain"
+            and effect["operation"] == "push"
+            and self.matches_remote(effect)
+        ):
             try:
                 return self.finish(
                     identifier, self.remote_call(self.remote.find_push, effect)
