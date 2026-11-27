@@ -2483,3 +2483,123 @@ def test_repository_offer_follows_only_a_saved_new_project_note(
         assert (vault / path).exists()
 
     asyncio.run(asyncio.wait_for(check(), 10))
+
+
+@pytest.mark.parametrize("acceptance", ["button", "/accept", "I approve"])
+def test_reviewed_working_branch_preview_and_exact_owner_approval(
+    boundary, tmp_path, monkeypatch, acceptance
+):
+    from telegram_helpers import callback_update
+    from vault_helpers import create_vault
+
+    from emuru.projects import publication_owner, repository_intent
+    from emuru.projects.repository_publication import requested_branch
+
+    b = boundary
+    home = tmp_path / "profile"
+    home.mkdir(mode=0o700)
+    vault = create_vault(tmp_path)
+    b.execution.mutation_target = (home, vault)
+    monkeypatch.setenv("EMURU_PUBLICATION_REPOSITORY", "lantern")
+    attempt, evidence, commit = "a" * 32, "b" * 64, "c" * 40
+    first, final = "d" * 64, "e" * 64
+    goal = "Improve the help text in Lantern on working branch docs/first."
+    branch = requested_branch(goal)
+    assert branch == "docs/first"
+    report = {
+        "attempt": attempt,
+        "outcome": "completed",
+        "request": 1,
+        "patch": "--- a/README.md\n+++ b/README.md\n-old\n+new\n",
+        "publication_branch": branch,
+    }
+
+    def status(home_arg, attempt_arg, owner, bot):
+        assert (home_arg, attempt_arg, owner, bot) == (home, attempt, 42, 7)
+        return report
+
+    def prepare(home_arg, attempt_arg, branch_arg, owner, bot, request):
+        assert (home_arg, attempt_arg, owner, bot) == (home, attempt, 42, 7)
+        assert branch_arg in {"docs/first", "docs/revised"}
+        return {
+            "attempt": attempt,
+            "status": "preview",
+            "repository": "Galaxerr/lantern",
+            "repository_id": 1234,
+            "expected": "f" * 40,
+            "commit": commit,
+            "branch": branch_arg,
+            "files": ["README.md"],
+            "evidence": evidence,
+            "operation": "push",
+            "id": first if branch_arg == "docs/first" else final,
+            "actor": "fixture",
+            "receipt": None,
+        }
+
+    approvals = []
+
+    def approve(home_arg, identifier, owner, bot, request, guard):
+        guard()
+        assert identifier == final
+        approvals.append(request)
+        return prepare(home_arg, attempt, "docs/revised", owner, bot, request) | {
+            "status": "published",
+            "receipt": {"commit": commit},
+        }
+
+    monkeypatch.setattr(repository_intent, "status", status)
+    monkeypatch.setattr(publication_owner, "prepare_push", prepare)
+    monkeypatch.setattr(publication_owner, "approve_push", approve)
+
+    async def request(payload):
+        if "message" in payload:
+            payload["message"]["message_id"] = 1000 + payload["update_id"]
+        b.bot.batch = [NS(to_json=lambda: json.dumps(payload))]
+        await b.bot.get_updates()
+        if b.queue.status().get("queued"):
+            assert await b.bridge.once()
+
+    async def check():
+        await request(raw(2, f"/project repository-status {attempt}"))
+        initial = b.network[-1][1]
+        assert "docs/first" in initial["text"]
+        assert any(
+            "Verified unified diff" in data.get("text", "") for _, data in b.network
+        )
+        stale = callback_update(4, "", "")
+        stale["callback_query"]["data"] = initial["reply_markup"]["inline_keyboard"][0][
+            0
+        ]["callback_data"]
+
+        await request(raw(3, "Publish it to branch docs/revised."))
+        preview = b.network[-1][1]
+        assert all(
+            value in preview["text"]
+            for value in (
+                "Galaxerr/lantern",
+                "docs/revised",
+                commit,
+                "f" * 40,
+                "README.md",
+            )
+        )
+        await request(stale)
+        assert approvals == []
+
+        if acceptance == "button":
+            accepted = callback_update(5, "", "")
+            accepted["callback_query"]["data"] = preview["reply_markup"][
+                "inline_keyboard"
+            ][0][0]["callback_data"]
+        else:
+            accepted = raw(5, acceptance)
+        await request(accepted)
+        await request(accepted)
+        assert approvals == ["telegram-approval:7:5"]
+        assert any(
+            "published" in data.get("text", "") and commit in data["text"]
+            for _, data in b.network
+        )
+
+    asyncio.run(asyncio.wait_for(check(), 10))

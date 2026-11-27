@@ -195,7 +195,20 @@ def test_workflow_and_ref_substitution_are_refused(setup):
     assert not endpoint.pushed
 
 
-@pytest.mark.parametrize("scenario", ["existing", "empty", "protected", "race"])
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "existing",
+        "empty",
+        "protected",
+        "race",
+        "default",
+        "default-changed",
+        "working-head",
+        "guarded-head",
+        "guarded-head-race",
+    ],
+)
 def test_disposable_git_ref_and_bot_attribution(tmp_path, monkeypatch, scenario):
     import os
     import subprocess
@@ -230,7 +243,8 @@ def test_disposable_git_ref_and_bot_attribution(tmp_path, monkeypatch, scenario)
             .strip()
         )
 
-    git("init", "-q", "-b", "main")
+    default = "publication/fixture" if scenario == "default" else "main"
+    git("init", "-q", "-b", default)
     seed = None
     if scenario == "empty":
         (work / "README.md").write_text("# fixture\n")
@@ -265,6 +279,16 @@ def test_disposable_git_ref_and_bot_attribution(tmp_path, monkeypatch, scenario)
         git("clone", "-q", "--bare", str(work), str(remote))
     baseline = git("rev-parse", "HEAD")
     git("config", "credential.helper", f"!{sentinel}", cwd=remote)
+    existing_head = scenario in {"working-head", "guarded-head", "guarded-head-race"}
+    if existing_head:
+        git("update-ref", "refs/heads/publication/fixture", baseline, cwd=remote)
+    if scenario == "guarded-head-race":
+        hook = remote / "hooks/pre-receive"
+        hook.write_text("""#!/bin/sh
+read -r old new ref
+test "$ref" != "$(git symbolic-ref HEAD)"
+""")
+        hook.chmod(0o700)
 
     traces = []
     app_secret = "fixture_app_secret"
@@ -284,8 +308,32 @@ def test_disposable_git_ref_and_bot_attribution(tmp_path, monkeypatch, scenario)
         assert (
             method == "GET" and bearer == app_secret and body is None and status == 200
         )
+        if path == "/repos/Galaxerr/project":
+            return {
+                "id": 72,
+                "owner": {"id": github_app.OWNER_ID},
+                "full_name": "Galaxerr/project",
+                "default_branch": git("symbolic-ref", "--short", "HEAD", cwd=remote),
+            }
         if "/rules/branches/" in path:
-            return [{"type": "update"}] if scenario == "protected" else []
+            if scenario == "protected" or (existing_head and path.endswith("/main")):
+                return [{"type": "update", "ruleset_id": 123}]
+            return []
+        if "/rulesets/" in path:
+            return {
+                "id": 123,
+                "target": "branch",
+                "source_type": "Repository",
+                "source": "Galaxerr/project",
+                "enforcement": "active",
+                "conditions": {
+                    "ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}
+                },
+                "rules": [{"type": "update"}],
+                **({"bypass_actors": []} if scenario != "working-head" else {}),
+            }
+        if "/branches/" in path:
+            return {"protected": False, "commit": {"sha": baseline}}
         assert "/activity?" in path
         actor = {"id": github_app.BOT_ID, "login": github_app.BOT}
         timestamp = "2099-01-01T00:00:00Z"
@@ -293,7 +341,7 @@ def test_disposable_git_ref_and_bot_attribution(tmp_path, monkeypatch, scenario)
             {"activity_type": "branch_creation", "timestamp": timestamp, "actor": actor}
             if scenario == "existing"
             else {
-                "push_type": "branch_creation",
+                "push_type": "normal" if existing_head else "branch_creation",
                 "pushed_at": timestamp,
                 "pusher": actor,
             }
@@ -301,7 +349,7 @@ def test_disposable_git_ref_and_bot_attribution(tmp_path, monkeypatch, scenario)
         return [
             {
                 "id": 42,
-                "before": ZERO,
+                "before": baseline if existing_head else ZERO,
                 "after": git("rev-parse", "refs/heads/publication/fixture", cwd=remote),
                 "ref": "refs/heads/publication/fixture",
                 **activity,
@@ -313,20 +361,42 @@ def test_disposable_git_ref_and_bot_attribution(tmp_path, monkeypatch, scenario)
     monkeypatch.setattr(transport, "token", lambda operation: nullcontext(app_secret))
     publisher = Publisher(state, transport)
     binding = BINDING | {"baseline": baseline, "seed": seed}
-    preview = publisher.preview(
-        binding,
-        {"operation": "push", "branch": "publication/fixture"},
-        {"app.py": "after\n"},
-        "request-1",
-    )
-    assert git("for-each-ref", "--format=%(refname)", cwd=remote) == (
-        "" if scenario == "empty" else "refs/heads/main"
-    )
+
+    def prepare():
+        return publisher.preview(
+            binding,
+            {"operation": "push", "branch": "publication/fixture"},
+            {"app.py": "after\n"},
+            "request-1",
+        )
+
+    refuses = {
+        "empty": "default branch cannot be verified",
+        "default": "current default branch is protected",
+        "working-head": "verified default-branch ruleset",
+    }
+    if scenario in refuses:
+        with pytest.raises(QualificationError, match=refuses[scenario]):
+            prepare()
+        assert not any("push" in args for args in traces)
+        return
+    preview = prepare()
+    assert preview["default"] == "main"
+    assert preview["expected"] == (baseline if existing_head else ZERO)
 
     def race(_):
         if scenario == "race":
             git("update-ref", "refs/heads/publication/fixture", baseline, cwd=remote)
+        if scenario in {"race", "guarded-head-race"}:
+            git("symbolic-ref", "HEAD", "refs/heads/publication/fixture", cwd=remote)
 
+    if scenario == "default-changed":
+        git("update-ref", "refs/heads/trunk", baseline, cwd=remote)
+        git("symbolic-ref", "HEAD", "refs/heads/trunk", cwd=remote)
+        with pytest.raises(QualificationError, match="default branch changed"):
+            publisher.approve(preview["id"], binding, "request-2", ci_disabled=True)
+        assert not any("push" in args for args in traces)
+        return
     if scenario == "protected":
         with pytest.raises(QualificationError, match="protected branch"):
             publisher.approve(
@@ -345,15 +415,19 @@ def test_disposable_git_ref_and_bot_attribution(tmp_path, monkeypatch, scenario)
         ci_disabled=True,
         guard=race,
     )
-    if scenario == "race":
+    if scenario in {"race", "guarded-head-race"}:
         assert result["status"] == "uncertain"
         assert (
             git("rev-parse", "refs/heads/publication/fixture", cwd=remote) == baseline
         )
         assert len([args for args in traces if "push" in args]) == 1
         return
-    assert result["receipt"] == {"activity": 42, "actor": github_app.BOT}
     commit = preview["commit"]
+    assert result["receipt"] == {
+        "activity": 42,
+        "actor": github_app.BOT,
+        "commit": commit,
+    }
     assert git("rev-parse", "refs/heads/publication/fixture", cwd=remote) == commit
     assert git(
         "show", "-s", "--format=%P%n%an <%ae>%n%cn <%ce>", commit, cwd=remote
@@ -385,4 +459,17 @@ def test_unconfirmed_token_revocation_fences_fresh_approval_across_restart(
     restarted = Publisher(state, endpoint)
     with pytest.raises(ValueError, match="credentials are fenced"):
         approve(restarted, push)
+    assert endpoint.pushed == 0
+
+
+@pytest.mark.parametrize("branch", ["main", "Main", "refs/heads/main"])
+def test_publisher_refuses_main_without_remote_access(setup, branch):
+    publisher, endpoint, _ = setup
+    with pytest.raises(ValueError, match="branch"):
+        publisher.preview(
+            BINDING,
+            {"operation": "push", "branch": branch},
+            {"app.py": "pass\n"},
+            "protected",
+        )
     assert endpoint.pushed == 0

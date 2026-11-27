@@ -424,6 +424,37 @@ class NativeTelegram:
             await bot.send_document(
                 chat_id=owner, document=document, caption="Complete verified patch"
             )
+        if (
+            self.mutation_target is not None
+            and os.environ.get("EMURU_PUBLICATION_REPOSITORY")
+            and (branch := report.get("publication_branch"))
+        ):
+            from emuru.projects.publication_owner import prepare_push
+            from emuru.telegram.repository_conversation import preview_push
+
+            source = f"reviewed-push:{bot.id}:{attempt}:{branch}"
+            try:
+                preview = await asyncio.to_thread(
+                    prepare_push,
+                    self.mutation_target[0],
+                    attempt,
+                    branch,
+                    owner,
+                    bot.id,
+                    source,
+                )
+            except ValueError as error:
+                await bot.send_message(chat_id=owner, text=str(error), parse_mode=None)
+            except OSError:
+                await bot.send_message(
+                    chat_id=owner,
+                    text="Publication preview unavailable.",
+                    parse_mode=None,
+                )
+            else:
+                await preview_push(
+                    self, bot.id, report["request"], preview, source=source
+                )
 
     async def _present_previews(self, previews):
         from emuru.vault import mutations
@@ -746,6 +777,13 @@ class NativeTelegram:
                             result = await asyncio.to_thread(
                                 publication_command, home, vault, text, owner, bot
                             )
+                            if isinstance(result, dict):
+                                from emuru.telegram.repository_conversation import (
+                                    preview_push,
+                                )
+
+                                await preview_push(self, bot, uid, result)
+                                result = ""
                         elif repository_capture_command:
                             from emuru.projects.results import repository_capture
 

@@ -6,7 +6,8 @@ import os
 import re
 from uuid import uuid4
 
-from emuru.projects import github_app, publication_service
+from emuru.projects import github_app, publication_owner, publication_service
+from emuru.projects.repository_publication import ZERO, requested_branch
 from emuru.telegram.queue import confirmed_repository_claim
 from emuru.vault import mutations
 
@@ -66,13 +67,25 @@ def prepare(queue, bot, update, kind, payload, *, source=None):
             "SELECT * FROM repository_prompts WHERE owner=? AND bot=? AND source=?",
             (owner, bot, source),
         ).fetchone()
-        if inserted and kind == "create":
+        if inserted and kind in {"create", "push"}:
             queue.db.execute(
                 """
                 UPDATE repository_prompts SET decision='superseded'
-                WHERE owner=? AND bot=? AND kind=? AND id!=? AND decision IS NULL
+                WHERE owner=:owner AND bot=:bot AND kind=:kind AND decision IS NULL
+                AND (kind='create' OR json_extract(payload, '$.attempt')=:attempt)
+                AND id!=(
+                    SELECT id FROM repository_prompts
+                    WHERE owner=:owner AND bot=:bot AND kind=:kind
+                    AND (kind='create' OR json_extract(payload, '$.attempt')=:attempt)
+                    ORDER BY source_update DESC, rowid DESC LIMIT 1
+                )
                 """,
-                (owner, bot, kind, row["id"]),
+                {
+                    "owner": owner,
+                    "bot": bot,
+                    "kind": kind,
+                    "attempt": payload.get("attempt"),
+                },
             )
     return row
 
@@ -119,6 +132,37 @@ async def preview_creation(execution, bot, update, target):
         row,
         f"Create {github_app.OWNER}/{target['name']} on GitHub?\n"
         f"Visibility: {visibility}. GitHub will initialize a README.\n"
+        "Accept here, send /accept, or say “I approve” within five minutes.",
+    )
+
+
+async def preview_push(execution, bot, update, preview, *, source=None):
+    if preview["status"] != "preview":
+        await execution._app.bot.send_message(
+            chat_id=execution.queue.owner_id, text=publication_owner.render(preview)
+        )
+        return
+    identifier, attempt = preview["id"], preview["attempt"]
+    row = prepare(
+        execution.queue,
+        bot,
+        update,
+        "push",
+        {"identifier": identifier, "attempt": attempt},
+        source=source,
+    )
+    expected = "new branch" if preview["expected"] == ZERO else preview["expected"]
+    files = ", ".join(preview.get("files", ()))
+    if len(files) > 1100:
+        files = files[:1100] + "…"
+    await present(
+        execution,
+        row,
+        f"Publish the reviewed change to {preview['repository']} (ID {preview['repository_id']})?\n"
+        f"Working branch: {preview['branch']}\nExpected head: {expected}\n"
+        f"Reviewed commit: {preview['commit']}\n"
+        f"Changed files: {files}\n"
+        "Verify privileged CI is disabled before accepting. "
         "Accept here, send /accept, or say “I approve” within five minutes.",
     )
 
@@ -247,7 +291,14 @@ async def handle(execution, payload, session_key):
         else None
     )
     rows = applicable(queue, bot, uid, message, identifier) if action else []
-    if not (target or status or rows or command == "/accept"):
+    changed_branch = (
+        requested_branch(text)
+        if execution.mutation_target is not None
+        and os.environ.get("EMURU_PUBLICATION_REPOSITORY")
+        and re.match(r"(?i)^(?:please\s+)?(?:publish|push)\s+", text)
+        else None
+    )
+    if not (target or status or rows or changed_branch or command == "/accept"):
         return False
 
     with execution._turn_scope(uid, session_key, notice=True) as turn:
@@ -258,6 +309,36 @@ async def handle(execution, payload, session_key):
         elif target:
             await preview_creation(execution, bot, uid, target)
             return True
+        elif changed_branch:
+            pending = [
+                row
+                for row in applicable(queue, bot, uid, message, None)
+                if row["kind"] == "push"
+            ]
+            if len(pending) == 1:
+                consume(queue, pending[0], "superseded", uid)
+                attempt = json.loads(pending[0]["payload"])["attempt"]
+                try:
+                    preview = await asyncio.to_thread(
+                        publication_owner.prepare_push,
+                        execution.mutation_target[0],
+                        attempt,
+                        changed_branch,
+                        owner,
+                        bot,
+                        f"telegram-push:{bot}:{uid}",
+                    )
+                except (OSError, ValueError) as error:
+                    result = (
+                        str(error)
+                        if isinstance(error, ValueError)
+                        else "Publication preview unavailable."
+                    )
+                else:
+                    await preview_push(execution, bot, uid, preview)
+                    return True
+            else:
+                result = "Specify the reviewed attempt with /project publish-push <attempt> <branch>."
         elif status:
             try:
                 result = creation_report(
@@ -286,7 +367,7 @@ async def handle(execution, payload, session_key):
                 result = "Repository approval expired or was already used."
             elif action == "r":
                 result = "Repository action declined."
-            elif not creation_enabled:
+            elif row["kind"] != "push" and not creation_enabled:
                 result = "GitHub repository creation is disabled."
             elif row["kind"] == "note-offer":
                 await preview_creation(execution, bot, uid, json.loads(row["payload"]))
@@ -304,19 +385,36 @@ async def handle(execution, payload, session_key):
 
                 queue.mark_tools_started(bot, uid)
                 try:
-                    result = creation_report(
-                        await asyncio.to_thread(
-                            publication_service.call,
-                            {"kind": "create", "identifier": row["id"]}
-                            | json.loads(row["payload"]),
-                            guard=still_confirmed,
+                    approved = json.loads(row["payload"])
+                    if row["kind"] == "push":
+                        if execution.mutation_target is None:
+                            raise ValueError(
+                                "Repository publication requires an active vault binding."
+                            )
+                        result = publication_owner.render(
+                            await asyncio.to_thread(
+                                publication_owner.approve_push,
+                                execution.mutation_target[0],
+                                approved["identifier"],
+                                owner,
+                                bot,
+                                f"telegram-approval:{bot}:{uid}",
+                                still_confirmed,
+                            )
                         )
-                    )
+                    else:
+                        result = creation_report(
+                            await asyncio.to_thread(
+                                publication_service.call,
+                                {"kind": "create", "identifier": row["id"]} | approved,
+                                guard=still_confirmed,
+                            )
+                        )
                 except (OSError, ValueError) as error:
                     result = (
                         str(error)
                         if isinstance(error, ValueError)
-                        else "Repository creation response unavailable. Check creation status before proceeding."
+                        else "Repository response unavailable. Check the action status before proceeding."
                     )
         await send(chat_id=owner, text=result)
     return True

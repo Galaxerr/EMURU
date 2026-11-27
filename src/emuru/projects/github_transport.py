@@ -11,9 +11,10 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from emuru.projects import github_app as app
+from emuru.projects.repository_publication import ZERO, branch_name, working_branch
+from emuru.projects.scout import digest
 
 BOT_EMAIL = f"{app.BOT_ID}+{app.BOT}@users.noreply.github.com"
-ZERO = "0" * 40
 
 
 @contextmanager
@@ -197,17 +198,71 @@ class GitHub:
             .strip()
         )
 
+    def default_branch(self, token, git, effect):
+        branch = working_branch(effect["branch"])
+        metadata = self.call(token, "")
+        app.require(
+            app.repository_matches(metadata, self.name, self.repository_id)
+            and effect["repository_id"] == self.repository_id
+            and effect["repository"] == f"{app.OWNER}/{self.name}",
+            "Publication repository identity changed.",
+        )
+        default = branch_name(metadata.get("default_branch"))
+        app.require(branch != default, "The current default branch is protected.")
+        rows = git("ls-remote", "--symref", self.url, "HEAD").splitlines()
+        app.require(
+            len(rows) == 2
+            and rows[0] == f"ref: refs/heads/{default}\tHEAD".encode()
+            and re.fullmatch(rb"[0-9a-f]{40}\tHEAD", rows[1])
+            and not rows[1].startswith(ZERO.encode()),
+            "Remote default branch cannot be verified.",
+        )
+        return default
+
+    def require_default_lock(self, token, default):
+        rules = self.call(token, f"/rules/branches/{quote(default, safe='')}")
+        for rule in rules:
+            rule_id = rule.get("ruleset_id")
+            if rule.get("type") != "update" or type(rule_id) is not int or rule_id <= 0:
+                continue
+            ruleset = self.call(token, f"/rulesets/{rule_id}?includes_parents=false")
+            if (
+                ruleset.get("id") == rule_id
+                and ruleset.get("target") == "branch"
+                and ruleset.get("source_type") == "Repository"
+                and ruleset.get("source") == f"{app.OWNER}/{self.name}"
+                and ruleset.get("enforcement") == "active"
+                and ruleset.get("bypass_actors") == []
+                and ruleset.get("conditions")
+                == {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}}
+                and any(
+                    item.get("type") == "update" for item in ruleset.get("rules", ())
+                )
+            ):
+                return
+        raise app.QualificationError(
+            "Updating an existing branch requires a verified default-branch ruleset without bypass actors."
+        )
+
     def prepare_push(self, effect, changes):
         with self.token("read") as token, isolated_git(token) as git:
+            default = self.default_branch(token, git, effect)
             expected = self.head(git, effect["branch"])
             app.require(
                 expected in {ZERO, effect["baseline"]},
                 "Publication branch head differs from the reviewed baseline.",
             )
+            if expected != ZERO:
+                self.require_default_lock(token, default)
             commit = self.build(git, effect, changes)
-        return {"expected": expected, "commit": commit}
+        return {"expected": expected, "commit": commit, "default": default}
 
     def push(self, effect, changes, claim):
+        working_branch(effect["branch"])
+        app.require(
+            digest(changes) == effect["changes_sha256"],
+            "Publication bytes differ from the approved review.",
+        )
         with self.token("push") as token, isolated_git(token) as git:
             current = self.head(git, effect["branch"])
             app.require(
@@ -227,10 +282,16 @@ class GitHub:
                 )
             commit = self.build(git, effect, changes)
             app.require(commit == effect["commit"], "Reviewed commit has changed.")
+            default = self.default_branch(token, git, effect)
+            app.require(
+                default == effect.get("default"),
+                "Remote default branch changed since review.",
+            )
+            if current != ZERO:
+                self.require_default_lock(token, default)
             ref = f"refs/heads/{effect['branch']}"
             expected = "" if current == ZERO else current
-            # The lease sets the expected old SHA. The only allowed update is a
-            # single child of that SHA, or a new ref. There is no history rewrite.
+            # A zero lease prevents a branch made default concurrently from being overwritten.
             app.require(
                 current in {ZERO, effect["baseline"]},
                 "Non-fast-forward publication refused.",
@@ -281,7 +342,11 @@ class GitHub:
                 ):
                     matches.append(row)
             return (
-                {"activity": matches[0]["id"], "actor": app.BOT}
+                {
+                    "activity": matches[0]["id"],
+                    "actor": app.BOT,
+                    "commit": effect["commit"],
+                }
                 if len(matches) == 1
                 else None
             )

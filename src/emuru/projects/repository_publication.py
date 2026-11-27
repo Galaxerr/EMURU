@@ -16,6 +16,8 @@ from emuru.projects.scout import (
     selected_path,
 )
 
+ZERO = "0" * 40
+
 
 class PublicationError(ValueError):
     pass
@@ -31,6 +33,7 @@ def branch_name(value):
         isinstance(value, str)
         and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./-]{0,149}", value)
         and not value.startswith("refs/")
+        and value != "HEAD"
         and ".." not in value
         and all(
             part and not part.startswith(".") and not part.endswith((".", ".lock"))
@@ -39,6 +42,26 @@ def branch_name(value):
         "Supply an exact branch name.",
     )
     return value
+
+
+def working_branch(value):
+    require(branch_name(value).casefold() != "main", "The main branch is protected.")
+    return value
+
+
+def requested_branch(goal):
+    choices = set(
+        re.findall(
+            r"\b(?:on|onto|to|in|use|using)\s+(?:(?:a|the)\s+)?(?:working\s+)?"
+            r"branch\s+(?:(?:called|named)\s+)?"
+            r"([a-zA-Z0-9][a-zA-Z0-9_./-]*)(?=\s|[,!?]|$)",
+            goal,
+            re.IGNORECASE,
+        )
+    )
+    if len(choices) == 1:
+        return choices.pop().removesuffix(".")
+    return None
 
 
 def validate_binding(binding):
@@ -297,7 +320,7 @@ class Publisher:
             }
         )
         require(set(target) == {"operation", "branch"}, "Unsupported push preview.")
-        branch_name(target["branch"])
+        working_branch(target["branch"])
         require(
             type(changes) is dict and 1 <= len(changes) <= MAX_FILES,
             "Publication requires bounded reviewed file changes.",
@@ -313,6 +336,7 @@ class Publisher:
             and sum(len(body.encode()) for body in changes.values()) <= MAX_TOTAL_BYTES,
             "Publication includes invalid reviewed file changes.",
         )
+        effect["files"] = sorted(changes)
         effect.update(self.remote_call(self.remote.prepare_push, effect, changes))
         identifier = digest(effect)
         with closing(self.connect()) as db:
@@ -346,6 +370,7 @@ class Publisher:
             return self.report(row, effect)
         require(effect["operation"] == "push", "Only branch push is supported.")
         self.require_creation_identity()
+        working_branch(effect["branch"])
         require(ci_disabled is True, "Confirm privileged CI is disabled.")
         require(
             request != row["preview_request"],

@@ -780,7 +780,12 @@ def status(home, attempt, owner, bot):
                 evidence.pop("patch", None)
             evidence.pop("native_evidence_sha256", None)
             if final["outcome"] == "completed" and events[0]["engine"] == NATIVE_ENGINE:
+                from emuru.projects.repository_publication import requested_branch
+
                 evidence["native_evidence_sha256"] = final["evidence"]
+                evidence["publication_branch"] = requested_branch(
+                    intent["intent"]["goal"]
+                )
             return evidence | {
                 "attempt": attempt,
                 "outcome": final["outcome"],

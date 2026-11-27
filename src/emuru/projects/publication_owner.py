@@ -133,6 +133,52 @@ def confirmed_request(home, vault, text, owner, bot):
     return request
 
 
+def prepare_push(home, attempt, branch, owner, bot, request):
+    repository = os.environ.get("EMURU_PUBLICATION_REPOSITORY")
+    require(repository, "GitHub App publication is disabled.")
+    with transaction(home) as (records, _):
+        binding, changes = reviewed(
+            home, records, attempt, owner, bot, repository, files=True
+        )
+    return call(
+        {
+            "kind": "preview",
+            "binding": binding,
+            "target": {"operation": "push", "branch": branch},
+            "changes": changes,
+            "request": request,
+        }
+    )
+
+
+def approve_push(home, identifier, owner, bot, request, guard):
+    repository = os.environ.get("EMURU_PUBLICATION_REPOSITORY")
+    require(repository, "GitHub App publication is disabled.")
+    preview = call(
+        {"kind": "lookup", "identifier": identifier, "owner": owner, "bot": bot}
+    )
+    # Hold the supervisor read lock through the irreversible boundary.
+    with transaction(home) as (records, _):
+        binding, changes = reviewed(
+            home, records, preview["attempt"], owner, bot, repository, files=True
+        )
+        require(
+            preview["operation"] == "push"
+            and digest(changes) == preview["changes_sha256"],
+            "Current reviewed bytes differ from the publication preview.",
+        )
+        return call(
+            {
+                "kind": "approve",
+                "identifier": identifier,
+                "binding": binding,
+                "request": request,
+                "ci_disabled": True,
+            },
+            guard=guard,
+        )
+
+
 def command(home, vault, text, owner, bot):
     repository = os.environ.get("EMURU_PUBLICATION_REPOSITORY")
     require(repository, "GitHub App publication is disabled.")
@@ -148,58 +194,20 @@ def command(home, vault, text, owner, bot):
             fields[3] == "ci-disabled",
             "Confirm privileged CI is disabled.",
         )
-        preview = call({"kind": "lookup", "identifier": fields[2]} | lookup)
 
-        # Hold the supervisor read lock until the publisher has crossed or
-        # refused the irreversible boundary, serializing revoke and stop.
         def still_confirmed():
             require(
                 confirmed_request(home, vault, text, owner, bot) == request,
                 "Publication approval is no longer active.",
             )
 
-        with transaction(home) as (records, _):
-            binding, _ = reviewed(
-                home, records, preview["attempt"], owner, bot, repository
-            )
-            result = call(
-                {
-                    "kind": "approve",
-                    "identifier": fields[2],
-                    "binding": binding,
-                    "request": request,
-                    "ci_disabled": True,
-                },
-                guard=still_confirmed,
-            )
-        return render(result)
+        return render(
+            approve_push(home, fields[2], owner, bot, request, still_confirmed)
+        )
     if action == "publish-push" and len(fields) == 4 and not rest:
-        attempt = fields[2]
-        target = {"operation": "push", "branch": fields[3]}
-    else:
-        raise PublicationError(
-            "Use /project publish-push <attempt> <branch> or /project publish-status <preview-digest>."
-        )
-    with transaction(home) as (records, _):
-        binding, changes = reviewed(
-            home,
-            records,
-            attempt,
-            owner,
-            bot,
-            repository,
-            files=True,
-        )
-    return render(
-        call(
-            {
-                "kind": "preview",
-                "binding": binding,
-                "target": target,
-                "changes": changes,
-                "request": request,
-            }
-        )
+        return prepare_push(home, fields[2], fields[3], owner, bot, request)
+    raise PublicationError(
+        "Use /project publish-push <attempt> <branch> or /project publish-status <preview-digest>."
     )
 
 
@@ -219,6 +227,8 @@ def render(result):
     }
     if result["operation"] == "push":
         details["expected"] = result["expected"]
+        if "default" in result:
+            details["default"] = result["default"]
     else:
         details.update({key: result[key] for key in ("base", "title", "body")})
     if result["receipt"]:

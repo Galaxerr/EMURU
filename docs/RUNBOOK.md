@@ -125,16 +125,21 @@ owner application's primary GID, and mode `0750`. Configure
 UID/GID 20002 for the publisher. The owner application mounts only the socket
 directory read-only. Preserve the private publication state across restart.
 
-1. From the original private owner chat, use `/project publish-push <attempt>
-   <branch>` for a completed native Git proposal. Check the reviewed commit,
-   destination and expected head in the preview. Verify the App has no
-   protection bypass and that privileged CI cannot run for this effect. Send
-   the exact new approval shown in the preview. An approved push cannot be
-   undone by EMURU.
-2. If a push response is lost, use `/project publish-status <preview-digest>`
+1. From the private owner chat, describe the edit and name its working branch,
+   for example «Improve the README in Lantern on branch docs/readme». After
+   independent review, check the diff, repository ID, working branch and
+   expected head. Accept only after verifying privileged CI cannot run. Use
+   the button, `/accept`, or a clear affirmative message. For a completed
+   attempt, `/project publish-push <attempt> <branch>` opens the same preview.
+2. The publisher rejects `main` and the current GitHub default branch. It
+   checks GitHub metadata against Git's remote HEAD and uses a lease on the
+   exact approved ref. Existing branches require visible proof of an active
+   default-branch update ruleset without bypass actors. If GitHub conceals
+   bypass information from the App, the publisher refuses the update.
+3. If a push response is lost, use `/project publish-status <preview-digest>`
    to reconcile the exact activity. An uncertain push fences further writes to
    its branch. Status checks never repeat the write.
-3. Historical pull request previews, approval claims, and receipts remain
+4. Historical pull request previews, approval claims, and receipts remain
    readable through publication status. Before live qualification, remove the
    Pull requests permission from the GitHub App and its installation, and
    revoke or wait out any previously issued tokens with that permission.
