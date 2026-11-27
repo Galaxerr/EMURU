@@ -65,14 +65,9 @@ def dispatch(publisher, message, confirm=None):
     raise PublicationError("Unsupported publication action.")
 
 
-def accept_connections(listener, publisher):
+def accept_connections(listener):
     listener.settimeout(60)
-    prune_at = time.monotonic() + 60
     while True:
-        now = time.monotonic()
-        if now >= prune_at:
-            publisher.prune_pr_diagnostics()
-            prune_at = now + 60
         try:
             connection, _ = listener.accept()
         except TimeoutError:
@@ -119,7 +114,7 @@ def serve():
                 int(os.environ["EMURU_PUBLICATION_GITHUB_REPOSITORY_ID"]),
             ),
         )
-        for connection in accept_connections(listener, publisher):
+        for connection in accept_connections(listener):
             with connection:
                 try:
                     channel = RepositoryChannel(

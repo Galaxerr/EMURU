@@ -14,7 +14,6 @@ import ssl
 import stat
 import subprocess
 import time
-import unicodedata
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
@@ -27,20 +26,9 @@ OWNER = "Galaxerr"
 OWNER_ID = 160768649
 INSTALLATION_ID = 185097153
 KEY_PARENT = "/etc/emuru"
-PERMISSIONS = {"contents": "write", "pull_requests": "write", "metadata": "read"}
+PERMISSIONS = {"contents": "write", "metadata": "read"}
 METADATA_ONLY = {"metadata": "read"}
 MAX_RESPONSE = 4 * 1024 * 1024
-MAX_PR_ERROR_BODY = 16 * 1024
-MAX_PR_MESSAGE_BYTES = 1024
-MAX_PR_MESSAGES = 4
-PR_CREDENTIAL_LIKE = re.compile(
-    r"[a-z][a-z0-9+.-]*://|\b(?:bearer|authorization|x-auth|cookie|tokens?|passwords?|"
-    r"secrets?|credentials?|"
-    r"api[-_ ]?key|private[-_ ]?key)\b|-----BEGIN|"
-    r"\b(?:gh[opusr]_|github_pat_|sk[-_]|eyJ[A-Za-z0-9_-]*\.)|"
-    r"\b[0-9]{6,}:[\w-]{10,}\b|[A-Za-z0-9_+/=-]{24,}",
-    re.IGNORECASE,
-)
 publication_response = ContextVar("github_publication_response", default=None)
 
 
@@ -155,14 +143,8 @@ def api(method, path, *, bearer=None, body=None, status=200):
             method, path, json.dumps(body) if body is not None else None, headers
         )
         response = connection.getresponse()
-        operation = (
-            "PR creation"
-            if method == "POST" and path.endswith("/pulls")
-            else "push activity"
-            if method == "GET" and "/activity?" in path
-            else None
-        )
-        if operation is not None:
+        if method == "GET" and "/activity?" in path:
+            operation = "push activity"
             request_id = response.getheader("X-GitHub-Request-Id", "")
             if (bearer and bearer in request_id) or not re.fullmatch(
                 r"[0-9A-Fa-f:]{1,80}", request_id
@@ -179,13 +161,6 @@ def api(method, path, *, bearer=None, body=None, status=200):
                 )
             if observer is not None:
                 observer(operation, response.status, request_id)
-            if (
-                observer is not None
-                and operation == "PR creation"
-                and not 200 <= response.status < 300
-            ):
-                error, messages = pr_rejection(response, bearer)
-                observer(operation, response.status, request_id, error, messages)
         if (
             response.status == 422
             and method == "POST"
@@ -202,84 +177,6 @@ def api(method, path, *, bearer=None, body=None, status=200):
         return json.loads(data) if data else {}
     finally:
         connection.close()
-
-
-def pr_rejection(response, bearer):
-    try:
-        data = response.read(MAX_PR_ERROR_BODY + 1)
-    except (OSError, http.client.HTTPException):
-        return {"body": "unreadable"}, []
-    if len(data) > MAX_PR_ERROR_BODY:
-        return {"body": "oversized"}, []
-    try:
-        error = json.loads(data)
-    except (ValueError, RecursionError):
-        return {"body": "non-json"}, []
-    if not isinstance(error, dict):
-        return {"body": "unexpected-json"}, []
-
-    # Reflected request content must never enter durable receipts or owner chat.
-    safe_values = {
-        "message": ("Validation Failed", "Forbidden", "Not Found", "Bad Request"),
-        "resource": ("PullRequest", "Issue", "Repository"),
-        "field": (
-            "head",
-            "head_repo",
-            "base",
-            "title",
-            "body",
-            "draft",
-            "maintainer_can_modify",
-        ),
-        "code": (
-            "missing",
-            "missing_field",
-            "invalid",
-            "already_exists",
-            "unprocessable",
-            "custom",
-        ),
-        "documentation_url": (
-            "https://docs.github.com/rest/pulls/pulls#create-a-pull-request",
-            "https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request",
-            "https://docs.github.com/rest",
-        ),
-    }
-    details = {
-        key: error[key] if error[key] in safe_values[key] else "[redacted]"
-        for key in ("message", "documentation_url")
-        if isinstance(error.get(key), str)
-    }
-    messages = []
-    if isinstance(errors := error.get("errors"), list):
-        details["errors"] = [
-            {
-                key: row[key] if row[key] in safe_values[key] else "[redacted]"
-                for key in ("resource", "field", "code", "message")
-                if isinstance(row.get(key), str)
-            }
-            for row in errors[:16]
-            if isinstance(row, dict)
-        ]
-        for index, row in enumerate(errors[:16]):
-            if not isinstance(row, dict) or not isinstance(
-                message := row.get("message"), str
-            ):
-                continue
-            if (bearer and bearer in message) or PR_CREDENTIAL_LIKE.search(message):
-                continue
-            message = "".join(
-                " " if unicodedata.category(char).startswith("C") else char
-                for char in message
-            ).strip()
-            if message:
-                bounded = message.encode()[:MAX_PR_MESSAGE_BYTES].decode(
-                    "utf-8", errors="ignore"
-                )
-                messages.append({"error_index": index, "message": bounded})
-            if len(messages) == MAX_PR_MESSAGES:
-                break
-    return details or {"body": "unrecognized-json"}, messages
 
 
 def token_rejection(raw):
@@ -484,8 +381,6 @@ def publication_token(
     permissions = {
         "read": {"contents": "read"},
         "push": {"contents": "write"},
-        "pr": {"pull_requests": "write"},
-        "pr-read": {"pull_requests": "read"},
     }.get(operation)
     require(
         permissions is not None and type(repository_id) is int and repository_id > 0,

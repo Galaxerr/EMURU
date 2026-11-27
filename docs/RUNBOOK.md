@@ -112,43 +112,13 @@ directory read-only. Preserve the private publication state across restart.
    protection bypass and that privileged CI cannot run for this effect. Send
    the exact new approval shown in the preview. An approved push cannot be
    undone by EMURU.
-2. For PR creation, lock the published head against update and deletion,
-   with no bypass actors or upstream fetch-and-merge. Verify privileged CI is
-   disabled. Use `/project publish-pr <push-preview-digest> <base>` followed by
-   a newline and a JSON object with `title` and `body`. Check the displayed
-   commit, refs and text, then send the separate approval shown. GitHub's
-   create-PR API accepts a head branch name. The App checks active branch
-   rules and the exact commit immediately before requesting the PR. The
-   owner's authenticated approval confirms CI isolation and absence of bypass
-   actors, which the App's repository permissions do not expose.
-3. If a response is lost, request `/project publish-status <preview-digest>`.
-   If a PR approval remains uncertain ten minutes after its preview, use
-   `/project publish-recover-pr <latest-uncertain-pr-preview-digest>` for a fresh preview.
-   Recovery requires active enrollment and the unchanged, protected head. The
-   fresh preview shows the exact base commit, which the publisher checks again
-   at approval. Older previews may lack a recorded base commit.
-   The publisher refuses recovery if a new approval has no persisted HTTP
-   response, if a recorded response falls outside HTTP 400–599, or if GitHub
-   lists any PR for the head branch or commit, including closed PRs. Older claims
-   made before HTTP receipts are eligible. Compare each fresh preview and send a
-   separate approval. The original and recovery claims remain consumed. The
-   publisher allows at most three attempts in the chain, including the original.
-   The publisher reconciles the exact push activity or PR through the pinned
-   App. Uncertain effects fence further effects on the affected branch.
-   Status polling performs remote reads and never repeats the write.
-
-GitHub PR validation text is untrusted. The publisher keeps eligible messages
-in `private_pr_diagnostics` in the publisher-only `private-pr-diagnostics.sqlite`.
-The Telegram socket and ordinary logs expose only sanitized receipt fields.
-The publisher reads up to 16 KiB of the error body and retains up to four
-messages of 1 KiB each. It omits messages matching the active bearer or
-credential-like patterns and strips control characters. These filters are
-heuristic, so operators must treat the private table as sensitive. Inspect it
-through a read-only SQLite connection under the publisher identity, using the
-exact preview digest. Keep this separate database out of release evidence
-and routine backups. The publisher keeps at most 64
-records and prunes records after seven days at startup and during operation.
-Diagnostic cleanup and the record limit never remove approval or HTTP receipts.
+2. If a push response is lost, use `/project publish-status <preview-digest>`
+   to reconcile the exact activity. An uncertain push fences further writes to
+   its branch. Status checks never repeat the write.
+3. Historical pull request previews, approval claims, and receipts remain
+   readable through publication status. Before live qualification, remove the
+   Pull requests permission from the GitHub App and its installation, and
+   revoke or wait out any previously issued tokens with that permission.
 
 For a separately authorized rotation window, pause publication, install the
 replacement key atomically, and verify it under the publisher identity using
