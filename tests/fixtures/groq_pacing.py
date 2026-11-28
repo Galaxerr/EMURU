@@ -31,19 +31,20 @@ def quota_status(response):
     token_reset = duration(headers.get("x-ratelimit-reset-tokens", ""))
     retry_after = duration(headers.get("retry-after", ""))
     delay = max(61.0 if token_reset is None else token_reset + 1, retry_after or 0)
-    if response.status_code != 429:
+    if response.status_code not in {413, 429}:
         return "response", delay, None
 
     match = re.search(
         r"on (?:tokens|requests) per (?:minute|day) \((TPM|RPM|TPD|RPD)\)"
-        r": Limit ([0-9,]+), Used ([0-9,]+), Requested ([0-9,]+)",
+        r": Limit ([0-9,]+), (?:Used ([0-9,]+), )?Requested ([0-9,]+)",
         response.text,
         re.IGNORECASE,
     )
     if match:
         window = match[1].upper()
         limit, used, requested = (
-            int(value.replace(",", "")) for value in match.groups()[1:]
+            int(value.replace(",", "")) if value else None
+            for value in match.groups()[1:]
         )
         counts = limit, used, requested
         if requested > limit:
@@ -51,6 +52,8 @@ def quota_status(response):
         if window in {"TPD", "RPD"}:
             return "daily_quota", delay, counts
         return "minute_quota", delay, counts
+    if response.status_code == 413:
+        return "request_too_large", delay, None
     if headers.get("x-ratelimit-remaining-requests") == "0":
         return "daily_quota", delay, None
     return "unclassified_rate_limit", delay, None
@@ -96,7 +99,7 @@ class PacedGuard(Guard):
         loop = asyncio.get_running_loop()
         self.ready_at = loop.time() + 61
         response = await send(client, request, **kwargs)
-        if response.status_code == 429:
+        if response.status_code in {413, 429}:
             await response.aread()
         status, delay, counts = quota_status(response)
         self.ready_at = loop.time() + delay
