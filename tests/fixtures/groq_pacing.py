@@ -1,7 +1,6 @@
 """Single-worker Groq pacing for the disposable Ticket 06 LiteLLM gateway."""
 
 import asyncio
-import logging
 import re
 
 import httpx
@@ -10,7 +9,13 @@ from litellm.llms.custom_llm import CustomLLMError
 from emuru.models.gateway_guard import CLOUD_SECONDS, ROUTED_SECONDS, Guard
 
 GROQ_CHAT = httpx.URL("https://api.groq.com/openai/v1/chat/completions")
-log = logging.getLogger("LiteLLM Proxy")
+
+
+def record(fields):
+    try:
+        print(f"ticket06_groq {fields}", flush=True)
+    except OSError:
+        pass
 
 
 def duration(value):
@@ -78,11 +83,7 @@ class PacedGuard(Guard):
             if self.count != before + 1:
                 raise RuntimeError("Qualification expected exactly one Groq HTTP call")
             if result.usage:
-                log.warning(
-                    "ticket06_groq index=%d total_tokens=%d",
-                    self.count,
-                    result.usage.total_tokens,
-                )
+                record(f"index={self.count} total_tokens={result.usage.total_tokens}")
             return result
 
     async def observe(self, send, client, request, **kwargs):
@@ -101,13 +102,9 @@ class PacedGuard(Guard):
         self.ready_at = loop.time() + delay
         if status == "daily_quota":
             self.daily_exhausted = True
-        log.warning(
-            "ticket06_groq index=%d http=%d quota=%s next_delay=%.2fs counts=%s",
-            self.count,
-            response.status_code,
-            status,
-            delay,
-            counts,
+        record(
+            f"index={self.count} http={response.status_code} quota={status}"
+            f" next_delay={delay:.2f}s counts={counts}"
         )
         return response
 
