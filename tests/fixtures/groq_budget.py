@@ -1,5 +1,6 @@
 """Disposable Ticket 06 inference profile. Native authorization and tools still own all effects."""
 
+import hashlib
 import json
 
 import groq_pacing as pacing
@@ -20,6 +21,9 @@ PROPOSE = "mcp__vault__vault_propose"
 TARGET = 6500
 # shortcut: reserve for provider framing until Groq exposes exact preflight accounting.
 FRAMING = 384
+SPEC_APPENDIX = "### Execution specifications (planning only)"
+OWNER_APPROVAL = "On enabled deployments, the trusted transport binds owner, bot, vault"
+APPENDIX_DIGEST = "7384e3a89f651380fcd45f10af6efde79801c8e36072ec5d4f93c7e3b38a3559"
 
 
 def refuse(reason):
@@ -63,6 +67,19 @@ def tool_result(message):
     return json.loads(result["result"]) if "result" in result else result
 
 
+def omit_repeated_content(message):
+    text = message["content"]
+    start = text.index("{")
+    envelope, size = json.JSONDecoder().raw_decode(text[start:])
+    result = json.loads(envelope["result"])
+    result.pop("content", None)
+    envelope["result"] = json.dumps(result, ensure_ascii=False)
+    return {
+        **message,
+        "content": text[:start] + json.dumps(envelope) + text[start + size :],
+    }
+
+
 def paired_results(tail):
     results = {}
     if len(tail) % 2:
@@ -81,6 +98,47 @@ def paired_results(tail):
             refuse("Qualification tool already executed in this turn")
         results[name] = tool_result(reply)
     return results
+
+
+def scoped_system(text, guidance):
+    # Omit only the reviewed execution-spec format guidance for these two
+    # requests. Keep the note template, approval rules, and tool restrictions.
+    start = text.find(SPEC_APPENDIX)
+    end = text.find(OWNER_APPROVAL, start)
+    if start < 0 or end < 0:
+        refuse("Qualification requires the full pinned owner prompt")
+    digest = hashlib.sha256(text[start:end].encode()).hexdigest()
+    if digest != APPENDIX_DIGEST:
+        refuse("Qualification owner prompt differs from the reviewed version")
+    restrictions = (
+        "Execution specs and manual tracking are outside this turn. A plan, note, "
+        "or note approval grants no execution authority. Preserve anchors and exact "
+        "revisions. Use only registered schemas. Do not invent ownership, access, "
+        "dates, completed checks, or results. No shell commands, dependency installs, "
+        "or network exceptions are authorized through this conversation.\n\n"
+    )
+    return text[:start] + restrictions + text[end:] + "\n\n" + guidance
+
+
+def creation_schema(tool):
+    function = tool["function"]
+    parameters = function["parameters"]["properties"]
+    return {
+        **tool,
+        "function": {
+            **function,
+            "description": "Store a new project-note preview for separate owner approval.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {**parameters["path"], "enum": [f"10_Projects/{NAME}"]},
+                    "content": {"type": "string"},
+                },
+                "required": ["path", "content"],
+                "additionalProperties": False,
+            },
+        },
+    }
 
 
 def step(intent, results):
@@ -157,12 +215,16 @@ def shape(messages, params):
         return messages, params, None
     if any(item["role"] not in {"system", "developer"} for item in messages[:index]):
         refuse("Qualification request requires a fresh owner session")
-    chosen, guidance, cap = step(intent, paired_results(messages[index + 1 :]))
+    tail = messages[index + 1 :]
+    results = paired_results(tail)
+    chosen, guidance, cap = step(intent, results)
     tools = [
         tool for tool in params.get("tools", []) if tool["function"]["name"] == chosen
     ]
     if len(tools) != int(chosen is not None):
         refuse("Qualification tool is unavailable")
+    if chosen == PROPOSE:
+        tools = [creation_schema(tools[0])]
     choice = {"type": "function", "function": {"name": chosen}} if chosen else "none"
     if params.get("tool_choice") == "none" and chosen:
         refuse("Qualification tool is blocked by native policy")
@@ -170,9 +232,15 @@ def shape(messages, params):
     if system["role"] != "system" or not isinstance(system["content"], str):
         refuse("Qualification system prompt is unavailable")
     scoped = [
-        {**system, "content": system["content"] + "\n\n" + guidance},
+        {**system, "content": scoped_system(system["content"], guidance)},
         *messages[1:],
     ]
+    if intent == NOTE and chosen is None:
+        # The approval UI reads the unabridged draft from the vault journal.
+        for offset, name in enumerate(results):
+            if name in (OPEN, PROPOSE):
+                position = index + 2 * offset + 2
+                scoped[position] = omit_repeated_content(scoped[position])
     return (
         scoped,
         {**params, "tools": tools, "tool_choice": choice, "max_tokens": cap},
