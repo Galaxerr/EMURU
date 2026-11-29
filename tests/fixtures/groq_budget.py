@@ -235,6 +235,8 @@ def shape(messages, params):
     else:
         return messages, params, None
     intent = messages[index].get("content")
+    if isinstance(intent, str) and intent.strip().removesuffix(".") == EDIT[:-1]:
+        intent = EDIT
     if intent not in (EDIT, NOTE):
         return messages, params, None
     if any(item["role"] not in {"system", "developer"} for item in messages[:index]):
