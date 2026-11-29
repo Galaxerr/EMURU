@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from copy import deepcopy
 
 import groq_pacing as pacing
 import tiktoken
@@ -177,7 +178,10 @@ def step(intent, results):
         if calls == (RESOLVE,) and results[RESOLVE].get("status") == "resolved":
             return (
                 PREPARE,
-                "Prepare the exact allowed create-and-check scope. Include README.md and add_numbers.py in read.",
+                (
+                    'Prepare the allowed scope with operations ["check", "edit"] and check unit. '
+                    "Include README.md and add_numbers.py in read."
+                ),
                 640,
             )
         if calls == (RESOLVE, PREPARE) and results[PREPARE].get("status") == "prepared":
@@ -251,6 +255,15 @@ def shape(messages, params):
         refuse("Qualification tool is unavailable")
     if chosen == PROPOSE:
         tools = [creation_schema(tools[0])]
+    elif chosen == PREPARE:
+        tools = deepcopy(tools)
+        properties = tools[0]["function"]["parameters"]["properties"]
+        properties["operations"].update(
+            items={"type": "string", "enum": ["check", "edit"]},
+            minItems=2,
+            maxItems=2,
+            uniqueItems=True,
+        )
     choice = {"type": "function", "function": {"name": chosen}} if chosen else "none"
     if params.get("tool_choice") == "none" and chosen:
         refuse("Qualification tool is blocked by native policy")
