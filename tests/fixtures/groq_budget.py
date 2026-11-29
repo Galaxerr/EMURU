@@ -20,7 +20,8 @@ OPEN = "mcp__vault__vault_open"
 PROPOSE = "mcp__vault__vault_propose"
 TARGET = 6500
 # shortcut: reserve for provider framing until Groq exposes exact preflight accounting.
-FRAMING = 384
+# The first two scoped live estimates exceeded Groq's reported input by 129 and 224.
+FRAMING = 192
 SPEC_APPENDIX = "### Execution specifications (planning only)"
 OWNER_APPROVAL = "On enabled deployments, the trusted transport binds owner, bot, vault"
 APPENDIX_DIGEST = "7384e3a89f651380fcd45f10af6efde79801c8e36072ec5d4f93c7e3b38a3559"
@@ -67,13 +68,18 @@ def tool_result(message):
     return json.loads(result["result"]) if "result" in result else result
 
 
-def omit_repeated_content(message):
+def compact_result(message, name):
     text = message["content"]
     start = text.index("{")
     envelope, size = json.JSONDecoder().raw_decode(text[start:])
     result = json.loads(envelope["result"])
-    result.pop("content", None)
-    envelope["result"] = json.dumps(result, ensure_ascii=False)
+    if name == SEARCH:
+        # The scoped duplicate check needs paths and completeness. The open
+        # result supplies any source text used for drafting.
+        result["results"] = [{"path": row["path"]} for row in result["results"]]
+    else:
+        result.pop("content", None)
+    envelope["result"] = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
     return {
         **message,
         "content": text[:start] + json.dumps(envelope) + text[start + size :],
@@ -100,24 +106,42 @@ def paired_results(tail):
     return results
 
 
-def scoped_system(text, guidance):
-    # Omit only the reviewed execution-spec format guidance for these two
-    # requests. Keep the note template, approval rules, and tool restrictions.
-    start = text.find(SPEC_APPENDIX)
-    end = text.find(OWNER_APPROVAL, start)
+def replace_appendix(text, heading, next_heading, digest, replacement=""):
+    start = text.find(heading)
+    end = text.find(next_heading, start)
     if start < 0 or end < 0:
         refuse("Qualification requires the full pinned owner prompt")
-    digest = hashlib.sha256(text[start:end].encode()).hexdigest()
-    if digest != APPENDIX_DIGEST:
+    if hashlib.sha256(text[start:end].encode()).hexdigest() != digest:
         refuse("Qualification owner prompt differs from the reviewed version")
+    return text[:start] + replacement + text[end:]
+
+
+def scoped_system(text, guidance):
+    # These requests use neither execution specifications nor board tracking.
+    # Keep the note template, approval rules, and tool restrictions.
     restrictions = (
         "Execution specs and manual tracking are outside this turn. A plan, note, "
-        "or note approval grants no execution authority. Preserve anchors and exact "
+        "note approval, or tracking grants no execution authority. Preserve anchors and exact "
         "revisions. Use only registered schemas. Do not invent ownership, access, "
         "dates, completed checks, or results. No shell commands, dependency installs, "
         "or network exceptions are authorized through this conversation.\n\n"
     )
-    return text[:start] + restrictions + text[end:] + "\n\n" + guidance
+    text = replace_appendix(
+        text, SPEC_APPENDIX, OWNER_APPROVAL, APPENDIX_DIGEST, restrictions
+    )
+    text = replace_appendix(
+        text,
+        "For a factual question:",
+        "Before saving:",
+        "655119d981af7ae237e7cc2553e6ce1cae9cef88e2d6639e5e7ba208ea9061d9",
+    )
+    text = replace_appendix(
+        text,
+        "## Manual project tracking",
+        "## Failures and scope",
+        "78237bbf11f11c6e6cc9adf4aab0e2ce641733dfd447ba8119c561a490c70a02",
+    )
+    return text + "\n\n" + guidance
 
 
 def creation_schema(tool):
@@ -235,12 +259,12 @@ def shape(messages, params):
         {**system, "content": scoped_system(system["content"], guidance)},
         *messages[1:],
     ]
-    if intent == NOTE and chosen is None:
+    if intent == NOTE:
         # The approval UI reads the unabridged draft from the vault journal.
         for offset, name in enumerate(results):
-            if name in (OPEN, PROPOSE):
+            if name == SEARCH or (chosen is None and name in (OPEN, PROPOSE)):
                 position = index + 2 * offset + 2
-                scoped[position] = omit_repeated_content(scoped[position])
+                scoped[position] = compact_result(scoped[position], name)
     return (
         scoped,
         {**params, "tools": tools, "tool_choice": choice, "max_tokens": cap},
