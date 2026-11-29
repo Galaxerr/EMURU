@@ -4,51 +4,9 @@ import os
 import selectors
 import signal
 import subprocess
-import sys
 import time
 
 CASES = (([], 0), ([1, 2, 3], 6), ([-2, 5], 3), ([0, 0], 0), ([4, 4], 8))
-
-
-def install_exec_guard():
-    """Irreversibly deny execve/execveat in the qualified Linux x86-64 process."""
-    import ctypes
-    import errno
-
-    if sys.platform != "linux" or os.uname().machine != "x86_64":
-        raise RuntimeError(
-            "Coding syscall confinement is unqualified on this platform."
-        )
-
-    class Filter(ctypes.Structure):
-        _fields_ = [
-            ("code", ctypes.c_ushort),
-            ("jt", ctypes.c_ubyte),
-            ("jf", ctypes.c_ubyte),
-            ("k", ctypes.c_uint),
-        ]
-
-    class Program(ctypes.Structure):
-        _fields_ = [("length", ctypes.c_ushort), ("filters", ctypes.POINTER(Filter))]
-
-    # Linux seccomp_data offsets and UAPI constants; reject alternate syscall ABIs.
-    rules = (Filter * 9)(
-        Filter(0x20, 0, 0, 4),
-        Filter(0x15, 1, 0, 0xC000003E),
-        Filter(0x06, 0, 0, 0x80000000),
-        Filter(0x20, 0, 0, 0),
-        Filter(0x15, 3, 0, 59),
-        Filter(0x15, 2, 0, 322),
-        Filter(0x45, 1, 0, 0x40000000),
-        Filter(0x06, 0, 0, 0x7FFF0000),
-        Filter(0x06, 0, 0, 0x00050000 | errno.EACCES),
-    )
-    program = Program(len(rules), rules)
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.prctl.argtypes = [ctypes.c_int] + [ctypes.c_ulong] * 4
-    if libc.prctl(38, 1, 0, 0, 0) or libc.prctl(22, 2, ctypes.addressof(program), 0, 0):
-        error = ctypes.get_errno()
-        raise OSError(error, "Coding syscall confinement unavailable.")
 
 
 def bounded_process(

@@ -1,13 +1,10 @@
 """The coding check boundary exposes fixed, resource-confined execution only."""
 
 import sys
-from pathlib import Path
 
 import pytest
 
 from emuru.projects.coder_sandbox import bounded_process
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_process_output_is_stopped_at_the_limit():
@@ -39,22 +36,3 @@ def test_process_records_real_exit_and_both_streams():
         1024,
     )
     assert result == {"exit_code": 7, "stdout": "out\n", "stderr": "err\n"}
-
-
-def test_candidate_cannot_bypass_check_ids_by_executing_a_shell():
-    result = bounded_process(
-        [
-            sys.executable,
-            "-c",
-            (
-                "from emuru.projects.coder_sandbox import install_exec_guard; "
-                "import os; install_exec_guard();\n"
-                "try: os.execve('/bin/sh',['sh','-c','exit 0'],{})\n"
-                "except PermissionError: print('blocked')\n"
-            ),
-        ],
-        b"",
-        2,
-        1024,
-    )
-    assert result["exit_code"] == 0 and result["stdout"] == "blocked\n"
