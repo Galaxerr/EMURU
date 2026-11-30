@@ -55,9 +55,10 @@ def test_supervised_create_keeps_stdin_and_approved_confinement():
     assert command[-3:] == ["-I", "-c", service["command"][0]]
 
 
-from emuru.projects import board, coder_board, scout_board, supervisor, supervisor_scout
-from emuru.projects.dispatcher import dispatcher_lock
+from emuru.projects import board, scout_board, supervisor, supervisor_scout
+from emuru.projects.coder.history import coder_history as coder_board
 from emuru.projects.scout import digest
+from emuru.projects.supervisor import dispatcher_lock
 
 ENSURE_IDLE = coder_board.ensure_idle
 MONOTONIC_NS = time.monotonic_ns

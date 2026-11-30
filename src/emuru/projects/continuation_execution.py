@@ -162,12 +162,12 @@ def compose(grant, outputs):
 
 def inputs(folder, grant):
     """Reopen immutable dependency trees, recursively verifying exact provenance."""
-    from emuru.projects.coder import load_grant
-    from emuru.projects.coder_runtime import (
+    from emuru.projects.coder.coder_scope import load_grant
+    from emuru.projects.coder.history.coder_history import (
         _tree_matches,
         verify_evidence,
     )
-    from emuru.projects.reviewer import OUTPUT_BYTES, _read
+    from emuru.projects.coder.history.coder_review import OUTPUT_BYTES, _read
 
     outputs = []
     bindings = grant["continuation"]["predecessors"]
@@ -214,7 +214,7 @@ def inputs(folder, grant):
         original_folder = previous
         original_report = report
         if is_rework(parent):
-            from emuru.projects.rework import lineage
+            from emuru.projects.coder.history.coder_rework import lineage
 
             original_folder, _, original_report, _ = lineage(previous, parent)
         original = _tree_matches(
@@ -241,8 +241,9 @@ def inputs(folder, grant):
 
 def verify_binding(home, root, grant, contracts, bindings, allowance, records):
     """Require exact closure and independently verified native reviews before claim."""
-    from emuru.projects import board, reviewer
-    from emuru.projects.coder import load_grant
+    from emuru.projects import board
+    from emuru.projects.coder.coder_scope import load_grant
+    from emuru.projects.coder.history import coder_review as reviewer
 
     value = grant["continuation"]
     contract = next(

@@ -6,7 +6,7 @@ import socket
 import struct
 import time
 
-from emuru.projects.reviewer import unique_fields
+from emuru.projects.scout import unique_fields
 
 MAX_FRAME = 8 * 1024 * 1024
 PEER = struct.Struct("iII")

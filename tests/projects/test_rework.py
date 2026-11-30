@@ -3,11 +3,11 @@
 import pytest
 from historical_coder_case import qualification_fixture
 
-from emuru.projects.coder import validate_grant
+from emuru.projects.coder.coder_scope import validate_grant
 
 
 def test_rework_grant_requires_complete_explicit_parent_authority(tmp_path):
-    from emuru.projects import reviewer
+    from emuru.projects.coder.history import coder_review as reviewer
 
     _, original = qualification_fixture(tmp_path / "fixture")
     grant = {
@@ -53,7 +53,7 @@ def test_rework_grant_requires_complete_explicit_parent_authority(tmp_path):
     ],
 )
 def test_aggregate_ceiling_accepts_limit_refuses_one_over(quantity, ceiling):
-    from emuru.projects.rework import bounded
+    from emuru.projects.coder.history.coder_rework import bounded
 
     total = {
         "coder_runs": 2,

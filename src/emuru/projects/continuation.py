@@ -472,8 +472,7 @@ def _render(plan, *, complete=False):
 
 
 def _manifest(home, value=None, identity=None):
-    from emuru.projects.coder_board import _write_new
-    from emuru.projects.coder_runtime import _read_private
+    from emuru.vault.mutations import _read_private, _write_new
 
     folder = Path(home) / "emuru-projects/supervisor"
     # Immutable payloads share existing private grant storage, outside bounded ledger records.
@@ -555,7 +554,7 @@ def command(home, vault, root, text, owner, bot):
 
 
 def _bind(home, vault, root, preview, owner, bot, selection, token, request, text):
-    from emuru.projects.dispatcher import dispatcher_lock
+    from emuru.projects.supervisor import dispatcher_lock
     from emuru.projects.supervisor_controls import emergency_size
     from emuru.projects.supervisor_scout import metadata_pending
 
@@ -916,7 +915,7 @@ def _facts(home, vault, root, preview, plan):
                 lines.append(supervised)
             if "scout" in binding:
                 continue
-            from emuru.projects.coder_board import _find_attempt, status
+            from emuru.projects.coder.history.coder_history import _find_attempt, status
 
             if _find_attempt(home, card.id) is not None:
                 report = status(kb, db, card, home, root)
@@ -943,7 +942,7 @@ def _facts(home, vault, root, preview, plan):
 
 
 def manifest_bytes(home):
-    from emuru.projects.coder_runtime import _read_private
+    from emuru.vault.mutations import _read_private
 
     storage = Path(home) / "emuru-projects/continuation-manifests"
     if not storage.exists():

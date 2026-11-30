@@ -71,7 +71,9 @@ def metadata_pending(records):
         )
         capacity = METADATA_RESERVATION
         if stage["kind"] in {"coder-stage", "reviewer-stage"}:
-            from emuru.projects.supervisor_coder import METADATA_RESERVATION as capacity
+            from emuru.projects.coder.history.coder_supervised_history import (
+                METADATA_RESERVATION as capacity,
+            )
         if used > capacity:
             raise ValueError("Scout metadata reservation exceeded.")
         total += capacity - used
@@ -502,7 +504,7 @@ def event(home, admission, phase, **fields):
 
 def claim(home, root, grant, admission):
     from emuru.projects import scout_board
-    from emuru.projects.coder_board import ensure_idle
+    from emuru.projects.coder.history.coder_history import ensure_idle
 
     ensure_idle(home, root, None)
     with supervisor._locked(home, write=True) as (parent, size, marker):
@@ -636,7 +638,7 @@ def load(home, policy, task):
 
 def save_report(home, admission, report):
     from emuru.models.gateway import write_private
-    from emuru.projects.coder_runtime import _read_private
+    from emuru.vault.mutations import _read_private
 
     with supervisor._locked(home) as (parent, size, marker):
         records, _ = supervisor._records(parent, size, marker)

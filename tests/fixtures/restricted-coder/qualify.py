@@ -18,8 +18,8 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "src"))
 
 from emuru.deployment import source_identity
-from emuru.projects.coder import LIMITS, source_diff
-from emuru.projects.coder_sandbox import bounded_process
+from emuru.projects.coder.coder_scope import LIMITS, source_diff
+from emuru.projects.process_limits import bounded_process
 from emuru.projects.scout import git
 
 FIXTURES = ROOT / "tests/fixtures/restricted-coder"

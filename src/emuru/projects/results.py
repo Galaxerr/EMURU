@@ -43,8 +43,10 @@ def verify_completion(home, vault, root, spec, task, run, owner, bot):
     """Reopen a stopped native completion, never infer it from a model summary."""
     import json
 
-    from emuru.projects import board, coder_board, reviewer
-    from emuru.projects.coder import load_grant
+    from emuru.projects import board
+    from emuru.projects.coder.coder_scope import load_grant
+    from emuru.projects.coder.history import coder_history as coder_board
+    from emuru.projects.coder.history import coder_review as reviewer
     from emuru.projects.scout import digest
     from emuru.vault import mutations as m
 
@@ -478,7 +480,7 @@ def operator_verification(home, vault, binding):
     from pathlib import Path
 
     from emuru.hermes.profile import installed_runtime
-    from emuru.projects.coder_sandbox import bounded_process
+    from emuru.projects.process_limits import bounded_process
     from emuru.projects.scout import encoded
 
     root = Path(__file__).resolve().parents[3]

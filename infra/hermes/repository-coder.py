@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
 from emuru.hermes.profile import installed_runtime
-from emuru.projects.coder import LIMITS
+from emuru.projects.coder.coder_scope import LIMITS
 from emuru.projects.repository_channel import RepositoryChannel
 from emuru.projects.repository_checks import valid_contract
 from emuru.projects.repository_dispatch import (

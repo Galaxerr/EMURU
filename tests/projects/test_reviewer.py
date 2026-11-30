@@ -5,8 +5,8 @@ import json
 import pytest
 from historical_coder_case import qualification_fixture
 
-from emuru.projects import reviewer
-from emuru.projects.coder import validate_grant
+from emuru.projects.coder.coder_scope import validate_grant
+from emuru.projects.coder.history import coder_review as reviewer
 
 
 def verdict(**updates):

@@ -4,8 +4,10 @@ import hashlib
 import re
 from pathlib import Path
 
-from emuru.projects import coder_board, supervisor
-from emuru.projects.coder import validate_grant
+from emuru.projects import supervisor
+from emuru.projects.coder.coder_scope import validate_grant
+from emuru.projects.coder.history import coder_history as coder_board
+from emuru.projects.coder.history import coder_review as reviewer
 from emuru.projects.scout import digest, encoded
 from emuru.projects.supervisor_controls import control_state
 from emuru.projects.supervisor_scout import (
@@ -103,12 +105,10 @@ def validate_record(value, records):
     ):
         raise ValueError("Coder reservation or enrollment binding invalid.")
     if review:
-        from emuru.projects.supervisor_reviewer import allowance as review_allowance
-
         if value["reserved"] != review_allowance():
             raise ValueError("Reviewer reservation changed.")
         return
-    from emuru.projects.coder import LIMITS
+    from emuru.projects.coder.coder_scope import LIMITS
 
     for counter, limit in (
         ("coder_iterations", "model_iterations"),
@@ -361,7 +361,7 @@ def load(home, grant):
             raise ValueError("Exact coder admission/grant/reservation required.")
         folder = coder_board.attempt_path(home, grant)
         if grant["schema"] in {2, 3, 4} and folder.exists():
-            from emuru.projects.reviewer import check_loop
+            from emuru.projects.coder.history.coder_review import check_loop
 
             check_loop(folder, grant)
             if coder_board._read_json(folder / "coder-stage.json") != {
@@ -379,8 +379,8 @@ def load(home, grant):
 class CoderStage:
     """Host-only capability for this admitted stage, never a worker credential."""
 
-    def __init__(self, home, vault, root, grant):
-        self.home, self.vault, self.root, self.grant = home, vault, root, grant
+    def __init__(self, home, root, grant):
+        self.home, self.root, self.grant = home, root, grant
         self.stage = load(home, grant)
 
     def records(self):
@@ -453,7 +453,7 @@ def projection(home, root, records, enrollment):
 
 
 def evidence(stage, folder, run):
-    from emuru.projects.coder_runtime import _read_private, verify_evidence
+    from emuru.vault.mutations import _read_private, verify_evidence
 
     data = _read_private(
         Path(folder) / "evidence.json", stage.grant["limits"]["artifact_bytes"]
@@ -530,14 +530,8 @@ def native_status(home, root, grant, card, kb, db):
         for r in records
     ):
         return coder_board._status(kb, db, card, home, root, folder, grant)
-    from emuru.projects.supervisor_reviewer import (
-        current_stage,
-    )
-    from emuru.projects.supervisor_reviewer import (
-        native_status as review_status,
-    )
 
-    stage = current_stage(home, None, root, grant)
+    stage = current_stage(home, root, grant)
     if stage.stage["kind"] == "reviewer-stage":
         return review_status(stage, folder, card, kb, db)
     events = [r for r in records if r.get("admission") == stage.stage["generation"]]
@@ -594,4 +588,79 @@ def native_status(home, root, grant, card, kb, db):
         "task": card.id,
         "run": run["run"],
         "detail": "Coder effects uncertain; inspect exact processes; no replay.",
+    }
+
+
+def review_allowance():
+    # Review artifacts consume the existing coder/M5 artifact reservation once.
+    return {
+        **dict.fromkeys(supervisor.COUNTERS, 0),
+        "reviewer_runs": 1,
+        "active_seconds": reviewer.SECONDS,
+        "reviewer_iterations": reviewer.ITERATIONS,
+        "output_bytes": reviewer.OUTPUT_BYTES,
+    }
+
+
+class ReviewStage(CoderStage):
+    """Reuse the exact-process transport; reviewer capability admits models only."""
+
+    def __init__(self, home, root, grant):
+        self.home, self.root, self.grant = home, root, grant
+        with supervisor._locked(home) as (parent, size, marker):
+            records, _ = supervisor._records(parent, size, marker)
+        stage = next(
+            (
+                r
+                for r in records
+                if r["kind"] == "reviewer-stage"
+                and r["phase"] == "admitted"
+                and r["grant_sha256"] == digest(grant)
+            ),
+            None,
+        )
+        if stage is None or stage["reserved"] != review_allowance():
+            raise ValueError("Exact reviewer admission/grant/reservation required.")
+        self.stage = {**stage, "admission": digest(stage)}
+
+
+def current_stage(home, root, grant):
+    with supervisor._locked(home) as (parent, size, marker):
+        records, _ = supervisor._records(parent, size, marker)
+    if any(
+        r["kind"] == "reviewer-stage"
+        and r["phase"] == "admitted"
+        and r["grant_sha256"] == digest(grant)
+        for r in records
+    ):
+        return ReviewStage(home, root, grant)
+    return CoderStage(home, root, grant)
+
+
+def review_status(stage, folder, card, kb, db):
+    records = stage.records()
+    events = [r for r in records if r.get("admission") == stage.stage["generation"]]
+    stopped = stopped_status(events, card, kb, db, reviewer.REVIEWER)
+    if stopped is not None:
+        return stopped
+    result = reviewer.status(kb, db, card, stage.home, stage.root, stage.grant, folder)
+    if result and result["status"] in {
+        "verified",
+        "changes_requested",
+        "review_rejected",
+        "blocked",
+    }:
+        receipt = result["evidence"]
+        if (
+            not resources_stopped(events)
+            or receipt["model_calls"]
+            != sum(r["phase"] == "model-admitted" for r in events)
+            or reviewer._stage(folder / "review")["deadline_ns"]
+            != stage.stage["deadline_ns"]
+        ):
+            raise ValueError("Supervised reviewer completion proof incomplete.")
+        return result
+    return {
+        "status": "uncertain",
+        "detail": "Review attempted; inspect stop/evidence; no replacement or replay.",
     }

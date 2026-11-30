@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from emuru.projects.coder_sandbox import bounded_process
+from emuru.projects.process_limits import bounded_process
 
 
 def test_process_output_is_stopped_at_the_limit():

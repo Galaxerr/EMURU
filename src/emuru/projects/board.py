@@ -372,7 +372,7 @@ def project_command(home, vault, root, text, owner, bot):
                         f"Repository: {evidence['repository']}; baseline: {evidence['baseline']}; report SHA-256: {evidence['sha256']}"
                     )
                 continue
-            from emuru.projects.coder_board import _find_attempt
+            from emuru.projects.coder.history.coder_history import _find_attempt
 
             try:
                 coder_intent = _find_attempt(home, card.id) is not None
@@ -384,7 +384,7 @@ def project_command(home, vault, root, text, owner, bot):
                 or card.result
                 and '"grant_id"' in card.result
             ):
-                from emuru.projects.coder_board import status
+                from emuru.projects.coder.history.coder_history import status
 
                 report = status(kb, db, card, home, root)
                 lines.append(
@@ -506,7 +506,7 @@ def orphan_repository_cards(home, attempt):
 
 
 def require_no_legacy_coder_claim(home, root):
-    from emuru.projects import coder_board
+    from emuru.projects.coder.history import coder_history as coder_board
 
     resolved = coder_board.require_resolved_attempts(home, root)
     statuses = tuple(sorted(coder_board.ACTIVE))

@@ -29,7 +29,9 @@ SCOPE = (
 
 def additional(tasks, scout=0):
     """Section 5 maxima, respecting smaller coder grants; artifacts are per loop."""
-    from emuru.projects import supervisor_reviewer
+    from emuru.projects.coder.history import (
+        coder_supervised_history as supervisor_reviewer,
+    )
 
     total = dict.fromkeys(supervisor.COUNTERS, 0)
     for task in tasks:
@@ -44,7 +46,7 @@ def additional(tasks, scout=0):
             "artifact_bytes": limits["artifact_bytes"],
         }
         # Keep stage formulas in agreement with actual admission; review is fixed.
-        review = supervisor_reviewer.allowance()
+        review = supervisor_reviewer.review_allowance()
         for k in total:
             total[k] += attempts * (coder[k] + review[k])
         total["artifact_bytes"] += 17 * 1024**2 - attempts * limits["artifact_bytes"]
@@ -309,8 +311,9 @@ def _retry_records(home, parent, size, marker, matches):
 
 def verified_completion(home, vault, root, kb, db, card):
     """Reopen the immutable review and matching terminal native receipt."""
-    from emuru.projects import coder_board, reviewer
-    from emuru.projects.coder import load_grant
+    from emuru.projects.coder.coder_scope import load_grant
+    from emuru.projects.coder.history import coder_history as coder_board
+    from emuru.projects.coder.history import coder_review as reviewer
 
     if card.status not in {"done", "archived"}:
         return False

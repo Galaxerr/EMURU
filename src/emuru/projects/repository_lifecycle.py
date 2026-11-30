@@ -410,8 +410,8 @@ class Journal:
         return evidence_id
 
     def read_evidence(self, attempt, evidence_id):
-        from emuru.projects.coder_runtime import _read_private
-        from emuru.projects.reviewer import unique_fields
+        from emuru.projects.scout import unique_fields
+        from emuru.vault.mutations import _read_private
 
         data = _read_private(
             self.home

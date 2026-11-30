@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from emuru.projects.continuation_execution import is_rework
-from emuru.projects.scout import digest, encoded
+from emuru.projects.scout import digest, encoded, unique_fields
 
 INPUT_BYTES = 256 * 1024
 OUTPUT_BYTES = 64 * 1024
@@ -36,13 +36,6 @@ CHECKLIST = (
 
 def authority():
     return {"schema": 1, "enabled": True, "checklist": digest(CHECKLIST)}
-
-
-def unique_fields(pairs):
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("Duplicate review fields.")
-    return result
 
 
 def parse_verdict(raw, paths):
@@ -87,7 +80,7 @@ def parse_verdict(raw, paths):
 
 
 def _read(path, limit=32768):
-    from emuru.projects.coder_runtime import _read_private
+    from emuru.vault.mutations import _read_private
 
     raw = _read_private(path, limit)
     value = json.loads(raw, object_pairs_hook=unique_fields)
@@ -101,7 +94,7 @@ def _read(path, limit=32768):
 
 
 def _reservation(folder, grant):
-    from emuru.projects import rework
+    from emuru.projects.coder.history import coder_rework as rework
 
     total = rework.reservation(grant)
     loop = grant["grant_id"]
@@ -123,7 +116,7 @@ def check_loop(folder, grant):
 
 
 def _stopped(folder):
-    from emuru.projects.coder_board import _processes
+    from emuru.projects.coder.history.coder_history import _processes
 
     states = {}
     for event in _processes(folder):
@@ -173,8 +166,9 @@ def _coder_usage(folder, grant, report):
 
 def packet(home, vault, root, task_id, grant, folder, run):
     """Reopen current authority and all source/check bytes; never truncate context."""
-    from emuru.projects import board, coder_board
-    from emuru.projects.coder_runtime import (
+    from emuru.projects import board
+    from emuru.projects.coder.history import coder_history as coder_board
+    from emuru.projects.coder.history.coder_history import (
         _read_private,
         _tree_matches,
         verify_evidence,
@@ -220,7 +214,7 @@ def packet(home, vault, root, task_id, grant, folder, run):
         "limitations": "Fixed Monty cases only; native unittest completion and native/Monty equivalence unverified.",
     }
     if is_rework(grant):
-        from emuru.projects import rework
+        from emuru.projects.coder.history import coder_rework as rework
 
         previous, _, parent_report, receipt = rework.lineage(folder, grant)
         value["rework_initial"] = value["original"]
@@ -255,7 +249,7 @@ def _prepared(
     historical=False,
 ):
     """Shared current-authority, immutable context and native ownership predicate."""
-    from emuru.projects import coder_board
+    from emuru.projects.coder.history import coder_history as coder_board
 
     review = folder / "review"
     intent, reviewer_run = _read(review / "intent.json"), _read(review / "run.json")
@@ -377,7 +371,7 @@ def verify(
     historical=False,
 ):
     """Read a retained reviewer receipt and verify its native run and artifacts."""
-    from emuru.projects import coder_board
+    from emuru.projects.coder.history import coder_history as coder_board
 
     intent, value, report, evidence, loop, coder_run, current = _prepared(
         home,
@@ -496,7 +490,7 @@ def verify(
 
 def status(kb, db, card, home, root, grant, folder):
     """Read-only status; incomplete/unknown facts never release exclusion."""
-    from emuru.projects.coder_runtime import _read_private, verify_evidence
+    from emuru.vault.mutations import _read_private, verify_evidence
     from emuru.vault.target import _read_record
 
     try:
@@ -504,7 +498,7 @@ def status(kb, db, card, home, root, grant, folder):
         data = _read_private(
             folder / "evidence.json", grant["limits"]["artifact_bytes"]
         )
-        from emuru.projects.coder_board import _read_json
+        from emuru.projects.coder.history.coder_history import _read_json
 
         original = _read_json(folder / "run.json")
         if not verify_evidence(

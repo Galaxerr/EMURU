@@ -12,9 +12,9 @@ from unittest.mock import patch
 from emuru.hermes.profile import profile_home
 from emuru.projects import repository_lifecycle as history
 from emuru.projects import supervisor_lifecycle
-from emuru.projects.dispatcher import dispatcher_lock
 from emuru.projects.publication_service import STATE, call
 from emuru.projects.repository_publication import Publisher
+from emuru.projects.supervisor import dispatcher_lock
 
 
 def publication_digest():

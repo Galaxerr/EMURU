@@ -9,7 +9,8 @@ import pytest
 from historical_coder_case import qualification_fixture
 from project_board_case import SPEC
 
-from emuru.projects import board, coder_board, supervisor
+from emuru.projects import board, supervisor
+from emuru.projects.coder.history import coder_history as coder_board
 from emuru.projects.scout import digest
 from emuru.projects.spec import spec_markdown
 from emuru.projects.supervisor_controls import owner_control

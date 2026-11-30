@@ -6,7 +6,8 @@ import subprocess
 
 import pytest
 
-from emuru.projects import coder, scout
+from emuru.projects import scout
+from emuru.projects.coder import coder_scope as coder
 
 
 @pytest.fixture
@@ -124,7 +125,7 @@ def test_unsafe_grant_files_never_confer_authority(grant, tmp_path, attack):
 
 
 def test_continuation_execution_grant_binds_exact_input_and_predecessors(grant):
-    from emuru.projects.reviewer import authority
+    from emuru.projects.coder.history.coder_review import authority
 
     grant.update(schema=4, review=authority(), rework=None)
     grant["continuation"] = {

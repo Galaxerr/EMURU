@@ -85,7 +85,7 @@ def validate_grant(grant):
         ):
             raise ValueError("Invalid coder approval reuse authority.")
     if review:
-        from emuru.projects.reviewer import authority
+        from emuru.projects.coder.history.coder_review import authority
 
         if (
             grant["review"] != authority()
@@ -98,7 +98,7 @@ def validate_grant(grant):
 
         validate(grant)
     if is_rework(grant):
-        from emuru.projects.rework import validate_authority
+        from emuru.projects.coder.history.coder_rework import validate_authority
 
         validate_authority(grant)
     patterns = {

@@ -5,11 +5,11 @@ import os
 import tempfile
 from pathlib import Path
 
-from emuru.projects.coder_board import _write_new
-from emuru.projects.coder_runtime import _read_private
 from emuru.projects.scout import digest, encoded, git, selected_path
 from emuru.vault.mutations import (
     _publish_note,
+    _read_private,
+    _write_new,
     directory,
     private_directory,
     publish_note,

@@ -4,8 +4,9 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from emuru.projects import coder_board, supervisor
-from emuru.projects.dispatcher import dispatcher_lock
+from emuru.projects import supervisor
+from emuru.projects.coder.history import coder_history as coder_board
+from emuru.projects.supervisor import dispatcher_lock
 from emuru.projects.supervisor_scout import unresolved
 
 FENCE_SCHEMA = 1
@@ -135,7 +136,7 @@ def check_compatible(home, root):
 
 
 def require_absent(kind, identity):
-    from emuru.projects.coder_sandbox import bounded_process
+    from emuru.projects.process_limits import bounded_process
 
     command = [
         "docker",
@@ -188,7 +189,10 @@ def inspect_idle(home, root, records, *, host=True, native=True):
 
             stopped = not host or all_stopped(records, stage)
         else:
-            from emuru.projects.supervisor_coder import projection, resources_stopped
+            from emuru.projects.coder.history.coder_supervised_history import (
+                projection,
+                resources_stopped,
+            )
 
             stopped = not host or resources_stopped(events)
         if not stopped:

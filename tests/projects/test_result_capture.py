@@ -321,7 +321,10 @@ def test_continuation_capture_schema4_reopens_review_before_capture(
 ):
     from contextlib import contextmanager
 
-    from emuru.projects import board, coder, coder_board, reviewer
+    from emuru.projects import board
+    from emuru.projects.coder import coder_scope as coder
+    from emuru.projects.coder.history import coder_history as coder_board
+    from emuru.projects.coder.history import coder_review as reviewer
 
     grant = {"schema": 4, "proposal": "a" * 32, "owner": 42, "bot": 7}
     monkeypatch.setattr(coder_board, "_find_attempt", lambda *a: tmp_path)

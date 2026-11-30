@@ -8,7 +8,6 @@ import time
 from pathlib import Path
 
 from emuru.projects import repository_authority as authority
-from emuru.projects.coder_runtime import _read_private
 from emuru.projects.publication_service import call
 from emuru.projects.repository_destination import read_choice
 from emuru.projects.repository_dispatch import candidate
@@ -25,6 +24,7 @@ from emuru.projects.scout import MAX_FILE_BYTES, digest, git, selected_path
 from emuru.projects.supervisor_lifecycle import require_admission
 from emuru.telegram.queue import confirmed_repository_claim
 from emuru.vault import mutations
+from emuru.vault.mutations import _read_private
 
 
 def reviewed(home, records, attempt, owner, bot, repository, *, files=False):

@@ -1,6 +1,6 @@
 """Qualification authority belongs to observed checks and bytes, never prose."""
 
-from emuru.projects.coder_runtime import _accepted
+from emuru.projects.coder.history.coder_history import _accepted
 
 
 def test_native_summary_is_never_test_completion_evidence():

@@ -5,7 +5,8 @@ from contextlib import nullcontext
 import pytest
 from project_fixtures import ROOT, durable, enroll_scout
 
-from emuru.projects import coder_board, supervisor
+from emuru.projects import supervisor
+from emuru.projects.coder.history import coder_history as coder_board
 
 
 @pytest.fixture
@@ -99,7 +100,7 @@ def test_wake_clears_only_fence_after_idle_and_keeps_history(controls):
 @pytest.mark.parametrize("failure", ["source", "inspection", "lock", "interrupted"])
 def test_failed_or_uncertain_wake_retains_fence(scout_enrollment, monkeypatch, failure):
     from emuru.projects import supervisor_lifecycle as lifecycle
-    from emuru.projects.dispatcher import dispatcher_lock
+    from emuru.projects.supervisor import dispatcher_lock
 
     home, _policy, _grant, card, scout = scout_enrollment
     enroll_scout(home, scout, card, "sha256:" + "a" * 64)
@@ -229,7 +230,7 @@ def test_idle_sleep_releases_short_lock_and_retains_fence_on_failure(
     import runpy
 
     from emuru.projects import supervisor_lifecycle as lifecycle
-    from emuru.projects.dispatcher import dispatcher_lock
+    from emuru.projects.supervisor import dispatcher_lock
 
     home, _policy, _grant, card, scout = scout_enrollment
     enroll_scout(home, scout, card, "sha256:" + "a" * 64)
@@ -271,7 +272,7 @@ def test_idle_sleep_releases_short_lock_and_retains_fence_on_failure(
     "stderr,exit_code", [("daemon unavailable", 1), ("", 0), ("", 1)]
 )
 def test_resource_inspection_failure_never_proves_stop(monkeypatch, stderr, exit_code):
-    from emuru.projects import coder_sandbox
+    from emuru.projects import process_limits as coder_sandbox
     from emuru.projects import supervisor_lifecycle as lifecycle
 
     monkeypatch.setattr(

@@ -27,7 +27,7 @@ def claim(home, root, grant, *, admission=None):
 
 
 def _claim(home, root, grant):
-    from emuru.projects.coder_board import ensure_idle
+    from emuru.projects.coder.history.coder_history import ensure_idle
 
     with project_board(home, root) as (kb, db):
         source, body, key, existing = _claim_binding(kb, db, home, grant)
@@ -39,7 +39,7 @@ def _claim(home, root, grant):
 
 def _claim_native(home, root, grant):
     """Fresh local native fence after lifetime-locked expensive evidence preflight."""
-    from emuru.projects.coder_board import _active_work
+    from emuru.projects.coder.history.coder_history import _active_work
 
     with project_board(home, root) as (kb, db):
         source, body, key, existing = _claim_binding(kb, db, home, grant)

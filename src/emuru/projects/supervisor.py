@@ -30,6 +30,27 @@ COUNTERS = (
 )
 
 
+@contextmanager
+def dispatcher_lock(home, *, create=True):
+    with mutations.directory(home) as parent:
+        mutations.private_directory(parent)
+    folder = home / "emuru-projects"
+    with mutations.directory(folder) as parent:
+        mutations.private_directory(parent)
+        fd = os.open(
+            "scout.lock",
+            (os.O_CREAT if create else 0) | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
+            0o600,
+            dir_fd=parent,
+        )
+        try:
+            mutations.regular(fd, private=True)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+        finally:
+            os.close(fd)
+
+
 def boot_id():
     return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 
@@ -55,7 +76,7 @@ def refuse_unsupported(home):
 
 
 def _read(parent, name):
-    from emuru.projects.reviewer import unique_fields
+    from emuru.projects.scout import unique_fields
 
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     with os.fdopen(fd, "rb") as stream:
@@ -296,7 +317,9 @@ def _records(parent, size, marker):
 
             validate_record(value, records)
         elif value.get("kind") in {"coder-stage", "reviewer-stage"}:
-            from emuru.projects.supervisor_coder import validate_record
+            from emuru.projects.coder.history.coder_supervised_history import (
+                validate_record,
+            )
 
             validate_record(value, records)
         elif not _validate_continuation_record(value, records):
@@ -362,7 +385,7 @@ def identity(root, image):
 
 def _initialize(home):
     """Commit opt-in first: interruption must never restore legacy launch authority."""
-    from emuru.projects.coder_board import _write_new
+    from emuru.vault.mutations import _write_new
 
     folder = Path(home) / "emuru-projects"
     with mutations.directory(folder) as parent:
@@ -406,7 +429,7 @@ def _recover_repository_tail(folder, parent, size, marker):
 
 
 def _append(folder, records, size, value, *, emergency=False):
-    from emuru.projects.coder_board import _write_new
+    from emuru.vault.mutations import _write_new
 
     with mutations.directory(folder.parent) as parent:
         marker, _ = _read(parent, "supervisor-enabled.json")
@@ -488,8 +511,8 @@ def enroll(
     bot=None,
 ):
     """Operator-only registration; never claim, initialize native state or launch work."""
-    from emuru.projects import board, coder_board
-    from emuru.projects.dispatcher import dispatcher_lock
+    from emuru.projects import board
+    from emuru.projects.coder.history import coder_history as coder_board
     from emuru.projects.scout import load_policy
 
     if stage != "scout" or type(seconds) is not int or not 1 <= seconds <= 86400:
@@ -732,7 +755,9 @@ def status(home, root, project, card):
     from emuru.projects.supervisor_scout import projection as scout_projection
 
     result.update(scout_projection(home, root, records, value))
-    from emuru.projects.supervisor_coder import projection as coder_projection
+    from emuru.projects.coder.history.coder_supervised_history import (
+        projection as coder_projection,
+    )
 
     result.update(coder_projection(home, root, records, value))
     return result

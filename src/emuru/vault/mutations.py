@@ -63,6 +63,35 @@ def regular(fd: int, *, private=False):
         raise ValueError("Private mutation file permissions invalid.")
 
 
+def _write_new(folder, name, data):
+    with directory(folder) as parent:
+        fd = os.open(
+            name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=parent,
+        )
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.fsync(parent)
+
+
+def _read_private(path, limit):
+    path = Path(path)
+    with directory(path.parent) as parent:
+        fd = os.open(
+            path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent
+        )
+        with os.fdopen(fd, "rb") as stream:
+            regular(stream.fileno(), private=True)
+            value = stream.read(limit + 1)
+    if len(value) > limit:
+        raise ValueError("Qualification artifact limit exceeded.")
+    return value
+
+
 @contextmanager
 def writer_lock(vault_root: Path):
     """All cooperating captures and index writers use this persistent inode."""

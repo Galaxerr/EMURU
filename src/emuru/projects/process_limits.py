@@ -1,12 +1,10 @@
-"""Fixed offline candidate execution; authoritative assertions stay outside it."""
+"""Bounded subprocess execution and teardown."""
 
 import os
 import selectors
 import signal
 import subprocess
 import time
-
-CASES = (([], 0), ([1, 2, 3], 6), ([-2, 5], 3), ([0, 0], 0), ([4, 4], 8))
 
 
 def bounded_process(

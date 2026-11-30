@@ -119,9 +119,12 @@ def project_control(text):
 
 def control_receipt(path, bot, uid, request, text_hash, *, response=None):
     """Queue-owned outcome receipt; no extra queue, schema or execution authority."""
-    from emuru.projects.coder_board import _write_new
-    from emuru.projects.coder_runtime import _read_private
-    from emuru.vault.mutations import directory, private_directory
+    from emuru.vault.mutations import (
+        _read_private,
+        _write_new,
+        directory,
+        private_directory,
+    )
 
     folder = Path(path).parent / "project-control-receipts"
     name = f"{bot}-{uid}.json"

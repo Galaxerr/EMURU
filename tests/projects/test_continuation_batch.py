@@ -3,7 +3,7 @@
 import pytest
 
 from emuru.projects import continuation_batch as batch
-from emuru.projects.coder import LIMITS
+from emuru.projects.coder.coder_scope import LIMITS
 
 
 @pytest.mark.parametrize(

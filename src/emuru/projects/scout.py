@@ -27,6 +27,13 @@ def encoded(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
 
 
+def unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate review fields.")
+    return result
+
+
 def digest(value):
     return hashlib.sha256(encoded(value)).hexdigest()
 

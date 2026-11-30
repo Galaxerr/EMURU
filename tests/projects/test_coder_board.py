@@ -4,7 +4,8 @@ from types import SimpleNamespace
 import pytest
 from historical_coder_case import qualification_fixture
 
-from emuru.projects import coder_board
+from emuru.projects.coder.history import coder_history as coder_board
+from emuru.vault.mutations import _write_new
 
 
 def test_attachment_verification_reopens_exact_retained_bytes(tmp_path):
@@ -84,7 +85,7 @@ def test_reopen_historical_coder_failure_and_process_receipt(tmp_path):
         "evidence.json": encoded(evidence),
         "diff.patch": b"",
     }.items():
-        coder_board._write_new(folder, name, data)
+        _write_new(folder, name, data)
 
     class Board:
         def latest_run(self, db, task_id):

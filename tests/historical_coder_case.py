@@ -3,8 +3,8 @@
 import uuid
 from pathlib import Path
 
-from emuru.projects.coder import LIMITS
-from emuru.projects.coder_sandbox import CASES
+from emuru.projects.coder.coder_scope import LIMITS
+from emuru.projects.coder.history.coder_history import CASES
 from emuru.projects.scout import digest, git
 
 
@@ -79,14 +79,16 @@ def qualification_fixture(folder):
 
 
 def historical_attempt(home, grant):
-    from emuru.projects import coder_board, reviewer
+    from emuru.projects.coder.history import coder_history as coder_board
+    from emuru.projects.coder.history import coder_review as reviewer
     from emuru.projects.scout import encoded
+    from emuru.vault.mutations import _write_new
 
     folder = coder_board.attempt_path(home, grant)
     folder.parent.mkdir(mode=0o700, exist_ok=True)
     folder.mkdir(mode=0o700)
-    coder_board._write_new(folder, "grant.json", encoded(grant))
-    coder_board._write_new(
+    _write_new(folder, "grant.json", encoded(grant))
+    _write_new(
         folder,
         "intent.json",
         encoded(
@@ -99,7 +101,7 @@ def historical_attempt(home, grant):
         ),
     )
     if grant["schema"] == 2:
-        coder_board._write_new(
+        _write_new(
             folder,
             "loop.json",
             encoded({"schema": 1, **reviewer._reservation(folder, grant)}),

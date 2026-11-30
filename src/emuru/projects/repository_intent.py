@@ -15,8 +15,7 @@ from emuru.projects.repository_lifecycle import (
     reservation,
     transaction,
 )
-from emuru.projects.reviewer import unique_fields
-from emuru.projects.scout import digest, git
+from emuru.projects.scout import digest, git, unique_fields
 from emuru.projects.supervisor_lifecycle import fenced, require_admission
 from emuru.telegram.queue import REPOSITORY_CONFIRM as CONFIRM
 from emuru.telegram.queue import confirmed_repository_claim
@@ -912,8 +911,8 @@ def notice_state(home, attempt):
 
 
 def start_notice(folder, attempt, owner, bot, update):
-    from emuru.projects.coder_board import _write_new
     from emuru.projects.scout import encoded
+    from emuru.vault.mutations import _write_new
 
     try:
         _write_new(

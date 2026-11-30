@@ -49,7 +49,7 @@ def validate_authority(grant):
 
 
 def parent(folder, grant):
-    from emuru.projects.coder import load_grant
+    from emuru.projects.coder.coder_scope import load_grant
 
     validate_authority(grant)
     previous = folder.parent / grant["rework"]["loop"]
@@ -72,9 +72,8 @@ def parent(folder, grant):
 
 def lineage(folder, grant):
     """Reopen both snapshots/receipts; never treat parent bytes as committed bytes."""
-    from emuru.projects.coder_board import _read_json
-    from emuru.projects.coder_runtime import verify_evidence
-    from emuru.projects.reviewer import OUTPUT_BYTES, _read
+    from emuru.projects.coder.history.coder_history import _read_json, verify_evidence
+    from emuru.projects.coder.history.coder_review import OUTPUT_BYTES, _read
 
     previous, original = parent(folder, grant)
     binding = grant["rework"]
@@ -100,7 +99,11 @@ def lineage(folder, grant):
 
 
 def reservation(grant):
-    from emuru.projects.reviewer import ITERATIONS, OUTPUT_BYTES, SECONDS
+    from emuru.projects.coder.history.coder_review import (
+        ITERATIONS,
+        OUTPUT_BYTES,
+        SECONDS,
+    )
 
     return {
         "coder_runs": 1,
@@ -122,7 +125,7 @@ def bounded(total):
 
 
 def check_artifacts(folder, grant, additional=0):
-    from emuru.projects.coder_runtime import _artifact_size
+    from emuru.projects.coder.history.coder_history import _artifact_size
 
     total = _artifact_size(folder) + additional
     if is_rework(grant):
@@ -134,7 +137,9 @@ def check_artifacts(folder, grant, additional=0):
 
 def verify_parent_review(home, vault, root, grant):
     """Reopen the predecessor's retained rejection without claiming work."""
-    from emuru.projects import board, coder_board, reviewer
+    from emuru.projects import board
+    from emuru.projects.coder.history import coder_history as coder_board
+    from emuru.projects.coder.history import coder_review as reviewer
 
     folder = coder_board.attempt_path(home, grant)
     previous, original, report, receipt = lineage(folder, grant)
@@ -164,8 +169,8 @@ def verify_parent_review(home, vault, root, grant):
 
 def selected(matches):
     """Select by exact immutable lineage, never by timestamp."""
-    from emuru.projects.coder import load_grant
-    from emuru.projects.reviewer import _read
+    from emuru.projects.coder.coder_scope import load_grant
+    from emuru.projects.coder.history.coder_review import _read
 
     if len(matches) != 2:
         raise ValueError("Multiple coder intents lack one-cycle lineage.")

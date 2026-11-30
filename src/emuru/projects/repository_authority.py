@@ -9,7 +9,7 @@ from pathlib import Path
 
 from emuru.models.gateway import private_path
 from emuru.projects import supervisor
-from emuru.projects.coder import LIMITS as CODER_LIMITS
+from emuru.projects.coder.coder_scope import LIMITS as CODER_LIMITS
 from emuru.projects.scout import MAX_FILES, digest, git, selected_path, snapshot
 from emuru.projects.supervisor_lifecycle import require_admission
 from emuru.vault.mutations import directory, private_directory
@@ -126,8 +126,8 @@ def _active(records, repository):
 
 
 def _catalogue_path(home, repository, binding):
-    from emuru.projects.coder_runtime import _read_private
-    from emuru.projects.reviewer import unique_fields
+    from emuru.projects.scout import unique_fields
+    from emuru.vault.mutations import _read_private
 
     try:
         catalogue = json.loads(
@@ -158,9 +158,9 @@ def repository_source(home, repository, binding):
 
 
 def checks_catalogue(home, names):
-    from emuru.projects.coder_runtime import _read_private
     from emuru.projects.repository_checks import valid_contract
-    from emuru.projects.reviewer import unique_fields
+    from emuru.projects.scout import unique_fields
+    from emuru.vault.mutations import _read_private
 
     catalogue = json.loads(
         _read_private(Path(home) / "emuru-projects/repository-checks.json", 32768),
@@ -406,7 +406,7 @@ def _commit(home, value):
 
 def _owner_control(home, text, owner, bot, request):
     """Commit exact command bytes after the caller authenticates the queue claim."""
-    from emuru.projects.reviewer import unique_fields
+    from emuru.projects.scout import unique_fields
 
     words = text.split(maxsplit=2)
     if len(words) != 3 or words[0].split("@", 1)[0] != "/project":

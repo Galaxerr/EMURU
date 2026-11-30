@@ -15,8 +15,7 @@ from urllib.parse import urlsplit
 
 from emuru.models.gateway import LOCAL_FALLBACK_ENABLED, read_route, settings
 from emuru.projects import board, repository_intent
-from emuru.projects.coder import source_diff
-from emuru.projects.dispatcher import dispatcher_lock
+from emuru.projects.coder.coder_scope import source_diff
 from emuru.projects.repository_channel import RepositoryChannel
 from emuru.projects.repository_checks import check_evidence
 from emuru.projects.repository_lifecycle import (
@@ -27,8 +26,14 @@ from emuru.projects.repository_lifecycle import (
     history,
     transaction,
 )
-from emuru.projects.reviewer import unique_fields
-from emuru.projects.scout import MAX_FILE_BYTES, MAX_TOTAL_BYTES, digest, encoded
+from emuru.projects.scout import (
+    MAX_FILE_BYTES,
+    MAX_TOTAL_BYTES,
+    digest,
+    encoded,
+    unique_fields,
+)
+from emuru.projects.supervisor import dispatcher_lock
 
 SOCKET = "/run/emuru-coder/dispatch.sock"
 CODER_UID = 20001

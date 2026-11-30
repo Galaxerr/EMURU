@@ -240,9 +240,9 @@ def check_review_state(home, target_root):
     from emuru.projects.supervisor_lifecycle import check_compatible
 
     check_compatible(home, target_root)
-    from emuru.projects.coder_runtime import _read_private
-    from emuru.projects.reviewer import _read, unique_fields
-    from emuru.vault.mutations import directory, private_directory
+    from emuru.projects.coder.history.coder_review import _read
+    from emuru.projects.scout import unique_fields
+    from emuru.vault.mutations import _read_private, directory, private_directory
 
     attempts = Path(home) / "emuru-projects/coder-attempts"
     if not attempts.exists():
@@ -272,22 +272,29 @@ def check_review_state(home, target_root):
                     "Continuation grant state is incompatible; preserve newest state and refuse rollback."
                 )
         if grant["schema"] == 3 or (continuation and grant["rework"] is not None):
-            source = Path(target_root) / "src/emuru/projects/rework.py"
-            if not source.is_file() or "STATE_SCHEMA = 1\n" not in source.read_text():
+            if not compatible_history_reader(target_root, "coder_rework", "rework"):
                 raise ValueError(
                     "Rework state is incompatible; preserve newest state and refuse rollback."
                 )
         if grant["schema"] in {2, 3, CONTINUATION_GRANT_SCHEMA}:
             state = _read(folder / "loop.json")
-            source = Path(target_root) / "src/emuru/projects/reviewer.py"
-            if (
-                state.get("schema") != 1
-                or not source.is_file()
-                or "STATE_SCHEMA = 1\n" not in source.read_text()
+            if state.get("schema") != 1 or not compatible_history_reader(
+                target_root, "coder_review", "reviewer"
             ):
                 raise ValueError(
                     "Review state is incompatible; preserve newest state and refuse rollback."
                 )
+
+
+def compatible_history_reader(root, current, previous):
+    projects = Path(root) / "src/emuru/projects"
+    return any(
+        source.is_file() and "STATE_SCHEMA = 1\n" in source.read_text()
+        for source in (
+            projects / f"coder/history/{current}.py",
+            projects / f"{previous}.py",
+        )
+    )
 
 
 @contextmanager
@@ -310,7 +317,7 @@ def sync_profile(root, home, *, apply=False):
 def check_rollback_projects(home, root):
     from emuru.projects import supervisor
     from emuru.projects import supervisor_lifecycle as lifecycle
-    from emuru.projects.dispatcher import dispatcher_lock
+    from emuru.projects.supervisor import dispatcher_lock
 
     if not supervisor.enabled(home):
         return
@@ -364,11 +371,11 @@ def upgrade_proposals(home):
 def upgrade_continuation(home, root=None):
     """Explicit stopped upgrade; retain byte-exact legacy backup and recovery marker."""
     from emuru.projects import supervisor
-    from emuru.projects.coder_board import _write_new
-    from emuru.projects.dispatcher import dispatcher_lock
     from emuru.projects.scout import encoded
+    from emuru.projects.supervisor import dispatcher_lock
     from emuru.projects.supervisor_lifecycle import inspect_idle
     from emuru.vault import mutations
+    from emuru.vault.mutations import _write_new
 
     home = Path(home)
     root = root or Path(__file__).resolve().parents[2]
