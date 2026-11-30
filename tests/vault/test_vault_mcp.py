@@ -10,8 +10,6 @@ from emuru.vault.mcp import create_mcp
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("mcp_environment")]
 
 
-
-
 async def test_lists_expected_tools(tmp_path):
     vault = create_vault(tmp_path)
     async with Client(create_mcp(vault), raise_exceptions=True) as client:

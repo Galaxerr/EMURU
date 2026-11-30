@@ -24,8 +24,6 @@ def fixture(tmp_path):
     return home, create_vault(tmp_path)
 
 
-
-
 def cli(home, vault, mode, *arguments):
     result = subprocess.run(
         vault_command(home, vault, mode, *arguments),
@@ -186,8 +184,6 @@ async def test_real_stdio_propose_apply_readback(tmp_path):
             )
             assert unknown.is_error
             assert not (vault / "99_Private/no.md").exists()
-
-
 
 
 def test_operator_cli_create_cancel_and_recover(tmp_path):
