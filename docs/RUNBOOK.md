@@ -5,11 +5,10 @@ runtime; host scripts are operator tools. For capabilities and credentials, star
 with [README](../README.md). Permanent-host certification is tracked separately in
 [the deployment backlog](deployment-backlog.md).
 
-Current milestone is **v0.6.0 / M9**. Execution remains opt-in and disabled by
-default. See the [release acceptance record](releases/v0.6.1-implementation.md#v060-acceptance-record) for
-qualified identities, hosted CI, genuine capture evidence and release gates.
-Package version `0.6.0` changes image provenance. Verify the matching
-source/image pair before deploying this checkout.
+Current release candidate is **v0.6.1**. Repository execution and publication
+are opt-in. See the [release acceptance record](releases/v0.6.1-implementation.md#v061-release-acceptance)
+for qualified identities and deployment prerequisites. Verify the matching
+source and image before deploying this checkout.
 
 ## GitHub App identity qualification
 
@@ -87,8 +86,11 @@ in any other service group. Never use the task-engine account for this purpose.
 ## Approved GitHub App publication
 
 Publication is disabled by default. Local coding and review require neither a
-GitHub installation nor its credentials. A separately authorized deployment
-can add `infra/docker/publication.compose.yaml` to the base Compose files.
+GitHub installation nor its credentials. In an authorized deployment, set
+`EMURU_REPOSITORY_PROVIDER` and `EMURU_REPOSITORY_SOCKET_DIR` to select the
+restricted coder overlays. Set `EMURU_PUBLICATION_REPOSITORY` to select the
+publisher overlay. Supply the same settings to `wake`, `sleep`, `status`, and
+`rollback` so they manage the same Compose services.
 Configure one enrolled local repository identifier, short GitHub repository
 name and numeric repository ID with `EMURU_PUBLICATION_REPOSITORY`,
 `EMURU_PUBLICATION_GITHUB_REPOSITORY` and

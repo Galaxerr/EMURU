@@ -4,13 +4,13 @@ EMURU is a self-hosted knowledge assistant for an Obsidian vault. Chat privately
 with your Telegram bot to find notes, follow links, save Inbox notes, and review
 proposed project or task changes. Conversation history persists across restarts.
 
-**v0.6.0.** Run owner-supervised project execution from private Telegram through
-verified result capture. Continue existing projects in dependency
-order through bounded, owner-approved batches. One coder and one independent
-reviewer run at a time. Each verified result capture requires separate approval.
+**v0.6.1.** Ask the private Telegram bot to edit an enrolled repository under
+standing authority. A restricted Hermes coder runs the enrolled checks and an
+independent review verifies the result. Private GitHub repository creation and
+working-branch publication require separate approval and an enabled publisher.
 
-The [release acceptance record](docs/releases/v0.6.1-implementation.md#v060-acceptance-record) lists
-the technical and live evidence, owner acceptance, and candidate identities.
+The [release acceptance record](docs/releases/v0.6.1-implementation.md#v061-release-acceptance)
+lists the qualification evidence and candidate identities.
 Verify the source fingerprint and matching image before deployment.
 
 The runtime remains Docker-only and cloud-primary-only. Inference uses an
@@ -135,6 +135,8 @@ runtime, gateway, lifecycle and rollback without a live Telegram poller.
 
 - [RUNBOOK](docs/RUNBOOK.md): setup, daily operation and troubleshooting.
 - [ARCHITECTURE](docs/ARCHITECTURE.md): repository map, state and safety boundaries.
+- [v0.6.1 release acceptance](docs/releases/v0.6.1-implementation.md#v061-release-acceptance):
+  repository lifecycle, guarded intake, and release packaging.
 - [v0.6.0 release acceptance](docs/releases/v0.6.1-implementation.md#v060-acceptance-record): technical
   and live qualification, owner acceptance and release gates.
 - [Milestone roadmap](docs/plans/EMURU-v0.6.0-implementation-plan.md): M1–M9 design and acceptance criteria.
