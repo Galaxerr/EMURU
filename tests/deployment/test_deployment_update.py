@@ -94,6 +94,8 @@ def test_current_profile_is_noop_and_state_is_untouched(managed):
 
 
 def test_repository_plugin_provisioning_requires_opt_in(managed, monkeypatch):
+    from emuru.projects.coder.coder_admission import register
+
     home, _ = managed
     name = profile.REPOSITORY_TOOLSET
     plugin = home / "plugins" / name
@@ -106,6 +108,11 @@ def test_repository_plugin_provisioning_requires_opt_in(managed, monkeypatch):
     profile.audit_native_profile(ROOT, config)
     assert config["known_plugin_toolsets"]["cli"] == [name]
     assert (plugin / "plugin.yaml").is_file()
+    entry = plugin / "__init__.py"
+    assert hashlib.sha256(entry.read_bytes()).hexdigest() == (
+        "0c799ee7cc6bc9b4fbdc6953112a0878d1e5bf8530bd3b23aaf092ef1b1ea819"
+    )
+    assert runpy.run_path(str(entry))["register"] is register
     assert not deployment.sync_profile(ROOT, home, apply=True)["profile_changed"]
 
     monkeypatch.setenv("EMURU_REPOSITORY_INTAKE", "0")
