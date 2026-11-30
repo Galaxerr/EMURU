@@ -58,9 +58,8 @@ def test_reopen_historical_coder_failure_and_process_receipt(tmp_path):
     folder = historical_attempt(tmp_path, grant)
     task = grant["task"]
     run = {"task": task, "run": 1}
-    evidence = json.loads(
-        (Path(__file__).parent / "fixtures/historical-coder-failed.json").read_text()
-    )
+    fixture = Path(__file__).parents[1] / "fixtures/historical-coder-failed.json"
+    evidence = json.loads(fixture.read_text())
     evidence.update(
         grant_sha256=digest(grant),
         source_head=grant["baseline"],
