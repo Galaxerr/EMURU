@@ -43,6 +43,22 @@ DEPLOYMENT_ENV = ROOT / "infra/docker/deployment.env"
 CONTAINER_VAULT_PATH = Path("/state/vault")
 PROJECT_NAME = "emuru"
 
+# Exact Compose byte pairs verified to render the same four deployment modes.
+COMPOSE_LAYOUT_TRANSITION = {
+    "infra/docker/compose.yaml": (
+        "54a54bec6edf8b1425594a96bf5007a43211c315c2a34a468861df52145543ae",
+        "c1daf88c5ddea1c5c8fc8b4cb1851f61c6e01ec8d23c117bf78d987095a59d3d",
+    ),
+    "infra/docker/repository-dispatch.compose.yaml": (
+        "fd9e4bf44f6518024c44af84107b2c37d294ee918e4544d6add0f24d7127382b",
+        "f6438e73edc742947fc55d43d08e9d220786c4de334662dbd767217c0a400352",
+    ),
+}
+PREVIOUS_CODER_COMPOSE = "infra/docker/restricted-coder.compose.yaml"
+PREVIOUS_CODER_DIGEST = (
+    "eeef0526dd3c96cfb5bd2b5563c1dc5644a6697e421988f05fc1b2ba9e42beed"
+)
+
 UPSTREAM_KEYS = {
     "ollama": "OLLAMA_API_KEY",
     "gemini": "GEMINI_API_KEY",
@@ -302,7 +318,7 @@ def sidecar_services():
 
 def sidecar_overlays():
     files = {
-        "restricted-coder": ("restricted-coder", "repository-dispatch"),
+        "restricted-coder": ("repository-dispatch",),
         "publication": ("publication",),
     }
     return [
@@ -433,10 +449,14 @@ def saved_deployment(home=None):
     return values
 
 
-def ensure_image(root=None, *, build=True):
+def ensure_image(root=None, *, build=True, previous_layout=False):
     """Build with Docker's cache and verify bytes, rather than trusting a tag."""
     root = ROOT if root is None else root
-    identity = source_identity(root)
+    identity = (
+        source_identity(root, previous_layout=True)
+        if previous_layout
+        else source_identity(root)
+    )
     tag = f"emuru:local-{identity}"
 
     def image_record():
@@ -511,7 +531,11 @@ def prepare_update(command, values, rollback_source=None):
         if not re.fullmatch(r"[0-9a-f]{64}", rollback_source):
             raise ValueError("Invalid rollback source identity")
         snapshot = private_path(home / "sources" / rollback_source)
-        if source_identity(snapshot) != rollback_source:
+        previous_layout = source_identity(snapshot) != rollback_source
+        if previous_layout and (
+            not (snapshot / PREVIOUS_CODER_COMPOSE).is_file()
+            or source_identity(snapshot, previous_layout=True) != rollback_source
+        ):
             raise ValueError("Rollback source snapshot mismatch")
         from emuru.deployment import check_review_state
 
@@ -534,9 +558,24 @@ def prepare_update(command, values, rollback_source=None):
             "infra/hermes/runtime-lock.json",
             *sidecar_overlays(),
         ):
-            if (snapshot / name).read_bytes() != (ROOT / name).read_bytes():
+            old, current = (snapshot / name).read_bytes(), (ROOT / name).read_bytes()
+            if old == current:
+                continue
+            if not previous_layout or tuple(
+                hashlib.sha256(data).hexdigest() for data in (old, current)
+            ) != COMPOSE_LAYOUT_TRANSITION.get(name):
                 raise ValueError("Rollback runtime or orchestration is incompatible")
-        identity, image = ensure_image(snapshot, build=False)
+        if previous_layout:
+            if "restricted-coder" in sidecar_services() and (
+                hashlib.sha256(
+                    (snapshot / PREVIOUS_CODER_COMPOSE).read_bytes()
+                ).hexdigest()
+                != PREVIOUS_CODER_DIGEST
+            ):
+                raise ValueError("Rollback runtime or orchestration is incompatible")
+            identity, image = ensure_image(snapshot, build=False, previous_layout=True)
+        else:
+            identity, image = ensure_image(snapshot, build=False)
     env = {
         **os.environ,
         "EMURU_IMAGE": image,

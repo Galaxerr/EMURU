@@ -199,7 +199,9 @@ class DockerScout:
         self.home = home
         self.image, self.admission, self.deadline_ns = image, admission, deadline_ns
         self.cleanup = cleanup
-        config = yaml.safe_load((root / "infra/docker/scout.compose.yaml").read_text())
+        config = yaml.safe_load((root / "infra/docker/compose.yaml").read_text())[
+            "x-emuru-scout"
+        ]
         if os.getuid() == 0 or os.getgid() == 0:
             raise ValueError("Scout dispatcher must run as an unprivileged owner.")
         for service in config["services"].values():

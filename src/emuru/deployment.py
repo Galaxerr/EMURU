@@ -20,6 +20,10 @@ READY_CHECKPOINT = (
     "EMURU Telegram checkpoint: required guards and selected MCP tools READY"
 )
 CONTINUATION_GRANT_SCHEMA = 4
+PREVIOUS_COMPOSE_FILES = (
+    "infra/docker/scout.compose.yaml",
+    "infra/docker/restricted-coder.compose.yaml",
+)
 BUILD_FILES = (
     "Dockerfile",
     ".dockerignore",
@@ -32,8 +36,7 @@ BUILD_FILES = (
     "agents/emuru",
     "infra/docker/secret-exec.py",
     "infra/docker/compose.yaml",
-    "infra/docker/scout.compose.yaml",
-    "infra/docker/restricted-coder.compose.yaml",
+    *PREVIOUS_COMPOSE_FILES,
     "infra/docker/repository-dispatch.compose.yaml",
     "infra/docker/publication.compose.yaml",
     "infra/docker/deployment-lock.json",
@@ -45,8 +48,10 @@ BUILD_FILES = (
 )
 
 
-def source_files(root):
+def source_files(root, *, previous_layout=False):
     for name in BUILD_FILES:
+        if not previous_layout and name in PREVIOUS_COMPOSE_FILES:
+            continue
         path = root / name
         if path.is_symlink():
             raise ValueError("Build input symlinks refused")
@@ -62,9 +67,9 @@ def source_files(root):
                 raise ValueError(f"Missing build input: {name}")
 
 
-def source_identity(root):
+def source_identity(root, *, previous_layout=False):
     digest = hashlib.sha256()
-    for relative in source_files(root):
+    for relative in source_files(root, previous_layout=previous_layout):
         digest.update(str(relative).encode() + b"\0")
         digest.update(str((root / relative).stat().st_mode & 0o111).encode() + b"\0")
         digest.update(hashlib.sha256((root / relative).read_bytes()).digest())
@@ -81,7 +86,7 @@ def gateway_identity(root, launcher=None):
     return digest.hexdigest()
 
 
-def snapshot_source(root, home, identity):
+def snapshot_source(root, home, identity, *, previous_layout=False):
     """Freeze gateway imports; an old gateway must never import a changed checkout."""
     destination = private_path(home / "sources" / identity)
     if not destination.exists():
@@ -89,14 +94,14 @@ def snapshot_source(root, home, identity):
         with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
             stage = Path(temporary) / "source"
             stage.mkdir(mode=0o700)
-            for relative in source_files(root):
+            for relative in source_files(root, previous_layout=previous_layout):
                 target = stage / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(root / relative, target)
-            if source_identity(stage) != identity:
+            if source_identity(stage, previous_layout=previous_layout) != identity:
                 raise ValueError("Source changed during snapshot; retry wake")
             stage.rename(destination)
-    if source_identity(destination) != identity:
+    if source_identity(destination, previous_layout=previous_layout) != identity:
         raise ValueError("Deployment source snapshot mismatch")
     return destination
 

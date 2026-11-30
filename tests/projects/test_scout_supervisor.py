@@ -19,9 +19,9 @@ from project_fixtures import ROOT, durable
 
 def test_supervised_create_keeps_stdin_and_approved_confinement():
     runner = runpy.run_path(str(ROOT / "scripts/hermes/scout.py"))
-    service = yaml.safe_load((ROOT / "infra/docker/scout.compose.yaml").read_text())[
-        "services"
-    ]["scout"]
+    service = yaml.safe_load((ROOT / "infra/docker/compose.yaml").read_text())[
+        "x-emuru-scout"
+    ]["services"]["scout"]
     service.update(image="sha256:" + "a" * 64, labels={"io.emuru.scout.stage": "bound"})
     service["volumes"] = [
         {
@@ -397,9 +397,9 @@ def test_active_supervised_inspect_observes_cancel_and_original_deadline(
     backend.home, backend.image, backend.admission = home, stage["image"], digest(stage)
     backend.cleanup, backend.deadline_ns = False, stage["deadline_ns"]
     backend.config_path = home / "inspect-compose.json"
-    service = yaml.safe_load((ROOT / "infra/docker/scout.compose.yaml").read_text())[
-        "services"
-    ]["scout"]
+    service = yaml.safe_load((ROOT / "infra/docker/compose.yaml").read_text())[
+        "x-emuru-scout"
+    ]["services"]["scout"]
     service.update(image=backend.image, user="1000:1000", volumes=[])
     backend.config_path.write_text(json.dumps({"services": {"scout": service}}))
     backend.command = ["docker", "compose"]

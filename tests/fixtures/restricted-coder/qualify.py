@@ -243,7 +243,7 @@ def qualify(image, temporary):
         "-f",
         str(ROOT / "infra/docker/compose.yaml"),
         "-f",
-        str(ROOT / "infra/docker/restricted-coder.compose.yaml"),
+        str(FIXTURES / "idle.compose.yaml"),
         "-f",
         str(overlay),
     ]
@@ -462,7 +462,7 @@ def qualify(image, temporary):
                     FIXTURES / "check.py",
                     FIXTURES / "native.py",
                     ROOT / "infra/docker/compose.yaml",
-                    ROOT / "infra/docker/restricted-coder.compose.yaml",
+                    FIXTURES / "idle.compose.yaml",
                     ROOT / "infra/hermes/runtime-lock.json",
                 )
             },

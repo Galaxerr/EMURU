@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import yaml
 
-from emuru.deployment import READY_CHECKPOINT, source_identity
+from emuru.deployment import READY_CHECKPOINT, snapshot_source, source_identity
 from emuru.models.gateway import render, write_private
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -121,7 +121,7 @@ def joined_compose(home, image, daemon_path, run):
         run([*command, f"chown -R {owner}:{group} /fixture/*"], check=True)
 
 
-def verify_joined(home, module, compose, calls, profile):
+def verify_joined(home, module, compose, calls, profile, rollback_from):
     services = {"emuru", "restricted-coder", "publication", "litellm", "ollama"}
     fixture = ROOT / "tests/fixtures/repository-lifecycle.py"
     recovery = ROOT / "tests/fixtures/repository-recovery.py"
@@ -157,6 +157,15 @@ def verify_joined(home, module, compose, calls, profile):
     baseline = json.loads((home / "release.json").read_text())
     module["sleep"](home)
     expect_services(module["STOPPED_STATES"])
+    target_source, target_image = baseline["source"], baseline["image"]
+    if rollback_from is not None:
+        target_source = source_identity(rollback_from, previous_layout=True)
+        retained = snapshot_source(
+            rollback_from, home, target_source, previous_layout=True
+        )
+        _, target_image = module["ensure_image"](
+            retained, build=False, previous_layout=True
+        )
 
     newer = home / "newer-source"
     shutil.copytree(home / "sources" / baseline["source"], newer)
@@ -178,7 +187,7 @@ def verify_joined(home, module, compose, calls, profile):
     newest = {path: path.read_bytes() for path in profile.rglob("*") if path.is_file()}
     previous = len(calls)
     try:
-        module["wake"](home, rollback_source=baseline["source"])
+        module["wake"](home, rollback_source=target_source)
     except ValueError as error:
         assert "Rollback requires reconciled project work" in str(error)
     else:
@@ -192,21 +201,24 @@ def verify_joined(home, module, compose, calls, profile):
     )
 
     historical("resolve", updated["image"])
-    module["wake"](home, rollback_source=baseline["source"])
+    module["wake"](home, rollback_source=target_source)
     expect_services({"running"})
-    assert json.loads((home / "release.json").read_text()) == baseline
+    restored = json.loads((home / "release.json").read_text())
+    assert (restored["source"], restored["image"]) == (target_source, target_image)
+    if rollback_from is None:
+        assert restored == baseline
     assert exec_fixture("emuru", identifier) == receipt
     assert exec_fixture("publication", "receipt-bytes") == receipt_bytes
     assert not (newer / "scripts/hermes/coder.py").exists()
     module["sleep"](home)
     expect_services(module["STOPPED_STATES"])
     print(
-        f"A09/A12: joined stop, update, rollback and byte-exact publisher receipt PASS ({baseline['source']}, {baseline['image']})",
+        f"A09/A12: joined stop, update, rollback and byte-exact publisher receipt PASS ({target_source}, {target_image})",
         flush=True,
     )
 
 
-def verify(*, native_checked=False, joined=False):
+def verify(*, native_checked=False, joined=False, rollback_from=None):
     if not __debug__:
         raise SystemExit("Qualification requires Python assertions enabled.")
     checks = runpy.run_path(str(ROOT / "scripts/hermes/container-check.py"))
@@ -414,7 +426,7 @@ def verify(*, native_checked=False, joined=False):
             profile = Path(values["EMURU_PROFILE"])
             if joined:
                 subprocess.run = run
-                verify_joined(home, module, compose, calls, profile)
+                verify_joined(home, module, compose, calls, profile, rollback_from)
                 return
             cfg = yaml.safe_load((profile / "config.yaml").read_text())
             cfg["mcp_servers"]["vault"]["tools"]["include"].remove("vault_propose")
@@ -563,8 +575,15 @@ if __name__ == "__main__":
 
         parser = argparse.ArgumentParser()
         parser.add_argument("--joined", action="store_true")
+        parser.add_argument("--rollback-from", type=Path)
         args = parser.parse_args()
-        verify(native_checked=args.joined, joined=args.joined)
+        if args.rollback_from and not args.joined:
+            parser.error("--rollback-from requires --joined")
+        verify(
+            native_checked=args.joined,
+            joined=args.joined,
+            rollback_from=args.rollback_from,
+        )
     except subprocess.CalledProcessError as error:
         print((error.stderr or error.stdout or "")[-4000:])
         raise

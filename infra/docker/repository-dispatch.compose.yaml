@@ -12,8 +12,17 @@ services:
     depends_on:
       restricted-coder: {condition: service_healthy}
   restricted-coder:
+    profiles: [restricted-coder]
+    image: ${EMURU_IMAGE:-emuru:latest}
+    user: "20001:20001"
+    init: true
     entrypoint: [/opt/hermes/.venv/bin/python, -I, -B, /opt/emuru/infra/hermes/repository-coder.py]
+    command: []
     environment:
+      HOME: /tmp/coder-home
+      HERMES_HOME: /tmp/coder-home
+      XDG_STATE_HOME: /tmp/coder-home
+      PYTHONDONTWRITEBYTECODE: "1"
       EMURU_REPOSITORY_OWNER_UID: ${EMURU_UID:?}
       EMURU_REPOSITORY_OWNER_GID: ${EMURU_GID:?}
     volumes:
@@ -26,3 +35,17 @@ services:
       interval: 2s
       timeout: 1s
       retries: 5
+    network_mode: none
+    ipc: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 1
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 64
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,nr_inodes=1024,mode=1777
+    logging: {driver: none}
+    restart: "no"
+    stop_grace_period: 1s

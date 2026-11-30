@@ -428,7 +428,8 @@ state. Permanent-host migration/activation still requires its separate plan.
 Scout execution is an explicit local owner action. Telegram tracking and note
 approval do not authorize it. Run the dispatcher as your normal unprivileged
 Docker-capable user against the existing M2 profile. The separate
-`infra/docker/scout.compose.yaml` is opt-in; normal wake/sleep is unchanged.
+Scout uses the `x-emuru-scout` template in `infra/docker/compose.yaml` to
+launch a separate, one-shot project. Normal wake/sleep leaves Scout idle.
 It runs fixed first-party inspection code, without model calls or project tooling.
 
 Prepare a private, owner-owned mode-0600 JSON policy outside the repository:
