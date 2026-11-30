@@ -4,7 +4,7 @@ from contextlib import contextmanager
 
 import pytest
 
-from emuru.projects import repository_dispatch as dispatch
+from emuru.projects.coder import coder_dispatch as dispatch
 from emuru.projects.scout import digest
 
 BEFORE = {"app.py": "def total():\n    return 1\n", "context.py": ""}
@@ -156,9 +156,9 @@ def test_patch_applies_to_exact_bytes_including_new_empty_files(tmp_path):
     revised = b"one\r\nfour\rfive\r\n"
     path = tmp_path / "app.py"
     path.write_bytes(original)
-    patch = dispatch.source_diff(
-        {"app.py": original}, {"app.py": revised, "empty": b""}
-    )
+    from emuru.projects.coder.coder_scope import source_diff
+
+    patch = source_diff({"app.py": original}, {"app.py": revised, "empty": b""})
     subprocess.run(
         ["git", "apply", "--whitespace=nowarn", "-"],
         cwd=tmp_path,

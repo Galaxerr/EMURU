@@ -189,7 +189,9 @@ Paths below are relative to the repository root.
 | `src/emuru/hermes/` | Shared profile, runtime launch and inference/tool-dispatch guards |
 | `src/emuru/projects/{spec,board}.py` | Bounded planning projection and receipt-bound native Kanban tracking |
 | `src/emuru/projects/{scout,scout_board}.py`, `scripts/hermes/scout.py` | Fixed inspection, native run/evidence fences and owner-operated isolated dispatch |
-| `src/emuru/projects/repository_*.py`, `infra/hermes/repository-coder.py` | Owner intent, scoped native coding and checks, independent review, and durable result and stop receipts |
+| `src/emuru/projects/coder/`, `infra/hermes/repository-coder.py` | Owner intent, scoped native coding and checks, independent review, and durable result and stop receipts |
+| `src/emuru/projects/coder/history/` | Retained board, artifact, supervised stage, review, and rework readers |
+| `src/emuru/projects/repository_*.py`, `publication_*.py` | Repository destinations, shared socket framing, and isolated publication with durable receipts |
 | `src/emuru/projects/{coder_board,coder_runtime,reviewer,rework}.py` | Historical grant, native run, evidence, and review lineage verification |
 | `src/emuru/projects/results.py`, `scripts/hermes/result-verifier.py` | Deterministic capture, historical evidence predicate, owner preview/status/renewal and first-write pinned verifier |
 | `src/emuru/projects/supervisor*.py`, `scripts/hermes/supervisor.py` | Opt-in enrollment, immutable facts, exact-token controls, stage accounting, stop proof and lifecycle fences |

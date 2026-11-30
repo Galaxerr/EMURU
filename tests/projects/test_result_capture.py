@@ -400,7 +400,7 @@ def test_repository_capture_exact_approval_and_index_only_retry(
 ):
     from telegram_helpers import update
 
-    from emuru.projects import repository_intent
+    from emuru.projects.coder import coder_intent as repository_intent
     from emuru.vault import indexer
     from emuru.vault import mutations as m
 

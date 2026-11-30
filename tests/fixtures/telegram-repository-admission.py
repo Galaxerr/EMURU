@@ -17,8 +17,9 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from emuru.deployment import install_repository_plugin
 from emuru.hermes import profile
-from emuru.projects import repository_admission as admission
-from emuru.projects import repository_intent, supervisor, supervisor_lifecycle
+from emuru.projects import supervisor, supervisor_lifecycle
+from emuru.projects.coder import coder_admission as admission
+from emuru.projects.coder import coder_intent as repository_intent
 from emuru.projects.scout import digest
 from emuru.telegram import native
 from emuru.telegram.queue import TelegramQueue, load_telegram_settings

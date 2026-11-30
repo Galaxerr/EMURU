@@ -7,15 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from emuru.projects import (
-    board,
-    repository_admission,
-    repository_intent,
-    supervisor,
-    supervisor_controls,
-    supervisor_lifecycle,
-)
-from emuru.projects import repository_authority as authority
+from emuru.projects import board, supervisor, supervisor_controls, supervisor_lifecycle
+from emuru.projects.coder import coder_admission as repository_admission
+from emuru.projects.coder import coder_authority as authority
+from emuru.projects.coder import coder_intent as repository_intent
 from emuru.projects.scout import digest
 from emuru.telegram.queue import TelegramQueue, load_telegram_settings
 from emuru.vault.mutations import begin_request, finish_request, journal
@@ -341,7 +336,7 @@ def test_repository_status_requires_native_claim_before_executing(
 ):
     from contextlib import contextmanager
 
-    from emuru.projects.repository_lifecycle import KIND, NATIVE_ENGINE
+    from emuru.projects.coder.coder_journal import KIND, NATIVE_ENGINE
 
     home, _, _ = authority_profile
     attempt = "a" * 32
@@ -407,7 +402,7 @@ def test_revoked_enrollment_refuses_fresh_publication_claim(
     from contextlib import nullcontext
 
     from emuru.projects import publication_owner
-    from emuru.projects.repository_lifecycle import KIND, NATIVE_ENGINE
+    from emuru.projects.coder.coder_journal import KIND, NATIVE_ENGINE
     from emuru.vault.mutations import activate_request
 
     home, queue, binding = authority_profile
@@ -458,7 +453,7 @@ def test_repository_dispatch_blocks_unresolved_legacy_claim_after_restart(
 ):
     import sqlite3
 
-    from emuru.projects.repository_dispatch import cycle
+    from emuru.projects.coder.coder_dispatch import cycle
 
     home, _, _ = authority_profile
     path = home / "emuru-projects/kanban.db"

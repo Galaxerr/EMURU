@@ -356,7 +356,7 @@ def main():
     if os.environ.get("EMURU_REPOSITORY_INTAKE") == "1":
         from threading import Event, Thread
 
-        from emuru.projects.repository_dispatch import serve
+        from emuru.projects.coder.coder_dispatch import serve
 
         stop_coder = Event()
         coder = Thread(

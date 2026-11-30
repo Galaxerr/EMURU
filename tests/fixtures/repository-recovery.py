@@ -17,11 +17,11 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from emuru.hermes.profile import installed_runtime
 from emuru.projects import board, supervisor
-from emuru.projects import repository_authority as authority
-from emuru.projects import repository_dispatch as dispatch
-from emuru.projects import repository_intent as intake
 from emuru.projects import supervisor_lifecycle as lifecycle
-from emuru.projects.repository_lifecycle import history
+from emuru.projects.coder import coder_authority as authority
+from emuru.projects.coder import coder_dispatch as dispatch
+from emuru.projects.coder import coder_intent as intake
+from emuru.projects.coder.coder_journal import history
 from emuru.projects.scout import digest
 from emuru.telegram.queue import TelegramQueue, load_telegram_settings
 from emuru.vault.mutations import begin_request
@@ -369,7 +369,7 @@ def matrix(home, case):
         elif case == "legacy-finished":
 
             def finish_legacy(journal, root, bound, fingerprint):
-                from emuru.projects.repository_lifecycle import transaction
+                from emuru.projects.coder.coder_journal import transaction
 
                 attempt = bound["attempt"]
                 with transaction(home, write=True) as (records, append):
@@ -413,7 +413,7 @@ def matrix(home, case):
 def legacy_card(home):
     from hermes_state import SessionDB
 
-    from emuru.projects.repository_admission import PREPARE, PROVENANCE
+    from emuru.projects.coder.coder_admission import PREPARE, PROVENANCE
 
     intent = seed(home)
     goal = intent["intent"]["goal"]
@@ -507,7 +507,7 @@ def legacy_card(home):
 
 
 def legacy_admission(home, reserved):
-    from emuru.projects.repository_lifecycle import Journal
+    from emuru.projects.coder.coder_journal import Journal
 
     intent = seed(home)
     head = git(home / "repo", "rev-parse", "HEAD")
@@ -538,7 +538,7 @@ def legacy_admission(home, reserved):
 
 
 def legacy_claim(home, resolved):
-    from emuru.projects import repository_lifecycle as receipts
+    from emuru.projects.coder import coder_journal as receipts
 
     intent = seed(home)
     admit(home, intent)

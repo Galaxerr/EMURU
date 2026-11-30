@@ -18,16 +18,16 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
 from emuru.hermes.profile import installed_runtime
-from emuru.projects.coder.coder_scope import LIMITS
-from emuru.projects.repository_channel import RepositoryChannel
-from emuru.projects.repository_checks import valid_contract
-from emuru.projects.repository_dispatch import (
+from emuru.projects.coder.coder_checks import valid_contract
+from emuru.projects.coder.coder_dispatch import (
     CHECK_COMMAND,
     CHECK_TOOL,
     CODER_UID,
     SOCKET,
     TOOL_NAMES,
 )
+from emuru.projects.coder.coder_scope import LIMITS
+from emuru.projects.repository_channel import RepositoryChannel
 from emuru.projects.scout import MAX_FILE_BYTES, MAX_TOTAL_BYTES, encoded, selected_path
 
 

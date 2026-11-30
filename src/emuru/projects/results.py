@@ -304,7 +304,7 @@ def command(home, vault, root, text, owner, bot):
 def repository_capture_binding(home, vault, attempt, owner, bot):
     from hashlib import sha256
 
-    from emuru.projects.repository_intent import status
+    from emuru.projects.coder.coder_intent import status
     from emuru.vault.mutations import REPOSITORY_CAPTURE_SCHEMA
 
     report = status(home, attempt, int(owner), int(bot))

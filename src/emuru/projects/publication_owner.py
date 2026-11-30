@@ -7,11 +7,8 @@ import re
 import time
 from pathlib import Path
 
-from emuru.projects import repository_authority as authority
-from emuru.projects.publication_service import call
-from emuru.projects.repository_destination import read_choice
-from emuru.projects.repository_dispatch import candidate
-from emuru.projects.repository_lifecycle import (
+from emuru.projects.coder import coder_authority as authority
+from emuru.projects.coder.coder_journal import (
     NATIVE_ENGINE,
     Journal,
     history,
@@ -19,6 +16,9 @@ from emuru.projects.repository_lifecycle import (
     reservation,
     transaction,
 )
+from emuru.projects.coder.coder_scope import candidate
+from emuru.projects.publication_service import call
+from emuru.projects.repository_destination import read_choice
 from emuru.projects.repository_publication import PublicationError, require
 from emuru.projects.scout import MAX_FILE_BYTES, digest, git, selected_path
 from emuru.projects.supervisor_lifecycle import require_admission

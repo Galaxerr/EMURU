@@ -159,12 +159,13 @@ def verify_joined(home, module, compose, calls, profile, rollback_from):
     expect_services(module["STOPPED_STATES"])
     target_source, target_image = baseline["source"], baseline["image"]
     if rollback_from is not None:
-        target_source = source_identity(rollback_from, previous_layout=True)
+        previous_layout = (rollback_from / module["PREVIOUS_CODER_COMPOSE"]).is_file()
+        target_source = source_identity(rollback_from, previous_layout=previous_layout)
         retained = snapshot_source(
-            rollback_from, home, target_source, previous_layout=True
+            rollback_from, home, target_source, previous_layout=previous_layout
         )
         _, target_image = module["ensure_image"](
-            retained, build=False, previous_layout=True
+            retained, build=False, previous_layout=previous_layout
         )
 
     newer = home / "newer-source"

@@ -1933,7 +1933,7 @@ def test_later_receipt_does_not_block_acknowledged_turn(boundary, monkeypatch):
 def test_repository_status_delivers_exact_patch_privately(
     boundary, tmp_path, monkeypatch, added
 ):
-    from emuru.projects import repository_intent
+    from emuru.projects.coder import coder_intent as repository_intent
 
     b = boundary
     home, vault = tmp_path / "profile", tmp_path / "vault"
@@ -2203,7 +2203,8 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
     from telegram_helpers import callback_update
     from vault_helpers import create_vault
 
-    from emuru.projects import publication_owner, repository_intent
+    from emuru.projects import publication_owner
+    from emuru.projects.coder import coder_intent as repository_intent
     from emuru.projects.repository_publication import requested_branch
 
     b = boundary

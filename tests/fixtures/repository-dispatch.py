@@ -3,11 +3,11 @@
 import json
 from contextlib import contextmanager
 
-from emuru.projects.repository_dispatch import CHECK_TOOL, cycle
+from emuru.projects.coder.coder_dispatch import CHECK_TOOL, cycle
 
 
 def qualify(home, root, repo, intents):
-    from emuru.projects.repository_intent import status
+    from emuru.projects.coder.coder_intent import status
     from emuru.projects.scout import git
 
     head = git(repo, "rev-parse", "HEAD")
@@ -136,7 +136,7 @@ def qualify(home, root, repo, intents):
 def qualify_api(home, root, attempt):
     from pathlib import Path
 
-    from emuru.projects.repository_intent import status
+    from emuru.projects.coder.coder_intent import status
 
     code = """def handle(method, path):
     if path != "/health":

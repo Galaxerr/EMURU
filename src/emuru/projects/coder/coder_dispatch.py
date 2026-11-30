@@ -7,6 +7,7 @@ import os
 import socket
 import sqlite3
 import subprocess
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager, suppress
@@ -14,11 +15,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from emuru.models.gateway import LOCAL_FALLBACK_ENABLED, read_route, settings
-from emuru.projects import board, repository_intent
-from emuru.projects.coder.coder_scope import source_diff
-from emuru.projects.repository_channel import RepositoryChannel
-from emuru.projects.repository_checks import check_evidence
-from emuru.projects.repository_lifecycle import (
+from emuru.projects import board
+from emuru.projects.coder import coder_intent as repository_intent
+from emuru.projects.coder.coder_checks import check_evidence
+from emuru.projects.coder.coder_journal import (
     NATIVE_ENGINE,
     BaselineChanged,
     Journal,
@@ -26,14 +26,17 @@ from emuru.projects.repository_lifecycle import (
     history,
     transaction,
 )
+from emuru.projects.coder.coder_scope import candidate
+from emuru.projects.repository_channel import RepositoryChannel
 from emuru.projects.scout import (
-    MAX_FILE_BYTES,
     MAX_TOTAL_BYTES,
     digest,
     encoded,
+    selected_path,
     unique_fields,
 )
 from emuru.projects.supervisor import dispatcher_lock
+from emuru.vault.mutations import _write_new, directory, private_directory
 
 SOCKET = "/run/emuru-coder/dispatch.sock"
 CODER_UID = 20001
@@ -42,7 +45,7 @@ CHECK_COMMAND = (
     "-I",
     "-B",
     "-m",
-    "emuru.projects.repository_checks",
+    "emuru.projects.coder.coder_checks",
 )
 CHECK_TOOL = "emuru_repository_check"
 TOOL_NAMES = {"read_file", "write_file", "patch", CHECK_TOOL}
@@ -106,31 +109,6 @@ def gateway(payload, provider, deadline, *, guard=None):
         yield response
     finally:
         conn.close()
-
-
-def candidate(before, after, scope, *, require_change=True):
-    if type(after) is not dict or not before.keys() <= after.keys():
-        raise ValueError("Repository candidate lost the committed input.")
-    if (
-        any(
-            type(body) is not str
-            or "\x00" in body
-            or len(body.encode()) > MAX_FILE_BYTES
-            for body in after.values()
-        )
-        or sum(len(body.encode()) for body in after.values()) > MAX_TOTAL_BYTES
-    ):
-        raise ValueError("Repository candidate exceeds source limits.")
-    changed = sorted(name for name in after if before.get(name) != after[name])
-    if (require_change and not changed) or any(
-        name not in scope["write" if name in before else "create"] for name in changed
-    ):
-        raise ValueError("Repository candidate has no authorized change.")
-    patch = source_diff(
-        {name: content.encode() for name, content in before.items()},
-        {name: after[name].encode() for name in changed},
-    )
-    return changed, patch
 
 
 def model_payload(value):
@@ -584,8 +562,6 @@ def execute(intent, channel, runner, socket_path):
         raise ValueError("Independent repository review requested changes.")
 
     drain(socket_path)
-    from emuru.projects.repository_destination import retain_workspace
-
     runner.charge(edited)
     with runner.gate():
         workspace = retain_workspace(
@@ -604,6 +580,24 @@ def execute(intent, channel, runner, socket_path):
             "check_history": runner.observations,
         },
     )
+
+
+def retain_workspace(home, attempt, files, candidate):
+    if digest(files) != candidate:
+        raise ValueError("Reviewed workspace changed.")
+    parent = Path(home) / "emuru-projects/repository-results"
+    parent.mkdir(mode=0o700, exist_ok=True)
+    target = parent / attempt
+    with directory(parent) as fd, tempfile.TemporaryDirectory(dir=parent) as temp:
+        private_directory(fd)
+        workspace = Path(temp) / "workspace"
+        workspace.mkdir(mode=0o700)
+        for name, body in files.items():
+            path = workspace / selected_path(name)
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _write_new(path.parent, path.name, body.encode())
+        workspace.rename(target)
+    return str(target)
 
 
 def drain(path):

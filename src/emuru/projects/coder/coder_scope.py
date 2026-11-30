@@ -1,4 +1,4 @@
-"""Controller-owned selected-file workspace for disposable coder qualification.
+"""Validate coder scope and build canonical diffs for scoped repository edits.
 
 Grant shape validation is not live spec/receipt authorization. Repository Python
 never runs here; the caller serializes editing and offline check execution.
@@ -12,7 +12,7 @@ from pathlib import Path
 
 from emuru.models.gateway import private_path
 from emuru.projects.continuation_execution import is_rework
-from emuru.projects.scout import selected_path
+from emuru.projects.scout import MAX_FILE_BYTES, MAX_TOTAL_BYTES, selected_path
 from emuru.vault.mutations import directory, private_directory, regular
 
 LIMITS = {
@@ -205,3 +205,28 @@ def source_diff(before, after):
             if not line.endswith("\n"):
                 result.append("\n\\ No newline at end of file\n")
     return "".join(result)
+
+
+def candidate(before, after, scope, *, require_change=True):
+    if type(after) is not dict or not before.keys() <= after.keys():
+        raise ValueError("Repository candidate lost the committed input.")
+    if (
+        any(
+            type(body) is not str
+            or "\x00" in body
+            or len(body.encode()) > MAX_FILE_BYTES
+            for body in after.values()
+        )
+        or sum(len(body.encode()) for body in after.values()) > MAX_TOTAL_BYTES
+    ):
+        raise ValueError("Repository candidate exceeds source limits.")
+    changed = sorted(name for name in after if before.get(name) != after[name])
+    if (require_change and not changed) or any(
+        name not in scope["write" if name in before else "create"] for name in changed
+    ):
+        raise ValueError("Repository candidate has no authorized change.")
+    patch = source_diff(
+        {name: content.encode() for name, content in before.items()},
+        {name: after[name].encode() for name in changed},
+    )
+    return changed, patch

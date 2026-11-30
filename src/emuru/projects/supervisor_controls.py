@@ -74,7 +74,7 @@ def emergency_size(records):
                     }
                 )
             )
-    from emuru.projects.repository_authority import revocation_reserve
+    from emuru.projects.coder.coder_authority import revocation_reserve
 
     return size + revocation_reserve(records)
 
@@ -209,7 +209,7 @@ def owner_control(home, vault, root, text, owner, bot, request, uid):
         from emuru.telegram.queue import REPOSITORY_CONFIRM, REPOSITORY_CONTROLS
 
         if text.split()[1:2] == [REPOSITORY_CONFIRM]:
-            from emuru.projects.repository_intent import confirm
+            from emuru.projects.coder.coder_intent import confirm
 
             if os.environ.get("EMURU_REPOSITORY_INTAKE") != "1":
                 raise ValueError("Repository intake is disabled.")
@@ -218,7 +218,7 @@ def owner_control(home, vault, root, text, owner, bot, request, uid):
                 queue, bot, uid, request, text_hash, response=response
             )
         if len(text.split()) >= 2 and text.split()[1] in REPOSITORY_CONTROLS:
-            from emuru.projects.repository_authority import (
+            from emuru.projects.coder.coder_authority import (
                 _owner_control as repository_control,
             )
 

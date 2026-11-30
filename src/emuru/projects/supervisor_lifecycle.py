@@ -56,51 +56,48 @@ def check_compatible(home, root):
     if not supervisor.enabled(home):
         return
     records = snapshot(home)
-    from emuru.projects.repository_authority import KINDS
-    from emuru.projects.repository_lifecycle import KIND
+    from emuru.projects.coder.coder_authority import KINDS
+    from emuru.projects.coder.coder_journal import KIND
 
-    if any(r["kind"] == "repository-preview" for r in records):
-        candidate = Path(root) / "src/emuru/projects/repository_intent.py"
-        if (
-            not candidate.is_file()
-            or 'PREVIEW = "repository-preview"' not in candidate.read_text()
-        ):
-            raise ValueError(
-                "Repository confirmation state incompatible; refuse rollback."
-            )
+    projects = Path(root) / "src/emuru/projects"
+
+    def declares(current, previous, *markers):
+        for path in (projects / "coder" / current, projects / previous):
+            if path.is_file():
+                source = path.read_text()
+                if all(marker in source for marker in markers):
+                    return True
+        return False
+
+    if any(r["kind"] == "repository-preview" for r in records) and not declares(
+        "coder_intent.py", "repository_intent.py", 'PREVIEW = "repository-preview"'
+    ):
+        raise ValueError("Repository confirmation state incompatible; refuse rollback.")
     if any(
         r["kind"] == "repository-intent-prepared"
         or (r["kind"] == "repository-intent-refused" and "reason" in r)
         for r in records
+    ) and not declares(
+        "coder_intent.py",
+        "repository_intent.py",
+        'PREPARED = "repository-intent-prepared"',
     ):
-        candidate = Path(root) / "src/emuru/projects/repository_intent.py"
-        if (
-            not candidate.is_file()
-            or 'PREPARED = "repository-intent-prepared"' not in candidate.read_text()
-        ):
-            raise ValueError("Repository recovery state incompatible; refuse rollback.")
+        raise ValueError("Repository recovery state incompatible; refuse rollback.")
     for phase in {"native-observed", "native-terminal"} & {
         r.get("phase") for r in records
     }:
-        candidate = Path(root) / "src/emuru/projects/repository_lifecycle.py"
-        if not candidate.is_file() or f'"{phase}":' not in candidate.read_text():
+        if not declares("coder_journal.py", "repository_lifecycle.py", f'"{phase}":'):
             raise ValueError("Repository recovery state incompatible; refuse rollback.")
     if any(
         r["kind"] in {KIND, "repository-intent", "repository-intent-refused"}
         for r in records
+    ) and not declares("coder_journal.py", "repository_lifecycle.py", "SCHEMA = 1\n"):
+        raise ValueError("Repository launcher state incompatible; refuse rollback.")
+    authority = {r["kind"] for r in records} & KINDS
+    if authority and not declares(
+        "coder_authority.py", "repository_authority.py", "SCHEMA = 1\n", *authority
     ):
-        candidate = Path(root) / "src/emuru/projects/repository_lifecycle.py"
-        if not candidate.is_file() or "SCHEMA = 1\n" not in candidate.read_text():
-            raise ValueError("Repository launcher state incompatible; refuse rollback.")
-    if any(r["kind"] in KINDS for r in records):
-        candidate = Path(root) / "src/emuru/projects/repository_authority.py"
-        source = candidate.read_text() if candidate.is_file() else ""
-        if "SCHEMA = 1\n" not in source or any(
-            r["kind"] in KINDS and r["kind"] not in source for r in records
-        ):
-            raise ValueError(
-                "Repository authority state incompatible; refuse rollback."
-            )
+        raise ValueError("Repository authority state incompatible; refuse rollback.")
     if any("execution_authorization" in r for r in records):
         candidate = Path(root) / "src/emuru/projects/supervisor.py"
         if (
@@ -163,7 +160,7 @@ def require_absent(kind, identity):
 def inspect_idle(home, root, records, *, host=True, native=True):
     """A free lock alone proves nothing about a dead launcher's surviving work."""
     from emuru.projects.board import running_repository_cards
-    from emuru.projects.repository_lifecycle import pending
+    from emuru.projects.coder.coder_journal import pending
 
     if pending(records):
         raise ValueError("Repository work active or uncertain; sleep fence retained.")

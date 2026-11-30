@@ -271,11 +271,12 @@ def check_review_state(home, target_root):
                 raise ValueError(
                     "Continuation grant state is incompatible; preserve newest state and refuse rollback."
                 )
-        if grant["schema"] == 3 or (continuation and grant["rework"] is not None):
-            if not compatible_history_reader(target_root, "coder_rework", "rework"):
-                raise ValueError(
-                    "Rework state is incompatible; preserve newest state and refuse rollback."
-                )
+        if (
+            grant["schema"] == 3 or (continuation and grant["rework"] is not None)
+        ) and not compatible_history_reader(target_root, "coder_rework", "rework"):
+            raise ValueError(
+                "Rework state is incompatible; preserve newest state and refuse rollback."
+            )
         if grant["schema"] in {2, 3, CONTINUATION_GRANT_SCHEMA}:
             state = _read(folder / "loop.json")
             if state.get("schema") != 1 or not compatible_history_reader(

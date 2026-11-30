@@ -8,9 +8,9 @@ import time
 from pathlib import Path
 from subprocess import SubprocessError
 
-from emuru.projects import repository_authority as authority
 from emuru.projects import supervisor
-from emuru.projects.repository_lifecycle import (
+from emuru.projects.coder import coder_authority as authority
+from emuru.projects.coder.coder_journal import (
     BaselineChanged,
     reservation,
     transaction,
@@ -617,7 +617,7 @@ def materialize(home, provider):
 
 
 def refuse_stale(home, attempt):
-    from emuru.projects.repository_lifecycle import history
+    from emuru.projects.coder.coder_journal import history
 
     with supervisor._locked(home, write=True) as (parent, size, marker):
         records, size = supervisor._records(parent, size, marker)
@@ -640,7 +640,7 @@ def refuse_stale(home, attempt):
 
 
 def validate_refusal(value, records):
-    from emuru.projects.repository_lifecycle import history
+    from emuru.projects.coder.coder_journal import history
 
     if (
         set(value)
@@ -736,7 +736,7 @@ def orphan_status(home, records, reference, owner, bot):
 
 
 def status(home, attempt, owner, bot):
-    from emuru.projects.repository_lifecycle import NATIVE_ENGINE, Journal, history
+    from emuru.projects.coder.coder_journal import NATIVE_ENGINE, Journal, history
 
     if not authority._token(attempt, "(?:[0-9a-f]{32}|[0-9]{1,19})"):
         raise ValueError("Use /project repository-status <attempt or request number>.")
@@ -859,7 +859,7 @@ def status(home, attempt, owner, bot):
 
 def claim_notice(home, owner, bot):
     """Durably claim one terminal notice before any Telegram egress."""
-    from emuru.projects.repository_lifecycle import KIND as STAGE
+    from emuru.projects.coder.coder_journal import KIND as STAGE
 
     with transaction(home) as (records, _):
         terminal = {

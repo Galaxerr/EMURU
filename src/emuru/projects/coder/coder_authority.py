@@ -91,7 +91,7 @@ def _scope(value):
 
 
 def revocation_reserve(records):
-    from emuru.projects.repository_lifecycle import pending
+    from emuru.projects.coder.coder_journal import pending
 
     active = {
         r["generation"]
@@ -158,7 +158,7 @@ def repository_source(home, repository, binding):
 
 
 def checks_catalogue(home, names):
-    from emuru.projects.repository_checks import valid_contract
+    from emuru.projects.coder.coder_checks import valid_contract
     from emuru.projects.scout import unique_fields
     from emuru.vault.mutations import _read_private
 
@@ -221,7 +221,7 @@ def validate_record(value, records):
             ):
                 raise ValueError("Invalid or already enrolled repository policy.")
         elif kind == "repository-cancel":
-            from emuru.projects.repository_lifecycle import history, reservation
+            from emuru.projects.coder.coder_journal import history, reservation
 
             attempt = value.get("attempt")
             grant = reservation(records, attempt) or next(
@@ -520,7 +520,7 @@ def validate_stop(value, records):
 
 
 def owner_stop(home, vault, text, owner, bot, request, update):
-    from emuru.projects.repository_lifecycle import history
+    from emuru.projects.coder.coder_journal import history
     from emuru.projects.supervisor_controls import authenticate
 
     authenticate(home, vault, text, owner, bot, request, update)

@@ -8,9 +8,10 @@ from contextvars import ContextVar
 from threading import Lock
 
 from emuru.hermes.profile import REPOSITORY_TOOLSET
-from emuru.projects import repository_authority as authority
-from emuru.projects import repository_intent, supervisor
-from emuru.projects.repository_lifecycle import transaction
+from emuru.projects import supervisor
+from emuru.projects.coder import coder_authority as authority
+from emuru.projects.coder import coder_intent as repository_intent
+from emuru.projects.coder.coder_journal import transaction
 from emuru.projects.supervisor_lifecycle import require_admission
 
 RESOLVE = "emuru_resolve_repository"

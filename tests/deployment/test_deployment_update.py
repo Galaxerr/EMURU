@@ -41,6 +41,8 @@ def test_deployment_continuation_grant_compatibility(tmp_path):
     (projects / "reviewer.py").write_text("STATE_SCHEMA = 1\n")
     with pytest.raises(ValueError, match="Continuation grant state is incompatible"):
         deployment.check_review_state(home, older)
+    (older / "src/emuru/deployment.py").write_text("CONTINUATION_GRANT_SCHEMA = 4\n")
+    deployment.check_review_state(home, older)
     assert {path: path.read_bytes() for path in attempt.iterdir()} == before
 
 
@@ -757,7 +759,9 @@ def test_rollback_rejects_enabled_fallback_policy(managed, monkeypatch):
     assert files(home) == before
 
 
-@pytest.mark.parametrize("route", ["launcher", "orphan replay"])
+@pytest.mark.parametrize(
+    "route", ["launcher", "orphan replay", "renamed orphan replay"]
+)
 def test_rollback_refuses_retired_repository_writers(managed, monkeypatch, route):
     home, _ = managed
     identity = "a" * 64
@@ -766,7 +770,12 @@ def test_rollback_refuses_retired_repository_writers(managed, monkeypatch, route
         old_file = snapshot / "scripts/hermes/coder.py"
         old_source = "# Retired launcher"
     else:
-        old_file = snapshot / "src/emuru/projects/repository_intent.py"
+        projects = snapshot / "src/emuru/projects"
+        old_file = projects / (
+            "repository_intent.py"
+            if route == "orphan replay"
+            else "coder/coder_intent.py"
+        )
         old_source = "def recover_legacy(home, root, provider): pass"
     old_file.parent.mkdir(parents=True, mode=0o700)
     old_file.write_text(old_source)

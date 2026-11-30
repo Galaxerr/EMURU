@@ -126,7 +126,7 @@ def _locked(home, *, write=False):
 def _validate_continuation_record(value, records):
     kind = value.get("kind")
     if kind == "repository-stop":
-        from emuru.projects.repository_authority import validate_stop
+        from emuru.projects.coder.coder_authority import validate_stop
 
         validate_stop(value, records)
     elif kind in {
@@ -134,15 +134,15 @@ def _validate_continuation_record(value, records):
         "repository-preview",
         "repository-intent-prepared",
     }:
-        from emuru.projects.repository_intent import KIND, validate_record
+        from emuru.projects.coder.coder_intent import KIND, validate_record
 
         validate_record(value, records, before_card=kind != KIND)
     elif kind == "repository-intent-refused":
-        from emuru.projects.repository_intent import validate_refusal
+        from emuru.projects.coder.coder_intent import validate_refusal
 
         validate_refusal(value, records)
     elif kind == "repository-stage":
-        from emuru.projects.repository_lifecycle import validate_record
+        from emuru.projects.coder.coder_journal import validate_record
 
         validate_record(value, records)
     elif kind in {
@@ -151,7 +151,7 @@ def _validate_continuation_record(value, records):
         "repository-reservation",
         "repository-cancel",
     }:
-        from emuru.projects.repository_authority import validate_record
+        from emuru.projects.coder.coder_authority import validate_record
 
         validate_record(value, records)
     elif kind in {
@@ -351,7 +351,7 @@ def _records(parent, size, marker):
         from emuru.projects.continuation import manifest_bytes
 
         size += manifest_bytes(Path(os.readlink(f"/proc/self/fd/{parent}")).parents[1])
-    from emuru.projects.repository_lifecycle import admission_pending_bytes
+    from emuru.projects.coder.coder_journal import admission_pending_bytes
 
     if (
         size + metadata_pending(records) + admission_pending_bytes(records)
@@ -442,11 +442,11 @@ def _append(folder, records, size, value, *, emergency=False):
     if value["kind"] in {"coder-stage", "reviewer-stage"}:
         raise ValueError("Legacy coder and reviewer receipts are read-only.")
     if value["kind"] == "repository-stage":
-        from emuru.projects.repository_lifecycle import require_native_write
+        from emuru.projects.coder.coder_journal import require_native_write
 
         require_native_write(value, records)
     if value["kind"] == "stage":
-        from emuru.projects.repository_lifecycle import pending
+        from emuru.projects.coder.coder_journal import pending
         from emuru.projects.supervisor_scout import validate_record
 
         if value["phase"] == "admitted" and pending(records):
@@ -455,7 +455,7 @@ def _append(folder, records, size, value, *, emergency=False):
         validate_record(value, records)
     _validate_continuation_record(value, records)
     data = encoded(value)
-    from emuru.projects.repository_lifecycle import admission_pending_bytes
+    from emuru.projects.coder.coder_journal import admission_pending_bytes
     from emuru.projects.supervisor_controls import emergency_size
     from emuru.projects.supervisor_scout import metadata_pending
 

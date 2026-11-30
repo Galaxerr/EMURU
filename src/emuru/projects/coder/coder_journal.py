@@ -5,8 +5,8 @@ import re
 from contextlib import contextmanager
 from pathlib import Path
 
-from emuru.projects import repository_authority as authority
 from emuru.projects import supervisor
+from emuru.projects.coder import coder_authority as authority
 from emuru.projects.scout import digest, git
 
 SCHEMA = 1
@@ -222,7 +222,7 @@ def transaction(home, *, write=False):
 
 
 def require_native_evidence(grant, contracts, evidence):
-    from emuru.projects.repository_checks import check_evidence
+    from emuru.projects.coder.coder_checks import check_evidence
 
     candidate = evidence.get("candidate")
     review = evidence.get("review", {})

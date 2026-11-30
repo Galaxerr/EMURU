@@ -226,7 +226,7 @@ class NativeTelegram:
             or os.environ.get("EMURU_REPOSITORY_INTAKE") != "1"
         ):
             return
-        from emuru.projects.repository_intent import claim_notice, finish_notice
+        from emuru.projects.coder.coder_intent import claim_notice, finish_notice
 
         try:
             async with self._repository_delivery:
@@ -529,7 +529,7 @@ class NativeTelegram:
 
     def stop_repository_work(self, payload):
         from emuru.projects import supervisor
-        from emuru.projects.repository_authority import owner_stop
+        from emuru.projects.coder.coder_authority import owner_stop
         from emuru.vault import mutations
 
         if self.mutation_target is None:
@@ -735,7 +735,7 @@ class NativeTelegram:
                     try:
                         self.queue.mark_tools_started(bot, uid)
                         if text.split()[1:2] == ["repository-status"]:
-                            from emuru.projects.repository_intent import (
+                            from emuru.projects.coder.coder_intent import (
                                 delivery_folder,
                                 finish_notice,
                                 notice_state,
@@ -967,7 +967,7 @@ class NativeTelegram:
                 and os.environ.get("EMURU_REPOSITORY_INTAKE") == "1"
                 and self.queue.repository_receipt(bot, uid)
             ):
-                from emuru.projects.repository_admission import RepositoryAdmission
+                from emuru.projects.coder.coder_admission import RepositoryAdmission
 
                 admission = RepositoryAdmission(
                     home, vault, text, owner, bot, identity, uid
@@ -1078,7 +1078,9 @@ class NativeTelegram:
                 and not outcomes
                 and os.environ.get("EMURU_REPOSITORY_INTAKE") == "1"
             ):
-                from emuru.projects.repository_intent import status as repository_status
+                from emuru.projects.coder.coder_intent import (
+                    status as repository_status,
+                )
 
                 try:
                     report = repository_status(
@@ -1115,7 +1117,7 @@ class NativeTelegram:
 
         tools = ()
         if os.environ.get("EMURU_REPOSITORY_INTAKE") == "1":
-            from emuru.projects.repository_admission import TOOLS
+            from emuru.projects.coder.coder_admission import TOOLS
 
             tools = TOOLS
 
@@ -1466,7 +1468,7 @@ class NativeTelegram:
             if turn.repository_admission is not None:
                 history = kwargs["history"] if "history" in kwargs else args[2]
                 session_id = kwargs["session_id"] if "session_id" in kwargs else args[4]
-                from emuru.projects.repository_admission import GUIDANCE, PROVENANCE
+                from emuru.projects.coder.coder_admission import GUIDANCE, PROVENANCE
 
                 turn.repository_admission.bind_history(history, session_id)
                 if "context_prompt" in kwargs:
@@ -1722,7 +1724,7 @@ class NativeTelegram:
                 from tools.registry import registry
 
                 from emuru.hermes.profile import REPOSITORY_TOOLSET
-                from emuru.projects.repository_admission import registered
+                from emuru.projects.coder.coder_admission import registered
 
                 discover_plugins()
                 settings = load_config_readonly()

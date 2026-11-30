@@ -5,7 +5,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from emuru.projects.scout import digest, encoded, git, selected_path
+from emuru.projects.scout import encoded, git
 from emuru.vault.mutations import (
     _publish_note,
     _read_private,
@@ -105,21 +105,3 @@ def initialize(home, path, repository, mode, request, *, attempt=None):
             _publish_note(parent, stage_name, path.name, create=True)
             os.fsync(parent)
     return source_path(home, path, repository)
-
-
-def retain_workspace(home, attempt, files, candidate):
-    if digest(files) != candidate:
-        raise ValueError("Reviewed workspace changed.")
-    parent = Path(home) / "emuru-projects/repository-results"
-    parent.mkdir(mode=0o700, exist_ok=True)
-    target = parent / attempt
-    with directory(parent) as fd, tempfile.TemporaryDirectory(dir=parent) as temp:
-        private_directory(fd)
-        workspace = Path(temp) / "workspace"
-        workspace.mkdir(mode=0o700)
-        for name, body in files.items():
-            path = workspace / selected_path(name)
-            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            _write_new(path.parent, path.name, body.encode())
-        workspace.rename(target)
-    return str(target)
