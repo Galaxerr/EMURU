@@ -1,22 +1,10 @@
 """Project restrictions through busy native Telegram admission and durable replies."""
 
-# ruff: noqa: F811 -- pytest injects imported fixtures by parameter name.
-
 import asyncio
 
 import pytest
+from project_fixtures import ROOT, durable
 from telegram_helpers import update as raw
-from test_project_controls import (  # noqa: F401 -- shared enrollment fixtures
-    controls,
-)
-from test_supervisor import (  # noqa: F401 -- shared pytest fixtures
-    ROOT,
-    durable,
-    enroll_scout,
-    enrollment,
-    scout_enrollment,
-)
-from test_telegram_runtime import boundary  # noqa: F401 -- installed bridge boundary
 
 from emuru.projects import supervisor
 
