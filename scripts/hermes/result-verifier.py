@@ -44,7 +44,7 @@ def main():
         if len(payload) > 4096:
             raise ValueError("Verifier binding exceeds limit.")
         sys.stdout.buffer.write(payload)
-    except Exception:  # noqa: BLE001 -- Never expose private evidence in IPC diagnostics.
+    except Exception:  # noqa: BLE001
         print("Capture evidence verification refused.", file=sys.stderr)
         return 1
     return 0

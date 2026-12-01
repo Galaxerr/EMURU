@@ -264,7 +264,6 @@ def test_cancel_prevents_dispatch_and_suppresses_late_result(guarded):
 def test_reused_sdk_client_has_only_one_wrapper(guarded):
     agent, calls, kwargs, _ = guarded
     client = agent.client
-    # Native construction can return the same SDK object.
     agent.reused_client = client
     assert agent._create_openai_client(kwargs) is client
     assert agent._create_openai_client(kwargs) is client
@@ -302,7 +301,6 @@ def test_old_worker_cannot_dispatch_during_next_owner_turn(guarded):
     agent.defer_dispatch = True
     assert agent._interruptible_api_call({"model": "emuru"}) == "pending"
     agent._emuru_owner_open = False
-    # A fresh owner turn reopens this reused agent while the old worker survives.
     agent._emuru_owner_open = True
     agent._current_api_request_id = "turn:api:2"
     with pytest.raises(HealthError, match="stale_dispatch"):

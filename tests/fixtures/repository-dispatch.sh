@@ -1,11 +1,9 @@
 #!/bin/bash
-# Run guarded Telegram, pinned Hermes and the restricted checker without network or credentials.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 image=${1:-emuru:ticket02-qualification}
 daemon_root=$root
 if [[ ${ACT:-} == true ]]; then
-    # The host Docker daemon can only see files under the runner's workspace mount.
     daemon_root=$(python3 - "$root" <<'PY'
 import runpy
 import sys

@@ -30,7 +30,7 @@ def emit(route, state, used=None):
             flush=True,
         )
     except OSError:
-        pass  # Missing diagnostics must never retry a completed inference request.
+        pass
 
 
 def read(logs, route, instance, started, *, now=None):

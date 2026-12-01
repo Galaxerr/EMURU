@@ -378,7 +378,6 @@ def _commit(home, value):
                     try:
                         contracts = checks_catalogue(home, value["scope"]["checks"])
                     except FileNotFoundError:
-                        # Historical scope-only enrollment remains readable.
                         pass
                     else:
                         value["checks_binding"] = digest(contracts)
@@ -614,7 +613,6 @@ def export_reservation(home, staging_root, attempt, grant_digest):
     destination = staging_root / attempt
     if destination.exists() or destination.is_symlink():
         raise ValueError("Repository attempt snapshot already exists.")
-    # Scout snapshots cannot represent approved creation targets as existing blobs.
     files = sorted(set(grant["scope"]["read"]) - set(grant["scope"]["create"]))
     with tempfile.TemporaryDirectory(dir=staging_root) as temporary:
         stage = Path(temporary) / "snapshot"

@@ -360,7 +360,6 @@ def journal(home: Path, *, capture_upgrade=False):
                     regular(sidecar, private=True)
                 finally:
                     os.close(sidecar)
-            # Private parent is owner-only; keep it pinned for SQLite and sidecars.
             connection = sqlite3.connect(f"/proc/self/fd/{parent}/mutations.sqlite")
             try:
                 connection.execute("PRAGMA synchronous=FULL")
@@ -449,7 +448,6 @@ def journal(home: Path, *, capture_upgrade=False):
                         proposal_id TEXT NOT NULL REFERENCES proposals(id),
                         approval_digest TEXT NOT NULL);
                 """)
-                # Existing proposals have no trusted creation time; start their grace period at migration.
                 connection.execute(
                     "INSERT OR IGNORE INTO proposal_lifecycle(proposal_id,created_at) SELECT id,? FROM proposals",
                     (time.time(),),
@@ -1088,7 +1086,6 @@ def applied_diff_parts(preview, receipt):
 
 
 def message_parts(text, limit=3500, *, label):
-    # UTF-16 bounds also keep astral characters within Telegram's message limit.
     chunks, chunk, size = [], [], 0
     for char in text:
         width = len(char.encode("utf-16-le")) // 2
@@ -1495,7 +1492,6 @@ def _record_receipt(db, proposal, outcome):
 
 def _publish_note(parent, staging, name, *, create):
     if create:
-        # Linux renameat2 avoids both overwrites and a crash-visible hard-link pair.
         libc = ctypes.CDLL(None, use_errno=True)
         if (
             libc.renameat2(parent, os.fsencode(staging), parent, os.fsencode(name), 1)
@@ -1561,7 +1557,6 @@ def _recover_one(db, proposal, parent, name):
                 os.fsync(parent)
         except (OSError, ValueError):
             pass
-    # Incomplete staging files remain for inspection; they are never replayed.
     if current == proposal["after_hash"]:
         os.fsync(parent)
         return _record_receipt(db, proposal, "index_pending")

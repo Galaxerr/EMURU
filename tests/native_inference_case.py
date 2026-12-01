@@ -125,7 +125,6 @@ agent._interruptible_api_call(
     {"model": "emuru", "messages": [{"role": "user", "content": "later"}]}
 )
 assert len(calls) == 2
-# Actual SDK retries stay disabled on retryable transport status.
 agent._current_api_request_id = "synthetic:api:3"
 mode[0] = "error"
 try:
@@ -138,7 +137,6 @@ assert len(calls) == 3
 assert agent._try_activate_fallback() is False
 assert agent._try_recover_primary_transport() is False
 
-# A cancellation inside transport must suppress the completed SDK response.
 mode[0] = "cancel"
 agent._current_api_request_id = "synthetic:api:4"
 try:
@@ -157,7 +155,6 @@ else:
     raise AssertionError("native late dispatch escaped cancellation")
 assert len(calls) == 4
 
-# Exercise the native authorized dispatch seam for sequential tools.
 from agent import tool_executor
 
 agent._interrupt_requested = False
@@ -218,7 +215,6 @@ else:
     raise AssertionError("native late tool escaped closed turn")
 assert effects == ["first"]
 
-# Actual native summary validation uses the primary guarded SDK, never auxiliary SDK/retries.
 compressor = agent.context_compressor
 transcript = [
     {"role": "user", "content": "synthetic request"},

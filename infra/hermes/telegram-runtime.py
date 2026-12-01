@@ -12,7 +12,6 @@ import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-# Only stdlib EMURU modules enter Hermes's independently installed environment.
 sys.path.insert(0, str(ROOT / "src"))
 from emuru.hermes import profile
 from emuru.hermes.profile import HealthError
@@ -68,8 +67,6 @@ def private_config():
         or telegram.extra.get("max_concurrent_updates") != 1
     ):
         raise health_error("native_admission_policy_mismatch")
-    # Model routing and authorization still use Hermes's native machinery; the
-    # admission boundary has the same single private owner, never a public ID.
     os.environ["TELEGRAM_ALLOWED_USERS"] = owner
     os.environ["TELEGRAM_ALLOW_ALL_USERS"] = "false"
     telegram.enabled = True
@@ -105,7 +102,6 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     if args.runtime_check:
-        # Native lifecycle hooks also write state outside the fixture queue.
         runtime_home = tempfile.TemporaryDirectory(prefix="emuru-telegram-native-home-")
         os.environ["HERMES_HOME"] = runtime_home.name
         os.environ["EMURU_HERMES_PROFILE_HOME"] = runtime_home.name
@@ -124,8 +120,6 @@ def main():
     native.verify_native_contract(
         ROOT, Bot, update_admission.TelegramApplication, Updater, TelegramAdapter, None
     )
-    # Only after local source/SDK checks: native gateway.run uses Hermes's dotenv
-    # loader for this profile. Credentials are never executable shell input.
     from gateway import run
     from hermes_cli import gateway as gateway_cli
 
@@ -153,8 +147,6 @@ def main():
     native.restrict_prompt(system_prompt)
 
     if args.runtime_check:
-        # Resolve/install every seam against the actual installed dependency
-        # generation, without Telegram credentials, polling, or model calls.
         with tempfile.TemporaryDirectory(prefix="emuru-telegram-native-") as directory:
             queue = queue_module.TelegramQueue(
                 Path(directory) / "queue.sqlite3", settings, 42
@@ -177,10 +169,7 @@ def main():
                     }
                 return True
 
-            # Exercise real PTB encoding and the native adapter's detached turn
-            # lifecycle, replacing only HTTP and the model-facing callback.
             Bot._post = fake_post
-            # Native plugins load their adapter under a second module namespace.
             alias = importlib.util.spec_from_file_location(
                 "plugins.platforms.telegram.emuru_replay_adapter",
                 inspect.getfile(TelegramAdapter),
@@ -213,7 +202,7 @@ def main():
                 )
                 .build()
             )
-            app._initialized = True  # Synthetic Bot already has its getMe identity.
+            app._initialized = True
             adapter._app = app
             adapter._register_handlers(app)
             os.environ["TELEGRAM_ALLOWED_USERS"] = "42"
@@ -265,7 +254,6 @@ def main():
                 sys.path.insert(0, str(ROOT / "tests/telegram"))
                 import native_session_case as case
 
-                # A stopped consumer cannot claim again, including in this offline fixture.
                 execution.worker = native.TelegramWorker(queue, execution)
                 await case.check(run, adapter, execution.worker, directory)
                 case.check_tools(execution, directory)
@@ -286,8 +274,6 @@ def main():
     config, owner = private_config()
     audit_live_profile()
     if args.check:
-        # Install the same required guards in a transient queue; do not recover,
-        # open or modify the profile queue, start adapters, or connect MCP.
         temporary = tempfile.TemporaryDirectory(prefix="emuru-telegram-check-")
         queue = queue_module.TelegramQueue(
             Path(temporary.name) / "queue.sqlite3", settings, owner
@@ -319,7 +305,6 @@ def main():
             queue.close()
             temporary.cleanup()
         return
-    # Launcher lock must survive exec into this installed runtime.
     import fcntl
 
     fd = int(os.environ.get("EMURU_TELEGRAM_LOCK_FD", "-1"))
@@ -372,7 +357,6 @@ def main():
         coder.start()
     try:
         sys.argv = ["hermes", "-p", "emuru", "gateway", "run"]
-        # Keep the CLI in this process: a supervisor exec would discard the guards.
         os.environ["HERMES_GATEWAY_NO_SUPERVISE"] = "1"
         profile_path = Path(os.environ["HERMES_HOME"]).resolve()
         from hermes_cli import main as native_cli
@@ -392,8 +376,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception as error:  # noqa: BLE001 -- private SDK errors can contain credentials
-        # Telegram SDK exceptions may contain the token, URL, or owner's ID.
+    except Exception as error:  # noqa: BLE001
         if "--runtime-check" in sys.argv or "--check" in sys.argv:
             report_diagnostic_failure(error)
         code = (

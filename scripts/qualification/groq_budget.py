@@ -20,8 +20,6 @@ SEARCH = "mcp__vault__vault_search"
 OPEN = "mcp__vault__vault_open"
 PROPOSE = "mcp__vault__vault_propose"
 TARGET = 6500
-# shortcut: reserve for provider framing until Groq exposes exact preflight accounting.
-# The first two scoped live estimates exceeded Groq's reported input by 129 and 224.
 FRAMING = 192
 SPEC_APPENDIX = "### Execution specifications (planning only)"
 OWNER_APPROVAL = "On enabled deployments, the trusted transport binds owner, bot, vault"
@@ -75,8 +73,6 @@ def compact_result(message, name):
     envelope, size = json.JSONDecoder().raw_decode(text[start:])
     result = json.loads(envelope["result"])
     if name == SEARCH:
-        # The scoped duplicate check needs paths and completeness. The open
-        # result supplies any source text used for drafting.
         result["results"] = [{"path": row["path"]} for row in result["results"]]
     else:
         result.pop("content", None)
@@ -118,8 +114,6 @@ def replace_appendix(text, heading, next_heading, digest, replacement=""):
 
 
 def scoped_system(text, guidance):
-    # These requests use neither execution specifications nor board tracking.
-    # Keep the note template, approval rules, and tool restrictions.
     restrictions = (
         "Execution specs and manual tracking are outside this turn. A plan, note, "
         "note approval, or tracking grants no execution authority. Preserve anchors and exact "
@@ -275,7 +269,6 @@ def shape(messages, params):
         *messages[1:],
     ]
     if intent == NOTE:
-        # The approval UI reads the unabridged draft from the vault journal.
         for offset, name in enumerate(results):
             if name == SEARCH or (chosen is None and name in (OPEN, PROPOSE)):
                 position = index + 2 * offset + 2

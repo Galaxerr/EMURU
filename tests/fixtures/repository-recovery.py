@@ -126,7 +126,7 @@ def killed(operation):
     if pid == 0:
         try:
             operation()
-        except Exception:  # noqa: BLE001 -- child diagnostics precede an independent exit assertion
+        except Exception:  # noqa: BLE001
             import traceback
 
             traceback.print_exc()
@@ -546,7 +546,6 @@ def legacy_claim(home, resolved):
     attempt = intent["attempt"]
     journal = receipts.Journal(home)
     fingerprint = journal.binding(attempt)
-    # Seed historical bytes through the journal validator.
     with (
         patch.object(receipts, "require_native_write"),
         receipts.transaction(home, write=True) as (_, append),

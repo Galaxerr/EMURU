@@ -283,7 +283,6 @@ def clear_after_wake(home, root, *, image):
             records = snapshot(home)
             if not fenced(records):
                 return None
-            # Source/pin/schema must match before clearing any restriction.
             for enrollment in (
                 r
                 for r in records

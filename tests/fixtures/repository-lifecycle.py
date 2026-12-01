@@ -96,7 +96,6 @@ def historical(action):
         evidence = journal.store_evidence(
             attempt, {"reason": "Fixture worker stopped."}
         )
-        # The fixture records terminal proof without starting a retired executor.
         with (
             patch.object(history, "require_native_write"),
             history.transaction(home, write=True) as (_, append),

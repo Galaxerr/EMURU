@@ -146,7 +146,7 @@ class TelegramWorker:
             except asyncio.CancelledError:
                 self.queue.mark_interrupted(row["sequence"])
                 raise
-            except Exception:  # noqa: BLE001 -- never expose private SDK exception text
+            except Exception:  # noqa: BLE001
                 self.queue.finish(row["sequence"], False, "status_reply_failed")
             else:
                 self.queue.finish(row["sequence"], True)
@@ -157,7 +157,6 @@ class TelegramWorker:
         if self.retired:
             raise RuntimeError("An interrupted native turn requires a gateway restart")
         await self.local_status()
-        # Readiness is opaque: the adapter waits before a durable claim is made.
         await self.execution.wait_ready()
         if self._stopping:
             return False
@@ -166,7 +165,7 @@ class TelegramWorker:
         if row:
             try:
                 await self.execution.notice(row["update_id"])
-            except Exception:  # noqa: BLE001 -- one attempt; no credential-bearing errors
+            except Exception:  # noqa: BLE001
                 logger.warning("EMURU failure notice could not be delivered")
             return True
         row = self.queue.claim(bot, username, session_key=self.execution.route)
@@ -182,7 +181,7 @@ class TelegramWorker:
             self.retired = True
             self.queue.mark_interrupted(row["sequence"])
             raise
-        except Exception as error:  # noqa: BLE001 -- terminal without replay
+        except Exception as error:  # noqa: BLE001
             logger.warning("EMURU Telegram turn failed; it will not be replayed")
             if self.retired:
                 self.queue.mark_interrupted(row["sequence"])

@@ -43,7 +43,6 @@ DEPLOYMENT_ENV = ROOT / "infra/docker/deployment.env"
 CONTAINER_VAULT_PATH = Path("/state/vault")
 PROJECT_NAME = "emuru"
 
-# Exact Compose byte pairs verified to render the same four deployment modes.
 COMPOSE_LAYOUT_TRANSITION = {
     "infra/docker/compose.yaml": (
         "54a54bec6edf8b1425594a96bf5007a43211c315c2a34a468861df52145543ae",
@@ -198,7 +197,6 @@ def initialize(
         load_env(workspace_env)
     home = private_path(deployment_home(home))
     env_path = private_path(DEPLOYMENT_ENV)
-    # Validate every destination before mkdir/chmod or replacing private state.
     _deployment_paths(home)
     source = private_path(route_source or home / "route.json")
     vault = _vault_path()
@@ -248,7 +246,6 @@ def initialize(
     write_private(route_path, json.dumps(route, indent=2) + "\n")
     write_private(values["EMURU_GATEWAY_CONFIG"], render(route))
 
-    # Deployment metadata belongs in the repo; its parent need not be private.
     fd, temporary = tempfile.mkstemp(dir=env_path.parent)
     try:
         with os.fdopen(fd, "w") as stream:
@@ -555,7 +552,6 @@ def prepare_update(command, values, rollback_source=None):
                 raise ValueError(
                     "Rollback target lacks the pinned project state reader"
                 )
-        # Orchestration and runtime must match; schema/guidance checks run in the target image.
         for name in (
             "infra/docker/compose.yaml",
             "infra/docker/deployment-lock.json",
@@ -770,7 +766,6 @@ def wake(home=None, *, rollback_source=None):
             return
         if running.stdout.strip():
             raise ValueError("Unexpected Compose worker state")
-        # Paused/restarting workers must never be replaced by an implicit wake.
         existing = subprocess.run(
             [*command, "ps", "--all", "--format", "json", "emuru", *sidecar_services()],
             check=True,
@@ -851,7 +846,7 @@ def wake(home=None, *, rollback_source=None):
                 check=True,
                 env=env,
             )
-        require_systemd_idle()  # Builds and readiness probes may outlive the initial observation.
+        require_systemd_idle()
         started = datetime.now(UTC).isoformat()
         ready = False
         try:
@@ -968,7 +963,6 @@ def containers():
     identifiers = docker_compose("ps", "--all", "--quiet").split()
     if not identifiers:
         return {}
-    # Request only runtime metadata; never inspect environment or mount paths.
     template = (
         '{"id":{{json .Id}},"instance":{{json .Config.Hostname}},'
         '"service":{{json (index .Config.Labels "com.docker.compose.service")}},'
@@ -1144,7 +1138,6 @@ def status(home=None):
                     < datetime.fromisoformat(local["started"]).timestamp()
                 ):
                     report["state"] = "UNKNOWN"
-        # A restart or stop during observation invalidates the assembled snapshot.
         if containers() != current:
             report["state"] = "UNKNOWN"
     except (

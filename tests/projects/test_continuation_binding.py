@@ -625,7 +625,6 @@ def test_continuation_binding_concurrent_identical_request(continuation_binding)
         try:
             return board.project_command(case.home, case.vault, ROOT, bind, 42, 7)
         except BlockingIOError:
-            # Dispatcher intentionally refuses overlap; an explicit retry may reopen its receipt.
             return None
 
     with ThreadPoolExecutor(max_workers=2) as executor:

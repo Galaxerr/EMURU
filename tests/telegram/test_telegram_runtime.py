@@ -69,7 +69,6 @@ def test_single_proposal_message_revision_and_decisions(boundary, tmp_path, deci
     previews = []
 
     async def model(event):
-        # Native streaming and final summaries must not escape before the proposal card.
         draft = await b.bot._post(
             "sendMessage", {"chat_id": 42, "text": "Draft streaming"}
         )
@@ -319,7 +318,7 @@ def test_failed_read_can_be_asked_again_without_replaying_updates(boundary, tmp_
         b.adapter.runner.agent_result = {"failed": True}
         b.queue.stage(7, [raw(1, question)])
         assert await b.bridge.once()
-        assert await b.bridge.once()  # One failure notice.
+        assert await b.bridge.once()
         b.adapter.runner.agent_result = {"final_response": "native reply"}
         b.queue.stage(7, [raw(2, question), raw(2, question)])
         assert await b.bridge.once()
@@ -356,7 +355,7 @@ def test_reset_reports_actual_session_transition(boundary, rotated, caplog):
         assert not runner.model_histories
         assert "SYNTHETIC_SECRET" not in caplog.text
         b.queue.stage(7, [raw(1, "/new")], "emuru")
-        await b.bridge.once()  # Only an outstanding failure notice may run.
+        await b.bridge.once()
         assert runner.resets == int(rotated)
 
     asyncio.run(check())
@@ -392,7 +391,6 @@ def test_registry_adapter_starts_consumer_and_drains_ingress(
     monkeypatch.setattr(runtime.native, "verify_native_contract", lambda *a, **kw: None)
 
     async def check():
-        # Factory returns a second import of the adapter, as the native registry does.
         adapter = b.adapter.runner._create_adapter("telegram", b.adapter.config)
         assert type(adapter) is b.plugin_cls
         b.app.adapter = adapter
@@ -613,7 +611,6 @@ def test_new_is_fifo_control_without_model_and_preserves_old_transcript(boundary
         await b.bot.get_updates()
         await b.adapter.connect()
         await asyncio.wait_for(b.started.wait(), 1)
-        # PTB's foreground dispatch cannot execute /new ahead of the active claim.
         await b.app.process_update(b.bot.batch[2])
         assert runner.resets == 0
         assert runner.session_store._entries["owner"].session_id == "A"
@@ -985,7 +982,6 @@ def test_worker_outcomes_through_execution_seam(
         if state == "interrupted":
             with pytest.raises(RuntimeError, match="restart"):
                 await worker.once()
-            # Restart preserves terminal state and permits only one uncertainty notice.
             worker_after_restart = TelegramWorker(queue, execution)
             assert await worker_after_restart.once()
             assert not await worker_after_restart.once()
@@ -1156,7 +1152,7 @@ def test_interruption_during_tool_preserves_uncertainty_and_blocks_late_effects(
         def invoke():
             try:
                 tool(agent)
-            except BaseException as error:  # noqa: BLE001 -- report thread failures in the parent test
+            except BaseException as error:  # noqa: BLE001
                 errors.append(error)
             finally:
                 tool_done.set()
@@ -1296,7 +1292,6 @@ def test_bound_stdio_proposals_preview_apply_and_repetition(
                 assert complete == int(not failed_preview)
             b.bot.fail_send = False
             if failed_preview:
-                # Failure notice gets one attempt before the next queued command.
                 await b.bridge.once()
                 b.queue.stage(7, [raw(2, f"/apply {proposal} writers-paused")])
                 await b.bridge.once()
@@ -1342,12 +1337,10 @@ def test_bound_stdio_proposals_preview_apply_and_repetition(
                 assert "applied" in b.network[-1][1]["text"]
             assert (vault / "10_Projects/new.md").stat().st_mtime_ns == modified
             b.queue.stage(7, [raw(8, "/new"), raw(9, "create project")])
-            # Fake native model isn't needed for the reset in this integration test.
             row = b.queue.claim(7)
             b.queue.finish(row["sequence"], True)
             await b.bridge.once()
             assert model_calls == ["create project"]
-            # Request bindings survive Telegram terminal-receipt pruning.
             with b.queue.transaction():
                 b.queue._prune(100000 + 8 * 86400)
             b.queue.stage(7, [raw(10, "create project")])
@@ -1547,7 +1540,6 @@ def test_result_capture_owner_preview_apply_and_evidence_fence(
             "Verified artifact-only result.",
         )
 
-    # Synthetic verifier output tests transport/journal mechanics, not native qualification.
     monkeypatch.setattr(results, "verify_completion", verified)
 
     def operator_verified(*args):
@@ -1646,7 +1638,6 @@ def test_result_capture_owner_preview_apply_and_evidence_fence(
                     ).fetchone()[0]
                     == 2
                 )
-            # Old approval cannot authorize the replacement generation.
             b.queue.stage(7, [raw(23, "/apply " + old_identity + " writers-paused")])
             await b.bridge.once()
             assert "Verified artifact-only" not in target.read_text()
@@ -1689,7 +1680,6 @@ def test_result_capture_owner_preview_apply_and_evidence_fence(
             with m._read_database(home / "emuru-mutations/mutations.sqlite") as db:
                 assert m._receipt(db, identity)["outcome"] == expected_outcome
             before_recovery = target.read_bytes(), target.stat().st_mtime_ns
-            # A fresh process reopens persisted receipts; no synthetic verifier is installed there.
             completed = await asyncio.to_thread(
                 subprocess.run,
                 [
@@ -1713,7 +1703,6 @@ def test_result_capture_owner_preview_apply_and_evidence_fence(
             assert published == (
                 [identity] if lifecycle in {"index_pending", "crash_after"} else []
             )
-            # Re-running maintenance never republishes the note.
             m.recover_proposals(home, vault)
             assert (target.read_bytes(), target.stat().st_mtime_ns) == before_recovery
             if lifecycle != "index_pending":
@@ -1740,7 +1729,6 @@ def test_result_capture_owner_preview_apply_and_evidence_fence(
             assert target.stat().st_mtime_ns == timestamp
             assert target.read_text() == expected
             assert published == [identity]
-            # Historical receipt survives edits and changed/unavailable evidence.
             target.write_text(expected + "Later human edit.\n")
             historical = target.read_bytes(), target.stat().st_mtime_ns
 

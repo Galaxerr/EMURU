@@ -157,7 +157,6 @@ def approve_push(home, identifier, owner, bot, request, guard):
     preview = call(
         {"kind": "lookup", "identifier": identifier, "owner": owner, "bot": bot}
     )
-    # Hold the supervisor read lock through the irreversible boundary.
     with transaction(home) as (records, _):
         binding, changes = reviewed(
             home, records, preview["attempt"], owner, bot, repository, files=True

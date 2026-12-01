@@ -160,7 +160,6 @@ def test_reviewed_guidance_and_policy_selected_tools_upgrade(managed, monkeypatc
 
     monkeypatch.setattr(Path, "read_text", read)
     write_private(home / "SOUL.md", old.decode())
-    # Policy enablement is an explicit owner choice, never a consequence of wake.
     monkeypatch.setattr(
         profile, "vault_tools", lambda: [*profile.TOOLS, "vault_propose"]
     )

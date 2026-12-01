@@ -268,7 +268,7 @@ def test_failed_current_readiness_stops_worker(tmp_path, monkeypatch, failure, c
         if "ps" in command:
             return SimpleNamespace(returncode=0, stdout="")
         if "logs" in command:
-            assert "--since" in command  # Old READY logs cannot satisfy startup.
+            assert "--since" in command
             if failure == "logs_failed":
                 raise __import__("subprocess").CalledProcessError(1, command)
             return SimpleNamespace(
@@ -426,7 +426,6 @@ def test_saved_deployment_operates_without_vault_or_initialization(
     secret = home / "gateway.key"
     secret.write_text("saved-key")
     secret.chmod(0o600)
-    # Invalid workspace credentials must not prevent observing/stopping saved work.
     (tmp_path / ".env").write_text("invalid")
     before = {
         path: (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns)

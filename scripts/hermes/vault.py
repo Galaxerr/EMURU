@@ -157,7 +157,6 @@ async def inspect_or_check(vault: Path, inspect: bool):
         if "BRIEFING_742" not in searchable and "daily-briefing" not in searchable:
             raise AssertionError("Inbox write was not immediately searchable")
 
-        # Keep this server alive while an external editor changes source Markdown.
         external = vault / "30_Resources/external.md"
         external.write_text("---\ntitle: External\n---\nFRESH_CREATE [[EMURU]]")
         assert "external.md" in text(await call("vault_search", query="FRESH_CREATE"))
@@ -184,7 +183,6 @@ async def inspect_or_check(vault: Path, inspect: bool):
             await call("vault_neighbors", path="30_Resources/Hermes.md")
         )
 
-        # One integration spot-check; existing v0.2.0 policy tests stay authoritative.
         try:
             rejected = await call(
                 "vault_write",

@@ -106,17 +106,14 @@ def run(home, action):
         assert kb.get_task(db, source).status == "blocked"
         assert len(kb.list_attachments(db, claimed["task"])) == 1
         assert len(kb.list_runs(db, claimed["task"])) == 1
-    # Failure closes only its exact run, with no verified-completion claim.
     failed = claim(home, ROOT, {**grant, "timeout_seconds": 11})
     assert failed["status"] == "claimed"
     blocked = finish(home, ROOT, {"task": failed["task"], "run": failed["run"]})
     assert blocked["status"] == "blocked"
     assert claim(home, ROOT, {**grant, "timeout_seconds": 11})["status"] == "blocked"
     assert claim(home, ROOT, {**grant, "timeout_seconds": 12})["status"] == "blocked"
-    # Explicit operator reconciliation in this synthetic fixture: no worker ever spawned.
     with project_board(home, ROOT) as (kb, db):
         kb.archive_task(db, failed["task"])
-    # Simulate death after durable claim: a changed grant cannot bypass ownership.
     interrupted = claim(home, ROOT, {**grant, "timeout_seconds": 12})
     assert interrupted["status"] == "claimed"
     assert claim(home, ROOT, {**grant, "timeout_seconds": 13})["status"] == "uncertain"

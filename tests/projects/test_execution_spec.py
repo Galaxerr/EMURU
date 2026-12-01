@@ -159,7 +159,6 @@ async def test_spec_creation_update_replay_and_readback(tmp_path, spec):
         assert (
             await client.call_tool("vault_propose", arguments)
         ).structured_content == preview
-        # Apply only through the existing explicit synthetic operator API.
         assert (
             mutations.apply_proposal(
                 home,
@@ -176,7 +175,6 @@ async def test_spec_creation_update_replay_and_readback(tmp_path, spec):
         ] == "applied"
         assert len(list((vault / "10_Projects").glob("*.md"))) == 1
 
-        # Simulate a pre-existing human note, then update one exact task anchor.
         target = vault / path
         target.write_bytes(
             target.read_bytes() + b"\nHuman section\r\nKeep exactly.\r\n"

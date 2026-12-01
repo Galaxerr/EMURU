@@ -1,4 +1,3 @@
-# Python / uv
 .venv/
 __pycache__/
 *.py[cod]
@@ -8,50 +7,38 @@ __pycache__/
 build/
 dist/
 
-# Secrets
 .env
 .env.*
 !.env.example
 *.key
 *.pem
 
-# IDE
 .vscode/
 .idea/
 
-# OS
 .DS_Store
 Thumbs.db
 
-# Graphify
 /graphify-out/
 .codex/
+.agents/
 
-# Real vaults must never enter EMURU
 EMURU-vault/
 vault/
 !/src/emuru/vault/
 !/tests/vault/
 
-# Generated vault indexes
 _index/
 
-# Hermes
 .hermes/
 .runtime/
 .scratch/
 
-# Private Telegram runtime state (normally outside the repository)
 emuru-telegram/
 emuru-projects/
 queue.sqlite*
 
-# Owner-only live vault binding; normally outside this repository
 vault-target.json
 
-# Generated Docker deployment paths (private state lives outside the checkout)
 infra/docker/deployment.env
 infra/docker/deployment.lock
-
-# docs/adr
-docs/adr

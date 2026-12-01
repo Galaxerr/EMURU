@@ -92,7 +92,6 @@ def prepare(queue, bot, update, kind, payload, *, source=None):
 
 async def present(execution, row, text):
     queue = execution.queue
-    # Reserve delivery first. Telegram cannot confirm a timed-out send safely.
     with queue.transaction():
         started = queue.db.execute(
             """

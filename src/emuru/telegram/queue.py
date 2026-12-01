@@ -274,7 +274,6 @@ def diagnostics(path: Path, *, process_health=(), health_file: Path | None = Non
 
 @contextmanager
 def _diagnostic_snapshot(path, *, descriptors=None):
-    # Even mode=ro creates/mutates WAL sidecars; SQLite must open only scratch files.
     sources = (path, Path(str(path) + "-wal"))
     if descriptors is not None:
         sources = tuple(
@@ -436,8 +435,6 @@ def admit_update(update, owner_id, settings, now, bot_username="", bot_id=None):
         or not -300 <= now - date <= settings["max_message_age_seconds"]
     ):
         return None
-    # Telegram service/media/edit payloads must never become agent prompts.
-    # PTB serializes these absent service flags as false even for plain text.
     service_flags = {
         "channel_chat_created",
         "delete_chat_photo",
@@ -460,7 +457,6 @@ def admit_update(update, owner_id, settings, now, bot_username="", bot_id=None):
     } | service_flags
     if set(msg) - permitted:
         return None
-    # Persist a bound command rather than trusting reply metadata after a restart.
     reply = msg.get("reply_to_message")
     if isinstance(reply, dict) and not text.lstrip().startswith("/"):
         reply_text = str(reply.get("text", reply.get("caption", "")))
@@ -494,12 +490,11 @@ def admit_update(update, owner_id, settings, now, bot_username="", bot_id=None):
             elif response in {"no", "reject", "cancel"}:
                 text = f"/cancel {header[1]}"
             elif response in {"yes", "accept", "approve", "ok", "okay"}:
-                text = f"/apply {header[1]}"  # The existing handler refuses missing paused-writer confirmation.
+                text = f"/apply {header[1]}"
             else:
                 text = f"/revise {header[1]} {text.strip()}"
             if len(text) > settings["max_input_chars"]:
                 return None
-    # Never reinterpret a forwarded decision or an untrusted reply as approval of the latest draft.
     if (
         (reply is not None or msg.get("forward_origin"))
         and not text.startswith("/")
@@ -593,7 +588,6 @@ def as_update(row):
 
 
 def safe_error_code(error):
-    # Exception messages can contain credentials or request text.
     if isinstance(error, TimeoutError):
         return "turn_timeout"
     if isinstance(error, sqlite3.Error):
@@ -719,8 +713,6 @@ class TelegramQueue:
             self._prune(now)
             for raw in updates:
                 original = type(raw) is dict and type(raw.get("message")) is dict
-                # The raw boundary normalizes Telegram data; callers may also supply
-                # the small trusted envelope directly, never a forwarded identity.
                 if type(raw) is dict and "bot_id" in raw:
                     expected = {
                         "bot_id",
@@ -900,7 +892,6 @@ class TelegramQueue:
                     "SELECT * FROM updates WHERE bot_id=? AND state='queued' ORDER BY sequence",
                     (bot,),
                 )
-                # ponytail: bounded pending queue scan; index commands if this bound grows.
                 row = next(
                     (
                         row

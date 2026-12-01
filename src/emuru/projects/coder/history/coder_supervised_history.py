@@ -16,7 +16,6 @@ from emuru.projects.supervisor_scout import (
 
 MAX_EVENTS = 384
 STOP_EVENTS = 96
-# Covers one unwind of three active containers/two networks; removed IDs stay removed.
 EVENT_BYTES = 1024
 METADATA_RESERVATION = MAX_EVENTS * EVENT_BYTES
 
@@ -592,7 +591,6 @@ def native_status(home, root, grant, card, kb, db):
 
 
 def review_allowance():
-    # Review artifacts consume the existing coder/M5 artifact reservation once.
     return {
         **dict.fromkeys(supervisor.COUNTERS, 0),
         "reviewer_runs": 1,

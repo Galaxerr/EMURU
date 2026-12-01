@@ -72,7 +72,7 @@ def verify_native_contract(
         if adapter_only and name != "TelegramAdapter":
             continue
         if name == "GatewayRunner" and Runner is None:
-            continue  # Hermes source was already pinned by commit and source hashes.
+            continue
         method = getattr(classes[name], method_name)
         if contract_signature(method) != expected:
             raise RuntimeError(f"Required native Telegram seam changed: {qualified}")
@@ -120,9 +120,6 @@ def verify_functions(root, run, gateway_cli):
 
 
 def restrict_prompt(system_prompt):
-    # Native system guidance teaches a marker used only by mid-turn /steer.
-    # FIFO admission never steers a running agent; omit that unused example at
-    # prompt construction, leaving user messages and generated replies intact.
     system_prompt.STEER_CHANNEL_NOTE = ""
 
 
@@ -215,7 +212,7 @@ class NativeTelegram:
                             chat_id=self.queue.owner_id,
                             text=f"Request {row['update_id']} received.",
                         )
-            except Exception:  # noqa: BLE001 -- SDK details may contain credentials
+            except Exception:  # noqa: BLE001
                 self.queue.finish_receipt(row["sequence"], delivered=False)
             else:
                 self.queue.finish_receipt(row["sequence"], delivered=True)
@@ -241,7 +238,7 @@ class NativeTelegram:
                         with self._turn_scope(update, notice=True):
                             await self._present_repository_report(bot, report)
                     finish_notice(folder, attempt)
-        except Exception:  # noqa: BLE001 -- unknown egress is never retried
+        except Exception:  # noqa: BLE001
             logger.warning(
                 "Repository outcome notice unavailable; inspect repository status"
             )
@@ -254,7 +251,6 @@ class NativeTelegram:
 
     async def wait_ready(self):
         self._start_receipts(self._app.bot)
-        # Native startup recovery has its own inbound buffer. Never claim into it.
         while getattr(self._runner, "_startup_restore_in_progress", False):
             await asyncio.sleep(0.1)
 
@@ -288,7 +284,6 @@ class NativeTelegram:
         try:
             yield turn
         finally:
-            # Detached tasks inherit this object. Closing it prevents late egress.
             turn.open = False
             if turn.agent is not None and (
                 not turn.completed or turn.failed or time.monotonic() >= turn.deadline
@@ -405,7 +400,6 @@ class NativeTelegram:
             patch = units[: 2 * (4096 - len(label))].decode(
                 "utf-16-le", errors="ignore"
             )
-        # Telegram pre entities preserve literal backticks without a markup parser.
         entity = {
             "type": "pre",
             "language": "diff",
@@ -624,7 +618,6 @@ class NativeTelegram:
             return await self._execute_native(payload, session_key)
         home, vault = self.mutation_target
         uid, bot, owner = payload["update_id"], self.identity()[0], self.queue.owner_id
-        # Revalidate the minimal owner envelope even for direct adapter calls.
         if (
             queue_module.admit_update(
                 payload,
@@ -712,7 +705,6 @@ class NativeTelegram:
             bot,
             uid,
             request_text,
-            # Native controls are new actions; update IDs still prevent replay.
             fresh=command == "/propose-new"
             or repository_capture_command
             or (command.startswith("/") and command not in controls),
@@ -1003,7 +995,6 @@ class NativeTelegram:
                     return TurnResult(True)
                 async with asyncio.timeout_at(turn.deadline):
                     await app.process_update(self._update.de_json(payload, app.bot))
-                    # One durable input cannot merge with a second native text batch.
                     batches = list(adapter._pending_text_batch_tasks.values())
                     if batches:
                         await asyncio.gather(*batches)
@@ -1123,7 +1114,6 @@ class NativeTelegram:
 
         def text_only():
             admission = self._current.get().repository_admission
-            # Groq can parse the acknowledgment as a tool call while tools are enabled.
             return (
                 admission is not None
                 and admission.provider == "groq"
@@ -1229,8 +1219,6 @@ class NativeTelegram:
         async def staged_poll(bot, *args, **kwargs):
             nonlocal poll_after
             await asyncio.sleep(max(0, poll_after - time.monotonic()))
-            # ponytail: one synchronous FULL SQLite commit per <=100-update poll batch;
-            # move this connection to a dedicated thread only if fsync latency matters.
             self.worker.ensure_accepting()
             try:
                 token = polling_request.set(True)
@@ -1242,7 +1230,7 @@ class NativeTelegram:
                 poll_after = time.monotonic() + policy["reconnect_delay_seconds"]
                 raise
             if self.worker._stopping:
-                return []  # Unstaged updates remain unacknowledged at Telegram.
+                return []
             try:
                 self.worker.stage(
                     bot.id,
@@ -1250,7 +1238,7 @@ class NativeTelegram:
                     bot.username or "",
                     receive=True,
                 )
-            except Exception:  # noqa: BLE001 -- fail closed before native acknowledgement
+            except Exception:  # noqa: BLE001
                 logger.error("EMURU Telegram queue persistence failed; intake stopped")
                 os.kill(os.getpid(), signal.SIGTERM)
                 raise RuntimeError(
@@ -1286,7 +1274,7 @@ class NativeTelegram:
                             "answerCallbackQuery",
                             {"callback_query_id": raw["callback_query"]["id"]},
                         )
-                    except Exception:  # noqa: BLE001 -- acknowledgement failure cannot replay an action
+                    except Exception:  # noqa: BLE001
                         logger.warning("Telegram button acknowledgement failed")
             if self.mutation_target is not None and maintenance:
                 mutations.expire_proposals(*self.mutation_target)
@@ -1297,10 +1285,7 @@ class NativeTelegram:
                 raise TypeError("Non-Telegram update rejected")
             turn = self._current.get()
             if not turn or not turn.open or turn.notice:
-                # Count each fetched update, including filtered input, local status and duplicates.
                 app.adapter._updates_dispatched_total += 1
-                # Polling has already staged this input; only the durable worker can
-                # enter native admission and handlers. Rejections never reach PTB groups.
                 admitted = queue_module.admit_update(
                     json.loads(update.to_json()),
                     owner,
@@ -1321,10 +1306,7 @@ class NativeTelegram:
             )
             if admitted is None:
                 raise RuntimeError("Telegram dispatch admission changed")
-            # Native PTB receipt claims, auth checks, handler groups and context scopes
-            # remain underneath the stricter durable gate, with reference media stripped.
             normalized = Update.de_json(admitted, app.bot)
-            # Pinned native admission increments synchronously; durable execution is not new ingress.
             app.adapter._updates_dispatched_total -= 1
             return await native_update(app, normalized)
 
@@ -1381,7 +1363,6 @@ class NativeTelegram:
                 }
                 event.auto_skill = event.channel_prompt = event.reply_to_text = None
                 if self._revision_context.get() is not None:
-                    # Keep stored draft context outside the bounded, authenticated user envelope.
                     event.text = self._revision_context.get()
                 if adapter._active_sessions:
                     raise RuntimeError("Unexpected active native Telegram turn")
@@ -1419,7 +1400,6 @@ class NativeTelegram:
                 "/start",
             } and isinstance(response, str):
                 response += "\nVault: /apply <proposal-id> writers-paused, /cancel <proposal-id>, /reject (the only pending proposal), /propose-new <request>, /revise <proposal-id> <edits>. Reply to an approval prompt with approve, writers paused or reject. Repeat the original request to present its complete preview again."
-            # The durable worker owns failure notices; native delivery would retry a rejected send.
             return None if turn.failed else response
 
         async def guarded_agent(runner, event, *args, **kwargs):
@@ -1436,9 +1416,6 @@ class NativeTelegram:
                 raise RuntimeError("Native session reset route changed after claim")
             old = runner.session_store._entries.get(key)
             old_id = old.session_id if old else None
-            # Native auth and command access checks run before this handler. The
-            # durable FIFO already waits for active work; retain native reset/cache
-            # cleanup, but skip its callback confirmation on this text-only surface.
             self.queue.mark_tools_started(self.identity()[0], turn.uid)
             try:
                 await native_reset(runner, event)
@@ -1446,7 +1423,6 @@ class NativeTelegram:
                 new = runner.session_store._entries.get(key)
                 if new is None or new.session_id == old_id:
                     raise
-                # Native reset runs optional hooks/banner work after committing the boundary.
                 frame = traceback.extract_tb(error.__traceback__)[-1]
                 logger.warning(
                     "Native reset committed before %s at %s:%d",
@@ -1461,7 +1437,6 @@ class NativeTelegram:
 
         async def no_onboarding(runner, source, history, turn_sidecar_notes):
             turn_for()
-            # This owner-only deployment has no sethome/profile-build workflow.
 
         async def checked_result(runner, *args, **kwargs):
             turn = turn_for()
@@ -1517,8 +1492,6 @@ class NativeTelegram:
             candidates = resume_candidates(runner, *args, **kwargs)
             if candidates is None:
                 return None
-            # Retain native history/recovery, but never synthesize another Telegram
-            # model turn after a crash that could have committed a vault write.
             return [
                 entry
                 for entry in candidates
@@ -1527,7 +1500,6 @@ class NativeTelegram:
             ]
 
         async def guarded_post(bot, endpoint, data=None, *args, **kwargs):
-            # PTB merges api_kwargs before transport. Validate the same effective payload.
             data = (data or {}) | (kwargs.pop("api_kwargs", None) or {})
             if endpoint == "getUpdates" and (
                 not polling_request.get()
@@ -1584,7 +1556,6 @@ class NativeTelegram:
                     and turn.buffering
                     and endpoint in {"sendMessage", "editMessageText"}
                 ):
-                    # Hold native drafts/streaming until the stored-proposal outcome is known.
                     mid = 1_000_000_000 + len(turn.buffered)
                     if endpoint == "editMessageText":
                         index = data.get("message_id", 0) - 1_000_000_000
@@ -1610,12 +1581,9 @@ class NativeTelegram:
                 try:
                     return await post(bot, endpoint, data, *args, **kwargs)
                 except asyncio.CancelledError:
-                    # Typing refresh cancellation does not make reply delivery uncertain.
                     turn.failed |= endpoint != "sendChatAction"
                     raise
-                except Exception:  # noqa: BLE001 -- suppress credential-bearing SDK errors
-                    # Native formatting/thread/network fallbacks may try again. An
-                    # unknown send outcome latches the whole turn against resends.
+                except Exception:  # noqa: BLE001
                     turn.failed |= endpoint != "sendChatAction"
                     raise RuntimeError(
                         "Telegram egress outcome is uncertain; no retry"
@@ -1632,7 +1600,6 @@ class NativeTelegram:
             ):
                 cls = type(adapter)
                 if not cls.__dict__.get("_emuru_adapter_guarded", False):
-                    # The plugin registry loads the same pinned source in its own namespace.
                     if Path(inspect.getfile(cls)).resolve() != (
                         Path(inspect.getfile(Adapter)).resolve()
                     ):
@@ -1675,7 +1642,7 @@ class NativeTelegram:
                 if updater is not None and updater.running:
                     async with asyncio.timeout(10):
                         await updater.stop()
-            except Exception:  # noqa: BLE001 -- admission is already closed
+            except Exception:  # noqa: BLE001
                 logger.warning("EMURU polling shutdown did not complete")
             await self.worker.stop(grace=self.turn_timeout)
             if self._receipt_task is not None:
@@ -1708,7 +1675,6 @@ class NativeTelegram:
             return native_attach(*args, **kwargs)
 
         async def guarded_start(**kwargs):
-            # CLI imports may reload dotenv; keep native auth narrowed to the owner.
             os.environ["TELEGRAM_ALLOWED_USERS"] = str(self.queue.owner_id)
             os.environ["TELEGRAM_ALLOW_ALL_USERS"] = "false"
             kwargs["config"] = config

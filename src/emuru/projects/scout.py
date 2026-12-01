@@ -113,7 +113,6 @@ def load_policy(path, task):
 
 
 def git(repo, *arguments):
-    # Ignore ambient Git configuration, replacements, credentials and exec overrides.
     result = subprocess.run(
         [
             "git",
@@ -159,7 +158,6 @@ def snapshot(policy, destination):
         if len(data) != size or b"\0" in data:
             raise ValueError("Scout accepts bounded text blobs only.")
         data.decode("utf-8")
-        # Numbered blobs prevent selected names from becoming worker filesystem paths.
         target = destination / str(index)
         target.write_bytes(data)
         target.chmod(0o400)
@@ -222,7 +220,6 @@ def _stopped(signum, frame):
 def limit_runtime(seconds, *, deadline_ns=None):
     if type(seconds) is not int or not 1 <= seconds <= 120:
         raise ValueError("Invalid scout time budget.")
-    # Container PID 1 ignores default dispositions; explicit handlers enforce deadlines.
     signal.signal(signal.SIGTERM, _stopped)
     signal.signal(signal.SIGALRM, _stopped)
     remaining = (

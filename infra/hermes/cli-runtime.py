@@ -32,7 +32,6 @@ def guarded_arguments(arguments):
             raise profile.HealthError("cli_policy_override_refused")
         if argument.startswith(("-p", "-m", "-t")) and not argument.startswith("--"):
             raise profile.HealthError("cli_policy_override_refused")
-    # Native TUI launches a new process and would discard the installed guards.
     return ["chat", "--cli", *arguments[1:]]
 
 

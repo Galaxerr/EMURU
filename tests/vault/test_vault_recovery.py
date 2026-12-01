@@ -55,11 +55,9 @@ def test_stopped_synthetic_vault_backup_restores_uncertainty_without_replay(tmp_
     queue.stage(7, [update(1), update(2), update(3), update(4)])
     started = queue.claim(7, session_key="synthetic-session")
     assert started["update_id"] == 1
-    queue.mark_tools_started(
-        7, 1
-    )  # Tool effects may have happened; outcome is unknown.
+    queue.mark_tools_started(7, 1)
     queued = queue.claim(7, local_status=True)
-    assert queued is None  # Started work blocks ordinary dispatch.
+    assert queued is None
     queue.close()
 
     request_id, _ = mutations.begin_request(

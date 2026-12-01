@@ -88,7 +88,6 @@ async def test_same_conversation_and_restart_override_historical_creation(
         ).structured_content == {"proposals": []}
         assert snapshot(home, vault) == before
         assert historical["outcome"] == "proposed"
-    # A new server/client reads durable receipts, not the previous tool history.
     async with Client(create_mcp(vault, proposal_home=home)) as restarted:
         fresh = await restarted.call_tool(
             "vault_proposal_status", {"proposal_id": identity}
@@ -167,7 +166,6 @@ def test_cross_vault_and_unknown_id_fail_closed(proposal_scope, tmp_path):
         m.proposal_status(home, other, preview["proposal_id"])
     with pytest.raises(ValueError, match="binding"):
         m.proposal_status(home, vault, "unknown")
-    # Even a mismatched persisted proposal vault cannot leak through its request binding.
     with m.journal(home) as db:
         db.execute("UPDATE proposals SET vault=?", (str(other),))
         db.commit()

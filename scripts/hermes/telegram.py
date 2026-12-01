@@ -8,7 +8,6 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-# Import only stdlib EMURU modules; Hermes keeps its own interpreter and MCP SDK.
 sys.path.insert(0, str(ROOT / "src"))
 from emuru.environment import load_env
 from emuru.hermes import profile
@@ -100,7 +99,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception as error:  # noqa: BLE001 -- never expose private SDK exception text
+    except Exception as error:  # noqa: BLE001
         code = (
             error.code
             if isinstance(error, profile.ProfileError)

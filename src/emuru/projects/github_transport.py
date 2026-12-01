@@ -19,7 +19,6 @@ BOT_EMAIL = f"{app.BOT_ID}+{app.BOT}@users.noreply.github.com"
 
 @contextmanager
 def isolated_git(token):
-    # Git reads its Authorization header from an anonymous file, outside argv/env.
     with (
         tempfile.TemporaryDirectory() as directory,
         os.fdopen(os.memfd_create("git-config"), "wb+") as config,
@@ -291,7 +290,6 @@ class GitHub:
                 self.require_default_lock(token, default)
             ref = f"refs/heads/{effect['branch']}"
             expected = "" if current == ZERO else current
-            # A zero lease prevents a branch made default concurrently from being overwritten.
             app.require(
                 current in {ZERO, effect["baseline"]},
                 "Non-fast-forward publication refused.",

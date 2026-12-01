@@ -197,7 +197,6 @@ def test_status_only_prints_counts_not_queued_identity_or_text(
         tmp_path / "emuru-telegram/queue.sqlite3", policy, 424242, clock=lambda: 100000
     )
     q.stage(7, [update(uid, "SENSITIVE_NOTE", owner_id=424242) for uid in (1, 2, 3)])
-    # Include a started claim and a receipt old enough for pruning.
     first = q.claim(7)
     q.finish(first["sequence"], True)
     q.db.execute("UPDATE updates SET finished_at=-1000000 WHERE state='completed'")
@@ -385,7 +384,6 @@ def test_failed_preflight_reports_only_code_locations_and_exception_types(
 
     monkeypatch.setattr(profile, "public_contract", fail)
     monkeypatch.setattr(sys, "argv", ["telegram-runtime.py", mode])
-    # runtime-check replaces these directly; register them for fixture restoration.
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "profile"))
     monkeypatch.setenv("EMURU_HERMES_PROFILE_HOME", str(tmp_path / "profile"))
     old_mask = os.umask(0o077)

@@ -153,7 +153,6 @@ def serve():
                     http.client.HTTPException,
                     subprocess.SubprocessError,
                 ):
-                    # Never forward remote bytes, subprocess output or tracebacks.
                     reply = {
                         "error": "Publication refused or unavailable. Check its exact preview status before proceeding."
                     }

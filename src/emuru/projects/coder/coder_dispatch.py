@@ -355,7 +355,6 @@ def cycle(home, root, provider, *, complete=gateway, socket_path=SOCKET, stoppin
     if not supervisor.enabled(home):
         return False
     with dispatcher_lock(Path(home)):
-        # An interrupted receipt publish must be reconciled before read-only lookups.
         with supervisor._locked(home, write=True):
             pass
         return dispatch(home, root, provider, complete, socket_path, stopping=stopping)

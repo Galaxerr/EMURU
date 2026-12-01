@@ -55,7 +55,6 @@ def initialize(home, path, repository, mode, request, *, attempt=None):
             if os.path.lexists(path):
                 raise FileExistsError(path)
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-            # Prepare off-path. The receipt lets a retry finish the final rename.
             stage = Path(tempfile.mkdtemp(prefix=".emuru-project-", dir=path.parent))
             seed = f"# {repository}\n".encode()
             _write_new(stage, "README.md", seed)

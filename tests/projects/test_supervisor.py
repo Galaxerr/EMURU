@@ -147,7 +147,6 @@ def test_metadata_admission_leaves_emergency_reserve(scout_enrollment, monkeypat
     enroll_scout(home, scout, card, "sha256:" + "a" * 64)
     before = durable(home)
     size = 4096 + sum(len(v) for k, v in before.items() if "/supervisor/" in k)
-    # Exercise the public admission boundary with a narrowed storage ceiling.
     monkeypatch.setattr(supervisor, "METADATA_BYTES", size + 4096)
     with pytest.raises(ValueError, match="admission exhausted"):
         enroll_scout(home, scout, card, "sha256:" + "a" * 64)

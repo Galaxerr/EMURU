@@ -436,7 +436,6 @@ class Publisher:
         try:
             receipt = self.remote_call(self.remote.push, effect, changes, claim)
         except Exception:
-            # A written claim is the irreversible boundary. Never retry the write.
             current = self.row(identifier)
             if current[0]["state"] == "uncertain":
                 return self.report(*current)

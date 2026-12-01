@@ -73,7 +73,6 @@ async def test_bad_revision_then_one_fresh_open_preserves_note(tmp_path, bad_rev
     async with Client(create_mcp(vault, proposal_home=home)) as client:
         response = await client.call_tool("vault_open", {"path": path})
         opened = response.structured_content
-        # Models also receive the text representation, not only structured_content.
         assert json.loads(response.content[0].text)["revision"] == opened["revision"]
         assert opened["revision"] == hashlib.sha256(raw).hexdigest()
         anchor = "- [ ] Read CSV files ^task-read\r\n"
@@ -109,12 +108,11 @@ async def test_bad_revision_then_one_fresh_open_preserves_note(tmp_path, bad_rev
         with mutations.journal(home) as db:
             assert db.execute("SELECT count(*) FROM proposals").fetchone()[0] == 0
 
-        # Simulated compliant client: one fresh open, then a changed proposal.
         fresh = (
             await client.call_tool("vault_open", {"path": path})
         ).structured_content
         corrected = {**args, "expected_revision": fresh["revision"]}
-        assert corrected != args  # Never resend the identical failed arguments.
+        assert corrected != args
         assert fresh["content"].count(anchor) == 1
         result = await client.call_tool("vault_propose", corrected)
         assert not result.is_error
@@ -122,11 +120,10 @@ async def test_bad_revision_then_one_fresh_open_preserves_note(tmp_path, bad_rev
         expected = raw.replace(anchor.encode(), replacement.encode(), 1)
         assert preview["content"].encode() == expected
         assert preview["outcome"] == "proposed"
-        assert target.read_bytes() == raw  # A proposal never applies itself.
+        assert target.read_bytes() == raw
         assert list((vault / "10_Projects").glob("*.md")) == [target]
         assert not list((vault / "00_Inbox").iterdir())
         assert b"^task-read" in expected and b"^decision-library" in expected
-        # Only a separate explicit synthetic operator approval publishes the edit.
         mutations.apply_proposal(
             home,
             vault,

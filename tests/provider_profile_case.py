@@ -25,7 +25,6 @@ class ProfileCase(unittest.TestCase):
         ):
             source = REPO / "infra/hermes" / name
             (self.root / "infra/hermes" / name).write_bytes(source.read_bytes())
-        # Regression scenarios are independent of the owner's active selection.
         self.select("openai-api", "gpt-6-astra")
         self.state = {
             "mcp_servers": {},
@@ -57,7 +56,6 @@ class ProfileCase(unittest.TestCase):
             self.state["mcp_servers"]["vault"] = value
         else:
             if key == "model.provider" and value != self.state[key]:
-                # Native CLI clears the previous route when changing providers.
                 self.state.pop("model.base_url", None)
                 self.state.pop("model.api_mode", None)
             self.state[key] = value

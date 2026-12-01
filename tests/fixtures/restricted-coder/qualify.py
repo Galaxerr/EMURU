@@ -330,7 +330,6 @@ def qualify(image, temporary):
             } == {
                 "./workspace/value.py",
             }
-        # Read at most one bounded regular file and derive the evidence outside the coder.
         code = (
             "import os,stat,sys; p='/tmp/workspace/value.py'; "
             "fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK); "

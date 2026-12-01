@@ -393,7 +393,6 @@ def _status(kb, db, card, home, root, folder, grant):
             "evidence": receipt,
         }
     if card.current_run_id != run["run"]:
-        # Native blocking closes the run and clears the active pointer.
         latest = kb.latest_run(db, card.id) if card.status == "blocked" else None
         if (
             card.current_run_id is not None

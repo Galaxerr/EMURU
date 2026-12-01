@@ -246,7 +246,6 @@ def run_scoped(command, request, channel, *, seconds, capture=False, **kwargs):
                 except ProcessLookupError:
                     break
                 if time.monotonic() >= stopped_by:
-                    # Exiting the container also stops its PID namespace.
                     os._exit(1)
                 time.sleep(0.02)
             stdout.seek(0)
@@ -259,12 +258,9 @@ def handle(connection, uid, gid, slots):
             channel = RepositoryChannel(connection, uid, gid, time.monotonic() + 15)
             request = channel.receive()
             if request == {"drain": True}:
-                # Owner-side dispatcher serialization prevents a new job during drain.
                 if not slots.acquire(timeout=10):
                     raise TimeoutError("Repository worker drain unproven.")
                 try:
-                    # A detached session can leave the original process group.
-                    # The dedicated service has its own PID namespace.
                     stopped_by = time.monotonic() + 2
                     while {
                         int(pid) for pid in os.listdir("/proc") if pid.isdecimal()

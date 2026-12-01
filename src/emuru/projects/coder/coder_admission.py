@@ -33,7 +33,6 @@ REFUSAL = (
 
 
 def mentions(text, reference):
-    # An enrolled ID inside a different name or path cannot ground that ID.
     def attached(adjacent):
         return adjacent and (
             adjacent[0].isalnum()

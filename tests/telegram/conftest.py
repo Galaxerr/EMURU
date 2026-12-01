@@ -187,8 +187,6 @@ def boundary(tmp_path, policy, runtime, monkeypatch):
 
     class Application:
         async def process_update(self, update):
-            # Model the native admission beneath the stricter gate. The installed
-            # runtime check separately exercises real PTB claims and handler groups.
             self.adapter._updates_dispatched_total += 1
             key = f"{self.bot.id}:{update.update_id}"
             if key in self.adapter._seen_update_ids:
@@ -247,7 +245,7 @@ def boundary(tmp_path, policy, runtime, monkeypatch):
                     await self._run_processing_hook(
                         "on_processing_complete", event, "success"
                     )
-                except Exception:  # noqa: BLE001 -- mirrors Hermes's contained turn errors
+                except Exception:  # noqa: BLE001
                     await self._run_processing_hook(
                         "on_processing_complete", event, "failure"
                     )
@@ -259,7 +257,6 @@ def boundary(tmp_path, policy, runtime, monkeypatch):
             self._session_tasks["owner"] = asyncio.create_task(background())
 
     bot, adapter = Bot(), Adapter()
-    # Native directory plugins import the same source under a second namespace.
     plugin_cls = type(
         "TelegramAdapter",
         (),

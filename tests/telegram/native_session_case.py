@@ -51,9 +51,7 @@ async def check(run, adapter, bridge, directory):
             adapter._record_updates_received([rejected])
             for _ in range(8):
                 adapter._check_ingress_dispatch_stall()
-            assert (
-                len(recoveries) == 1
-            )  # An actual undispatched update still trips the watchdog.
+            assert len(recoveries) == 1
     finally:
         for name, value in saved.items():
             setattr(adapter, name, value)
@@ -69,9 +67,6 @@ async def check(run, adapter, bridge, directory):
     captured, agents, transitions = [], [], []
     marker = "UNSAVED_SYNTHETIC_MARKER_984"
     question = "What synthetic marker did I give you?"
-
-    # Keep native reset, resource cleanup, hooks, cache eviction and history replay.
-    # Provider, outbound HTTP, and external lifecycle plugins are synthetic.
 
     async def executor(event):
         key = runner._session_key_for_source(event.source)
@@ -426,7 +421,6 @@ async def check_mutations(adapter, execution, directory):
     assert not (vault / cancelled["path"]).exists()
     await request(107, f"/cancel {identity}")
     assert (vault / proposal["path"]).stat().st_mtime_ns == modified
-    # Exercise real PTB admission, durable normalization and native operator commands.
     await request(110, "/propose-new create conversational project")
     pending = proposals[-1]
     assert not (vault / pending["path"]).exists()

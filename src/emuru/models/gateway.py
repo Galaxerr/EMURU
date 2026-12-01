@@ -13,7 +13,7 @@ from emuru.models.ollama import OllamaConnection, model_id
 from emuru.models.providers import provider_settings
 
 ENDPOINT = "http://litellm:4000/v1"
-LOCAL_FALLBACK_ENABLED = False  # v0.5.0 is cloud-primary-only.
+LOCAL_FALLBACK_ENABLED = False
 QUALIFICATION_DAYS = 30
 WORKLOAD_POLICY_VERSION = "synthetic-vault-v2"
 QUALIFICATION_GATES = {
@@ -356,13 +356,11 @@ def upstream(primary):
             }[provider]
         )
     if provider == "groq":
-        # Keep reasoning out of tool history and bound hidden reasoning overhead.
         params.update(reasoning_effort="low", include_reasoning=False)
     return params
 
 
 def render(route=None):
-    # Imported only by the operator renderer; profile composition stays stdlib-only.
     import yaml
 
     if route is not None:

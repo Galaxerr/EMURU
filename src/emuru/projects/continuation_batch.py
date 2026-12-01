@@ -45,7 +45,6 @@ def additional(tasks, scout=0):
             "output_bytes": limits["total_output_bytes"],
             "artifact_bytes": limits["artifact_bytes"],
         }
-        # Keep stage formulas in agreement with actual admission; review is fixed.
         review = supervisor_reviewer.review_allowance()
         for k in total:
             total[k] += attempts * (coder[k] + review[k])
@@ -778,7 +777,6 @@ def require_scout(home, records, project, task, policy):
         )
         if legacy is None:
             raise ValueError("Current unrestricted batch Scout slot required.")
-        # The existing enrollment retains its own scope/deadline; batch restrictions still win.
         if not memberships(records, task):
             return None
         allowance = records[memberships(records, task)[-1]["allowance"] - 1]

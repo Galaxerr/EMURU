@@ -174,7 +174,6 @@ def api(method, path, *, bearer=None, body=None, status=200):
             and path.endswith("/access_tokens")
         ):
             raise QualificationError(token_rejection(response.read(8192)))
-        # GitHub error bodies can reflect request data. Never print them.
         if response.status != status:
             raise APIStatusError(method, path, response.status)
         data = response.read(MAX_RESPONSE + 1)
@@ -378,7 +377,6 @@ def create_repository(
     repository_name(name)
     jwt = signer(APP_ID, int(clock()))
     path = verify_identity(APP_ID, jwt, request, creation=True)
-    # A new repository has no ID to scope. This token has no Contents permission.
     with installation_token(request, jwt, path, CREATION, clock) as (token, _, expires):
         require(clock() < expires, "Installation token expired before use.")
         claim()

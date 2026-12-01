@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# Run the project's venv Python with the given arguments.
-# When invoked as root (CI runners under act), drop to the unprivileged
-# "nobody" user while keeping access to the Docker socket.
-#
-# Usage: bash scripts/ci/as-coder.sh <python args...>
-#   e.g. bash scripts/ci/as-coder.sh scripts/hermes/scout-check.py
 set -euo pipefail
 
 runner=(.venv/bin/python)
@@ -14,7 +8,6 @@ if [ "$(id -u)" -eq 0 ]; then
   uid=$(id -u nobody)
   gid=$(id -g nobody)
 
-  # Never change ownership of a host user's bind-mounted runtime directory.
   runtime_uid=$(stat -c %u .runtime)
   test "$runtime_uid" -eq 0 || test "$runtime_uid" -eq "$uid"
   install -d -o "$uid" -g "$gid" -m 700 .runtime
