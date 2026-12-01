@@ -3,8 +3,6 @@
 import asyncio
 import json
 import sys
-from contextlib import suppress
-from enum import Enum
 from types import SimpleNamespace as NS
 
 import pytest
@@ -13,286 +11,6 @@ from telegram_helpers import update as raw
 
 from emuru.telegram.queue import TelegramQueue
 from emuru.telegram.worker import TelegramWorker, TurnResult
-
-
-@pytest.fixture
-def boundary(tmp_path, policy, runtime, monkeypatch):
-    effects, network, reports, fatal = [], [], [], []
-    delivery_attempts = []
-    release, started = asyncio.Event(), asyncio.Event()
-    monkeypatch.setattr(runtime.os, "kill", lambda *args: fatal.append(args))
-    queue = TelegramQueue(tmp_path / "queue.sqlite3", policy, 42, clock=lambda: 100000)
-
-    class Kind(Enum):
-        TEXT = "text"
-        COMMAND = "command"
-
-    class Update:
-        def __init__(self, payload):
-            self.payload = payload
-            self.update_id = payload["update_id"]
-            self.message = NS(text=payload["message"]["text"])
-
-        def to_json(self):
-            return json.dumps(self.payload)
-
-        @classmethod
-        def de_json(cls, payload, bot):
-            return cls(payload)
-
-    class Bot:
-        id = 7
-        username = "emuru"
-        batch = ()
-        fail_send = False
-        action_error = None
-
-        def __init__(self):
-            self.poll_offsets = []
-
-        async def get_updates(self, *args, **kwargs):
-            self.poll_offsets.append(kwargs.get("offset"))
-            return self.batch
-
-        async def _post(self, endpoint, data=None, **kwargs):
-            network.append((endpoint, data))
-            if (
-                endpoint in {"sendChatAction", "setMessageReaction"}
-                and self.action_error
-            ):
-                raise self.action_error
-            if self.fail_send and endpoint in {"sendMessage", "sendDocument"}:
-                raise RuntimeError("SYNTHETIC_TOKEN must not be logged")
-            return True
-
-        async def send_message(self, chat_id, text, **kwargs):
-            if text.startswith(("I can’t reach", "I couldn’t finish")):
-                reports.append(1)
-            return await self._post(
-                "sendMessage", {"chat_id": chat_id, "text": text, **kwargs}
-            )
-
-        async def send_document(self, chat_id, document, **kwargs):
-            return await self._post(
-                "sendDocument",
-                {"chat_id": chat_id, "document": document.getvalue(), **kwargs},
-            )
-
-    class Updater:
-        async def start_polling(self, **kwargs):
-            return kwargs
-
-    class Runner:
-        def __init__(self):
-            self.session_store = NS(_entries={"owner": NS(session_id="A")})
-            self.histories = {"A": []}
-            self.cached_agent = object()
-            self.cached_history = []
-            self.model_histories = []
-            self.resets = 0
-
-        def _session_key_for_source(self, source):
-            return "owner"
-
-        async def _handle_reset_command(self, event):
-            if getattr(self, "reset_typing", False):
-                with suppress(RuntimeError, asyncio.CancelledError):
-                    await bot._post(
-                        "sendChatAction", {"chat_id": 42, "action": "typing"}
-                    )
-            if getattr(self, "reset_error_before", False):
-                raise RuntimeError("SYNTHETIC_SECRET")
-            self.resets += 1
-            self.session_store._entries["owner"] = NS(session_id=f"B{self.resets}")
-            self.histories[f"B{self.resets}"] = []
-            self.cached_agent = self.cached_history = None
-            if getattr(self, "reset_error_after", False):
-                raise RuntimeError("SYNTHETIC_SECRET")
-            return "native reset notice"
-
-        async def _hm_cmd_new(self, event, source, _quick_key):
-            raise AssertionError("Native callback confirmation must be bypassed")
-
-        async def _hmwa_first_contact_notes(self, source, history, turn_sidecar_notes):
-            if not history:
-                network.append(("onboarding", {"text": "Set a home channel"}))
-                turn_sidecar_notes.append("Profile onboarding")
-
-        def _create_adapter(self, platform, config):
-            return self.adapter_factory()
-
-        async def _handle_message(self, event):
-            if event.text.split(maxsplit=1)[0].lower() in {"/new", "/new@emuru"}:
-                handled, result = await self._hm_cmd_new(event, event.source, "owner")
-                assert handled
-                return result
-            if event.text.startswith("/"):
-                effects.append(event.text)
-                return "native command"
-            return await self._handle_message_with_agent(event)
-
-        async def _handle_message_with_agent(self, event):
-            effects.append(event.text)
-            started.set()
-            if event.text == "wait":
-                await release.wait()
-            try:
-                result = await self._run_agent(event)
-            except RuntimeError as error:
-                return await self._hmwa_agent_error_reply(error)
-            return result.get("final_response", "native reply")
-
-        async def _run_agent(self, *args, **kwargs):
-            if getattr(self, "agent_error", False):
-                raise RuntimeError("SYNTHETIC_SECRET")
-            sid = self.session_store._entries["owner"].session_id
-            notes = []
-            await self._hmwa_first_contact_notes(
-                args[0].source, self.histories[sid], notes
-            )
-            self.model_histories.append((args[0].text, sid, list(self.histories[sid])))
-            return getattr(self, "agent_result", {"final_response": "native reply"})
-
-        async def _hmwa_agent_error_reply(self, error, *args, **kwargs):
-            return "native error"
-
-        def _resume_pending_candidates(self, *args, **kwargs):
-            return [
-                NS(origin=NS(platform="telegram")),
-                NS(origin=NS(platform="discord")),
-            ]
-
-    class Application:
-        async def process_update(self, update):
-            # Model the native admission beneath the stricter gate. The installed
-            # runtime check separately exercises real PTB claims and handler groups.
-            self.adapter._updates_dispatched_total += 1
-            key = f"{self.bot.id}:{update.update_id}"
-            if key in self.adapter._seen_update_ids:
-                return
-            event = self.adapter._build_message_event(
-                update.message, Kind.TEXT, update.update_id
-            )
-            await self.adapter.handle_message(event)
-            self.adapter._seen_update_ids[key] = 100000
-
-    class Adapter:
-        def __init__(self):
-            self.config = NS(
-                extra={"drop_pending_on_cold_boot": False, "max_concurrent_updates": 1}
-            )
-            self._active_sessions, self._session_tasks, self._pending_messages = (
-                {},
-                {},
-                {},
-            )
-            self._seen_update_ids = {}
-            self._updates_dispatched_total = 0
-            self._pending_text_batch_tasks = {}
-            self.runner = Runner()
-            self.gateway_runner = self.runner
-
-        async def connect(self):
-            return True
-
-        async def disconnect(self):
-            pass
-
-        def _event_session_key(self, event):
-            return "owner"
-
-        def _build_message_event(self, message, kind, update_id):
-            return NS(
-                text=message.text,
-                platform_update_id=update_id,
-                internal=False,
-                source=NS(
-                    chat_id="42", user_id="42", chat_type="dm", platform="telegram"
-                ),
-            )
-
-        async def _run_processing_hook(self, name, *args, **kwargs):
-            pass
-
-        async def handle_message(self, event):
-            async def background():
-                try:
-                    answer = await self.runner._handle_message(event)
-                    if answer:
-                        delivery_attempts.append(answer)
-                        await bot._post("sendMessage", {"chat_id": 42, "text": answer})
-                    await self._run_processing_hook(
-                        "on_processing_complete", event, "success"
-                    )
-                except Exception:  # noqa: BLE001 -- mirrors Hermes's contained turn errors
-                    await self._run_processing_hook(
-                        "on_processing_complete", event, "failure"
-                    )
-                finally:
-                    self._active_sessions.clear()
-                    self._session_tasks.clear()
-
-            self._active_sessions["owner"] = True
-            self._session_tasks["owner"] = asyncio.create_task(background())
-
-    bot, adapter = Bot(), Adapter()
-    # Native directory plugins import the same source under a second namespace.
-    plugin_cls = type(
-        "TelegramAdapter",
-        (),
-        {
-            k: v
-            for k, v in Adapter.__dict__.items()
-            if k not in {"__dict__", "__weakref__"}
-        },
-    )
-    adapter.runner.adapter_factory = plugin_cls
-    app = Application()
-    app.bot, app.adapter = bot, adapter
-    adapter._app = app
-
-    prompt = NS(STEER_CHANNEL_NOTE="[OUT-OF-BAND USER MESSAGE] <their message>")
-    runtime.native.restrict_prompt(prompt)
-    receipts = NS(
-        _load_receipts=lambda adapter, bot: None,
-        _record_receipt=lambda adapter, key: adapter._seen_update_ids.update(
-            {key: 100000}
-        ),
-    )
-    execution = runtime.native.NativeTelegram(
-        queue,
-        runtime.ROOT,
-        app=app,
-        Bot=Bot,
-        Application=Application,
-        Updater=Updater,
-        Adapter=Adapter,
-        Runner=Runner,
-        Update=Update,
-        MessageType=Kind,
-        receipts=receipts,
-    )
-    result = NS(
-        queue=queue,
-        bridge=execution.worker,
-        execution=execution,
-        bot=bot,
-        adapter=adapter,
-        app=app,
-        Update=Update,
-        effects=effects,
-        network=network,
-        delivery_attempts=delivery_attempts,
-        reports=reports,
-        fatal=fatal,
-        started=started,
-        release=release,
-        Updater=Updater,
-        plugin_cls=plugin_cls,
-        prompt=prompt,
-    )
-    yield result
-    queue.close()
 
 
 def test_ingress_progress_includes_filtered_status_and_duplicate_updates(boundary):
@@ -692,7 +410,10 @@ def test_registry_adapter_starts_consumer_and_drains_ingress(
         assert b.effects == ["factory request"]
         assert b.queue.status() == {"completed": 1}
         assert b.execution.identity()[0] == b.bot.id == 7
-        assert b.network == [("sendMessage", {"chat_id": 42, "text": "native reply"})]
+        assert b.network == [
+            ("sendMessage", {"chat_id": 42, "text": "Request 20 received."}),
+            ("sendMessage", {"chat_id": 42, "text": "native reply"}),
+        ]
         await adapter.disconnect()
 
     asyncio.run(check())
@@ -912,7 +633,7 @@ def test_new_is_fifo_control_without_model_and_preserves_old_transcript(boundary
             ("after boundary", "B1"),
         ]
         assert runner.model_histories[-1][2] == []
-        assert b.network[2] == (
+        assert b.network[5] == (
             "sendMessage",
             {
                 "chat_id": 42,
@@ -929,7 +650,7 @@ def test_new_is_fifo_control_without_model_and_preserves_old_transcript(boundary
         await b.bot.get_updates()
         await b.app.process_update(b.bot.batch[0])
         await asyncio.sleep(0)
-        assert runner.resets == 1 and len(b.network) == 4
+        assert runner.resets == 1 and len(b.network) == 7
         await b.bridge.stop()
 
     asyncio.run(check())
@@ -2089,3 +1810,508 @@ def test_continuation_binding_inspect_transport_readonly_unicode(
     assert len(parts) > 1
     assert sum(part.count("😀") for part in parts) == 4000
     assert all(len(part.encode("utf-16-le")) // 2 <= 4096 for part in parts)
+
+
+@pytest.mark.parametrize(
+    "text", ["Fix the parser in my project.", "How does binary search work?"]
+)
+def test_owner_text_receipt_precedes_native_model_call(boundary, text):
+    b = boundary
+
+    async def check():
+        b.bot.batch = [
+            b.Update(raw(1, text, owner_id=43)),
+            b.Update(raw(2, text)),
+            b.Update(raw(2, text)),
+        ]
+        await b.bot.get_updates()
+        assert b.effects == []
+        assert b.network == [
+            ("sendMessage", {"chat_id": 42, "text": "Request 2 received."})
+        ]
+        await b.bot.get_updates()
+        assert len(b.network) == 1
+        assert await b.bridge.once()
+        assert b.effects == [text]
+        assert b.adapter.runner.model_histories == [(text, "A", [])]
+        assert not await b.bridge.once()
+
+    asyncio.run(check())
+
+
+def test_receipt_failure_blocks_execution_and_reports_cause(boundary):
+    b = boundary
+
+    async def check():
+        b.bot.fail_send = True
+        b.bot.batch = [b.Update(raw(1, "Create a Python REST API"))]
+        await b.bot.get_updates()
+        assert b.queue.status() == {"failed": 1}
+        b.bot.fail_send = False
+        assert await b.bridge.once()
+        assert b.network[-1][1]["text"] == (
+            "Could not confirm delivery of the receipt for request 1. Execution did not start."
+        )
+        assert not await b.bridge.once()
+        assert not b.effects
+
+    asyncio.run(check())
+
+
+def test_slow_receipt_keeps_poll_and_local_stop_available(boundary, monkeypatch):
+    b = boundary
+    waiting, release = asyncio.Event(), asyncio.Event()
+    send = b.bot.send_message
+
+    async def slow_send(*args, **kwargs):
+        if kwargs["text"].startswith("Request "):
+            waiting.set()
+            await release.wait()
+        return await send(*args, **kwargs)
+
+    async def check():
+        monkeypatch.setattr(b.bot, "send_message", slow_send)
+        b.bot.batch = [b.Update(raw(1, "Fix the authentication bug"))]
+        await asyncio.wait_for(b.bot.get_updates(), 1)
+        await asyncio.wait_for(waiting.wait(), 1)
+        assert not await b.bridge.once()
+        b.bot.batch = [b.Update(raw(2, "/stop"))]
+        await asyncio.wait_for(b.bot.get_updates(), 1)
+        await b.app.process_update(b.bot.batch[0])
+        assert b.queue.status() == {"queued": 1, "completed": 1}
+        assert not b.effects
+        b.bridge.start()
+        try:
+            release.set()
+            await asyncio.wait_for(b.started.wait(), 1)
+            assert b.adapter.runner.model_histories == [
+                ("Fix the authentication bug", "A", [])
+            ]
+        finally:
+            await b.bridge.stop(grace=1)
+
+    asyncio.run(check())
+
+
+def test_later_receipt_does_not_block_acknowledged_turn(boundary, monkeypatch):
+    b = boundary
+    waiting, release = asyncio.Event(), asyncio.Event()
+    send = b.bot.send_message
+
+    async def slow_send(*args, **kwargs):
+        if kwargs["text"] == "Request 2 received.":
+            waiting.set()
+            await release.wait()
+        return await send(*args, **kwargs)
+
+    async def check():
+        monkeypatch.setattr(b.bot, "send_message", slow_send)
+        b.bot.batch = [b.Update(raw(1, "First question")), b.Update(raw(2, "wait"))]
+        await b.bot.get_updates()
+        await asyncio.wait_for(waiting.wait(), 1)
+        b.bridge.start()
+        try:
+            await asyncio.wait_for(b.started.wait(), 1)
+            assert b.effects == ["First question"]
+            b.started.clear()
+            release.set()
+            await asyncio.wait_for(b.started.wait(), 1)
+            assert b.effects == ["First question", "wait"]
+        finally:
+            release.set()
+            b.release.set()
+            await b.bridge.stop(grace=1)
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    "added",
+    ["small", "😀 & <x>", "```", "😀" * 3000],
+    ids=["small", "unicode", "fence", "oversized"],
+)
+def test_repository_status_delivers_exact_patch_privately(
+    boundary, tmp_path, monkeypatch, added
+):
+    from emuru.projects.coder import coder_intent as repository_intent
+
+    b = boundary
+    home, vault = tmp_path / "profile", tmp_path / "vault"
+    home.mkdir(mode=0o700)
+    vault.mkdir()
+    b.execution.mutation_target = (home, vault)
+    patch = f"--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+{added}\n"
+    attempt = "a" * 32
+
+    def status(home, identity, owner, bot):
+        assert (identity, owner, bot) == (attempt, 42, 7)
+        return {
+            "attempt": attempt,
+            "outcome": "completed",
+            "patch": patch,
+            "workspace": "/private/workspace",
+            "changed": ["app.py"],
+            "checks": {"unit": {"exit": 0, "command": ["python", "check"]}},
+        }
+
+    monkeypatch.setattr(repository_intent, "status", status)
+    command = "/project repository-status " + attempt
+    b.queue.stage(7, [raw(1, command, owner_id=99), raw(2, command)], "emuru")
+    asyncio.run(b.bridge.once())
+    assert b.queue.stage(7, [raw(2, command)], "emuru") == ["completed"]
+    assert repository_intent.notice_state(home, attempt) == "delivered"
+    messages = [data for endpoint, data in b.network if endpoint == "sendMessage"]
+    documents = [data for endpoint, data in b.network if endpoint == "sendDocument"]
+    assert all(data["chat_id"] == 42 for data in messages + documents)
+    summary = "\n".join(data["text"] for data in messages)
+    assert all(
+        s in summary
+        for s in ("completed", "/private/workspace", "app.py", "unit", "exit 0")
+    )
+    snippets = [data for data in messages if data.get("entities")]
+    assert len(snippets) == 1
+    snippet = snippets[0]
+    entity = snippet["entities"][0]
+    encoded = snippet["text"].encode("utf-16-le")
+    start = 2 * entity["offset"]
+    content = encoded[start : start + 2 * entity["length"]].decode("utf-16-le")
+    assert entity["type"] == "pre" and entity["language"] == "diff"
+    if len(added) > 100:
+        assert "excerpt" in snippet["text"].lower()
+        assert patch.startswith(content)
+        assert [doc["document"] for doc in documents] == [patch.encode()]
+    else:
+        assert content.encode() == patch.encode()
+        assert not documents
+    assert all(len(data["text"].encode("utf-16-le")) <= 8192 for data in messages)
+
+
+def test_repository_patch_guard_checks_effective_recipient(boundary):
+    async def send():
+        with (
+            boundary.execution._turn_scope(1, notice=True),
+            pytest.raises(RuntimeError, match="Telegram egress rejected"),
+        ):
+            await boundary.bot.send_message(
+                chat_id=42, text="private patch", api_kwargs={"chat_id": 99}
+            )
+
+    asyncio.run(send())
+    assert not boundary.network
+
+
+@pytest.mark.parametrize(
+    "approval", ["button", "/accept", "I approve", "decline", "expired"]
+)
+def test_conversational_repository_preview_requires_separate_clean_owner_approval(
+    boundary, monkeypatch, approval
+):
+    from telegram_helpers import callback_update
+
+    from emuru.projects import publication_service
+
+    b = boundary
+    calls = []
+    monkeypatch.setenv("EMURU_REPOSITORY_CREATION", "1")
+
+    def publisher(message, *, guard):
+        guard()
+        calls.append(message)
+        return {
+            "status": "created",
+            "repository": "Galaxerr/Lantern",
+            "repository_id": 1234,
+        }
+
+    monkeypatch.setattr(publication_service, "call", publisher)
+
+    async def request(payload):
+        if "message" in payload:
+            payload["message"]["message_id"] += 1000
+        b.bot.batch = [NS(to_json=lambda: json.dumps(payload))]
+        await b.bot.get_updates()
+        if b.queue.status().get("queued"):
+            assert await b.bridge.once()
+
+    async def check():
+        await request(raw(1, "Create a public repository called Obsolete."))
+        obsolete = b.network[-1][1]["reply_markup"]["inline_keyboard"][0][0][
+            "callback_data"
+        ]
+        await request(raw(2, "Create a repository called Lantern."))
+        preview = b.network[-1][1]
+        assert "Galaxerr/Lantern" in preview["text"]
+        assert "private" in preview["text"] and "README" in preview["text"]
+        button = preview["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        assert calls == []
+
+        stale = callback_update(3, "", "")
+        stale["callback_query"]["data"] = obsolete
+        await request(stale)
+        assert calls == []
+
+        forwarded = raw(4, "/accept")
+        forwarded["message"]["forward_origin"] = {"type": "user"}
+        await request(forwarded)
+        await request(raw(5, "/accept", owner_id=77))
+        assert calls == []
+
+        if approval == "button":
+            accepted = callback_update(6, "", "")
+            accepted["callback_query"]["data"] = button
+        elif approval == "expired":
+            b.queue.clock = lambda: 100301
+            accepted = raw(6, "/accept", date=100301)
+        else:
+            accepted = raw(6, "No" if approval == "decline" else approval)
+        await request(accepted)
+        await request(accepted)
+        if approval in {"decline", "expired"}:
+            assert calls == []
+            return
+        assert len(calls) == 1
+        assert calls[0] == {
+            "kind": "create",
+            "name": "Lantern",
+            "private": True,
+            "identifier": button.split(":")[-1],
+        }
+        assert any(
+            "repository ID 1234" in data.get("text", "") for _, data in b.network
+        )
+
+    asyncio.run(asyncio.wait_for(check(), 5))
+
+
+@pytest.mark.parametrize("note", ["project", "decline", "ordinary", "edit", "failed"])
+def test_repository_offer_follows_only_a_saved_new_project_note(
+    boundary, tmp_path, monkeypatch, note
+):
+    from vault_helpers import create_vault
+
+    from emuru.vault import mutations
+
+    b = boundary
+    home = tmp_path / "profile"
+    home.mkdir(mode=0o700)
+    vault = create_vault(tmp_path)
+    for name, value in {
+        "mutation-policy.json": {
+            "enabled": True,
+            "roots": ["10_Projects"],
+            "vault_path": str(vault),
+        },
+        "vault-target.json": {"mode": "real", "vault_path": str(vault)},
+    }.items():
+        record = home / name
+        record.write_text(json.dumps(value))
+        record.chmod(0o600)
+    b.execution.mutation_target = (home, vault)
+    monkeypatch.setenv("EMURU_REPOSITORY_CREATION", "1")
+    path = "10_Projects/Lantern.md"
+    if note == "edit":
+        (vault / path).write_text("# Existing Lantern\n")
+    preview = None
+
+    async def model(payload, session):
+        nonlocal preview
+        preview = mutations.propose_note(
+            home,
+            vault,
+            path,
+            content="# Lantern\nPrivate note contents.\n",
+            expected_revision=mutations._hash((vault / path).read_bytes())
+            if note == "edit"
+            else None,
+            anchor="# Existing Lantern\n" if note == "edit" else None,
+            replacement="# Lantern\nPrivate note contents.\n"
+            if note == "edit"
+            else None,
+            authenticated_id=mutations.authenticated_request(home, vault),
+        )
+        return TurnResult(True)
+
+    async def operator(operation, identity, writers_paused, approval_digest):
+        if note == "failed":
+            raise ValueError("Fixture save refused.")
+        return mutations.apply_proposal(
+            home,
+            vault,
+            identity,
+            approval_digest,
+            writers_paused=writers_paused,
+            owner=42,
+            bot=7,
+            application_request=mutations.authenticated_request(home, vault),
+        )
+
+    monkeypatch.setattr(b.execution, "_execute_native", model)
+    monkeypatch.setattr(b.execution, "_operator", operator)
+
+    async def request(uid, text):
+        payload = raw(uid, text)
+        payload["message"]["message_id"] += 1000
+        b.bot.batch = [b.Update(payload)]
+        await b.bot.get_updates()
+        assert await b.bridge.once()
+
+    def offers():
+        return [
+            data["text"]
+            for endpoint, data in b.network
+            if endpoint == "sendMessage"
+            and "prepare a GitHub repository" in data["text"]
+        ]
+
+    async def check():
+        await request(
+            1,
+            "Create a note for Lantern."
+            if note == "ordinary"
+            else "Create a project note for Lantern.",
+        )
+        assert not offers()
+        apply = f"/apply {preview['proposal_id']} writers-paused"
+        await request(2, apply)
+        if note == "failed":
+            assert not (vault / path).exists()
+        else:
+            assert "Private note contents." in (vault / path).read_text()
+        if note not in {"project", "decline"}:
+            assert not offers()
+            return
+        assert len(offers()) == 1 and "Private note contents." not in offers()[0]
+        await request(3, apply)
+        assert len(offers()) == 1
+        if note == "decline":
+            await request(4, "/reject")
+            assert b.network[-1][1]["text"] == "Repository action declined."
+            assert (vault / path).exists()
+            return
+        await request(4, "/accept")
+        assert "Create Galaxerr/lantern on GitHub?" in b.network[-1][1]["text"]
+        await request(5, "No")
+        assert (vault / path).exists()
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+@pytest.mark.parametrize("acceptance", ["button", "/accept", "I approve"])
+def test_reviewed_working_branch_preview_and_exact_owner_approval(
+    boundary, tmp_path, monkeypatch, acceptance
+):
+    from telegram_helpers import callback_update
+    from vault_helpers import create_vault
+
+    from emuru.projects import publication_owner
+    from emuru.projects.coder import coder_intent as repository_intent
+    from emuru.projects.repository_publication import requested_branch
+
+    b = boundary
+    home = tmp_path / "profile"
+    home.mkdir(mode=0o700)
+    vault = create_vault(tmp_path)
+    b.execution.mutation_target = (home, vault)
+    monkeypatch.setenv("EMURU_PUBLICATION_REPOSITORY", "lantern")
+    attempt, evidence, commit = "a" * 32, "b" * 64, "c" * 40
+    first, final = "d" * 64, "e" * 64
+    goal = "Improve the help text in Lantern on working branch docs/first."
+    branch = requested_branch(goal)
+    assert branch == "docs/first"
+    report = {
+        "attempt": attempt,
+        "outcome": "completed",
+        "request": 1,
+        "patch": "--- a/README.md\n+++ b/README.md\n-old\n+new\n",
+        "publication_branch": branch,
+    }
+
+    def status(home_arg, attempt_arg, owner, bot):
+        assert (home_arg, attempt_arg, owner, bot) == (home, attempt, 42, 7)
+        return report
+
+    def prepare(home_arg, attempt_arg, branch_arg, owner, bot, request):
+        assert (home_arg, attempt_arg, owner, bot) == (home, attempt, 42, 7)
+        assert branch_arg in {"docs/first", "docs/revised"}
+        return {
+            "attempt": attempt,
+            "status": "preview",
+            "repository": "Galaxerr/lantern",
+            "repository_id": 1234,
+            "expected": "f" * 40,
+            "commit": commit,
+            "branch": branch_arg,
+            "files": ["README.md"],
+            "evidence": evidence,
+            "operation": "push",
+            "id": first if branch_arg == "docs/first" else final,
+            "actor": "fixture",
+            "receipt": None,
+        }
+
+    approvals = []
+
+    def approve(home_arg, identifier, owner, bot, request, guard):
+        guard()
+        assert identifier == final
+        approvals.append(request)
+        return prepare(home_arg, attempt, "docs/revised", owner, bot, request) | {
+            "status": "published",
+            "receipt": {"commit": commit},
+        }
+
+    monkeypatch.setattr(repository_intent, "status", status)
+    monkeypatch.setattr(publication_owner, "prepare_push", prepare)
+    monkeypatch.setattr(publication_owner, "approve_push", approve)
+
+    async def request(payload):
+        if "message" in payload:
+            payload["message"]["message_id"] = 1000 + payload["update_id"]
+        b.bot.batch = [NS(to_json=lambda: json.dumps(payload))]
+        await b.bot.get_updates()
+        if b.queue.status().get("queued"):
+            assert await b.bridge.once()
+
+    async def check():
+        await request(raw(2, f"/project repository-status {attempt}"))
+        initial = b.network[-1][1]
+        assert "docs/first" in initial["text"]
+        assert any(
+            "Verified unified diff" in data.get("text", "") for _, data in b.network
+        )
+        stale = callback_update(4, "", "")
+        stale["callback_query"]["data"] = initial["reply_markup"]["inline_keyboard"][0][
+            0
+        ]["callback_data"]
+
+        await request(raw(3, "Publish it to branch docs/revised."))
+        preview = b.network[-1][1]
+        assert all(
+            value in preview["text"]
+            for value in (
+                "Galaxerr/lantern",
+                "docs/revised",
+                commit,
+                "f" * 40,
+                "README.md",
+            )
+        )
+        await request(stale)
+        assert approvals == []
+
+        if acceptance == "button":
+            accepted = callback_update(5, "", "")
+            accepted["callback_query"]["data"] = preview["reply_markup"][
+                "inline_keyboard"
+            ][0][0]["callback_data"]
+        else:
+            accepted = raw(5, acceptance)
+        await request(accepted)
+        await request(accepted)
+        assert approvals == ["telegram-approval:7:5"]
+        assert any(
+            "published" in data.get("text", "") and commit in data["text"]
+            for _, data in b.network
+        )
+
+    asyncio.run(asyncio.wait_for(check(), 10))

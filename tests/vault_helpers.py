@@ -1,6 +1,9 @@
 """Shared synthetic vault setup with explicit allowed-root expectations."""
 
+import sys
 from pathlib import Path
+
+from emuru.vault import mutations as m
 
 INDEXABLE_DIRS = (
     "00_Inbox",
@@ -62,3 +65,33 @@ def write_note(vault: Path, relative_path: str, content: str) -> Path:
     path.write_text(content.strip() + "\n", encoding="utf-8")
 
     return path
+
+
+def vault_command(home, vault, mode, *arguments):
+    return [
+        sys.executable,
+        str(Path(__file__).resolve().parents[1] / "scripts/hermes/vault.py"),
+        mode,
+        "--vault",
+        str(vault),
+        "--profile-home",
+        str(home),
+        *arguments,
+    ]
+
+
+def apply_preview(scope, preview):
+    home, vault, _, request = scope
+    m.record_preview(
+        home, preview["proposal_id"], preview["approval_digest"], complete=True
+    )
+    return m.apply_proposal(
+        home,
+        vault,
+        preview["proposal_id"],
+        preview["approval_digest"],
+        writers_paused=True,
+        owner=42,
+        bot=7,
+        application_request=request,
+    )

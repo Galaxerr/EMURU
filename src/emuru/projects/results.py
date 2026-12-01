@@ -43,8 +43,10 @@ def verify_completion(home, vault, root, spec, task, run, owner, bot):
     """Reopen a stopped native completion, never infer it from a model summary."""
     import json
 
-    from emuru.projects import board, coder_board, reviewer
-    from emuru.projects.coder import load_grant
+    from emuru.projects import board
+    from emuru.projects.coder.coder_scope import load_grant
+    from emuru.projects.coder.history import coder_history as coder_board
+    from emuru.projects.coder.history import coder_review as reviewer
     from emuru.projects.scout import digest
     from emuru.vault import mutations as m
 
@@ -71,7 +73,6 @@ def verify_completion(home, vault, root, spec, task, run, owner, bot):
             folder,
             kb,
             db,
-            capture=True,
             historical=grant["schema"] == 4,
         )
         card = kb.get_task(db, task)
@@ -221,7 +222,7 @@ def command(home, vault, root, text, owner, bot):
         matches = []
         for proposal_id, raw, original_request in rows:
             value = json.loads(raw)
-            if (
+            if value["schema"] == 1 and (
                 value["owner"],
                 value["bot"],
                 value["vault"],
@@ -300,6 +301,139 @@ def command(home, vault, root, text, owner, bot):
         )
 
 
+def repository_capture_binding(home, vault, attempt, owner, bot):
+    from hashlib import sha256
+
+    from emuru.projects.coder.coder_intent import status
+    from emuru.vault.mutations import REPOSITORY_CAPTURE_SCHEMA
+
+    report = status(home, attempt, int(owner), int(bot))
+    if report["outcome"] != "completed" or not report.get("native_evidence_sha256"):
+        raise ValueError("Capture requires a completed native repository proposal.")
+    return {
+        "schema": REPOSITORY_CAPTURE_SCHEMA,
+        "owner": str(owner),
+        "bot": str(bot),
+        "vault": str(vault.resolve()),
+        "attempt": report["attempt"],
+        "evidence_sha256": report["native_evidence_sha256"],
+        "diff_sha256": sha256(report["patch"].encode()).hexdigest(),
+    }
+
+
+def repository_capture(home, vault, text, owner, bot):
+    from hashlib import sha256
+
+    from emuru.projects.scout import digest, encoded
+    from emuru.vault import mutations as m
+
+    lines = text.splitlines()
+    fields = lines[0].split(maxsplit=3) if lines else []
+    if (
+        len(fields) != 4
+        or fields[0].split("@")[0] != "/project"
+        or fields[1] not in {"repository-capture", "repository-capture-new"}
+        or len(lines) != 2
+        or not lines[1].startswith("anchor: ")
+    ):
+        raise ValueError(
+            "Use /project repository-capture <attempt> <note path> followed by a second line with anchor: <exact task line>."
+        )
+    operation, attempt, path = fields[1:]
+    anchor = lines[1][len("anchor: ") :]
+    request = m.authenticated_request(home, vault, read_only=True)
+    if not re.fullmatch("[0-9a-f]{32}", attempt):
+        raise ValueError("Use the exact attempt ID from the verified proposal.")
+    renew = operation == "repository-capture-new"
+    with m._read_database(home / "emuru-mutations/mutations.sqlite") as db:
+        m.check_capture_metadata(db)
+        identity = db.execute(
+            "SELECT owner,bot,vault,text_hash FROM owner_requests WHERE id=?",
+            (request,),
+        ).fetchone()
+        if identity != (
+            str(owner),
+            str(bot),
+            str(vault.resolve()),
+            sha256(text.encode()).hexdigest(),
+        ):
+            raise ValueError("Explicit authenticated owner capture required.")
+        if not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='project_result_captures'"
+        ).fetchone():
+            raise ValueError(
+                "Explicit proposal schema upgrade required before capture."
+            )
+        rows = db.execute(
+            """SELECT proposal_id,anchor,request_id,binding FROM project_result_captures
+               WHERE json_extract(binding,'$.schema')=?
+                 AND json_extract(binding,'$.attempt')=?
+                 AND json_extract(binding,'$.owner')=?
+                 AND json_extract(binding,'$.bot')=?
+                 AND json_extract(binding,'$.vault')=?
+               ORDER BY generation""",
+            (
+                m.REPOSITORY_CAPTURE_SCHEMA,
+                attempt,
+                str(owner),
+                str(bot),
+                str(vault.resolve()),
+            ),
+        ).fetchall()
+        if rows:
+            if len({row[3] for row in rows}) != 1:
+                raise ValueError("Conflicting repository capture history.")
+            proposal, previous_anchor, previous_request, previous = next(
+                (row for row in rows if row[2] == request), rows[-1]
+            )
+            m._check_owner(db, proposal, vault, owner, bot)
+            preview = m._preview(db, proposal)
+            if (preview["path"], previous_anchor) != (path, anchor):
+                raise ValueError(
+                    "This result is already bound to a different capture target."
+                )
+            if (
+                not renew
+                or previous_request == request
+                or preview["outcome"]
+                in {"applied", "index_pending", "prepared", "quarantined"}
+            ):
+                return preview
+        elif renew:
+            raise ValueError(
+                "No previous capture preview. Use repository-capture first."
+            )
+    binding = repository_capture_binding(home, vault, attempt, owner, bot)
+    key, raw = digest(binding), encoded(binding).decode()
+    if rows and previous != raw:
+        raise ValueError("Repository capture evidence changed.")
+    policy = m.require_authority(home, vault)
+    with (
+        m.writer_lock(vault),
+        m.mutation_parent(vault, path, roots=policy["roots"]) as (parent, name),
+    ):
+        before = m.read_note(parent, name)
+        if before is None:
+            raise ValueError("Capture requires an existing note.")
+        detail = (
+            f"Verified repository proposal {binding['attempt']}. "
+            f"Evidence SHA-256 {binding['evidence_sha256']}. "
+            f"Patch SHA-256 {binding['diff_sha256']}."
+        )
+        return m.prepare_result_capture(
+            home,
+            vault,
+            request,
+            key,
+            raw,
+            path,
+            sha256(before).hexdigest(),
+            anchor,
+            format_capture(before.decode(), anchor, detail),
+            renew=renew,
+        )
+
+
 def verify_application(home, vault, proposal_id):
     """H3: first-write admission only; recovery remains receipt-first."""
     import json
@@ -320,7 +454,12 @@ def verify_application(home, vault, proposal_id):
         if row is None or m._receipt(db, proposal_id) is not None:
             return
         old = json.loads(row[0])
-    fresh = operator_verification(home, vault, old)
+    if old["schema"] == m.REPOSITORY_CAPTURE_SCHEMA:
+        fresh = repository_capture_binding(
+            home, vault, old["attempt"], old["owner"], old["bot"]
+        )
+    else:
+        fresh = operator_verification(home, vault, old)
     if encoded(fresh) != encoded(old):
         raise ValueError("Capture evidence changed; no note was applied.")
 
@@ -341,7 +480,7 @@ def operator_verification(home, vault, binding):
     from pathlib import Path
 
     from emuru.hermes.profile import installed_runtime
-    from emuru.projects.coder_sandbox import bounded_process
+    from emuru.projects.process_limits import bounded_process
     from emuru.projects.scout import encoded
 
     root = Path(__file__).resolve().parents[3]

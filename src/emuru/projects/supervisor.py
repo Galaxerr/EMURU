@@ -8,7 +8,6 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from emuru.projects.continuation_execution import is_rework
 from emuru.projects.scout import digest, encoded
 from emuru.vault import mutations
 
@@ -29,6 +28,27 @@ COUNTERS = (
     "output_bytes",
     "artifact_bytes",
 )
+
+
+@contextmanager
+def dispatcher_lock(home, *, create=True):
+    with mutations.directory(home) as parent:
+        mutations.private_directory(parent)
+    folder = home / "emuru-projects"
+    with mutations.directory(folder) as parent:
+        mutations.private_directory(parent)
+        fd = os.open(
+            "scout.lock",
+            (os.O_CREAT if create else 0) | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
+            0o600,
+            dir_fd=parent,
+        )
+        try:
+            mutations.regular(fd, private=True)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+        finally:
+            os.close(fd)
 
 
 def boot_id():
@@ -56,7 +76,7 @@ def refuse_unsupported(home):
 
 
 def _read(parent, name):
-    from emuru.projects.reviewer import unique_fields
+    from emuru.projects.scout import unique_fields
 
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     with os.fdopen(fd, "rb") as stream:
@@ -95,14 +115,46 @@ def _locked(home, *, write=False):
                 or marker["generation"] < 0
             ):
                 raise ValueError("Unsupported supervisor opt-in schema.")
-            yield parent, RECEIPT_BYTES + os.fstat(fd).st_size, marker
+            size = RECEIPT_BYTES + os.fstat(fd).st_size
+            if write:
+                marker = _recover_repository_tail(folder, parent, size, marker)
+            yield parent, size, marker
         finally:
             os.close(fd)
 
 
 def _validate_continuation_record(value, records):
     kind = value.get("kind")
-    if kind in {
+    if kind == "repository-stop":
+        from emuru.projects.coder.coder_authority import validate_stop
+
+        validate_stop(value, records)
+    elif kind in {
+        "repository-intent",
+        "repository-preview",
+        "repository-intent-prepared",
+    }:
+        from emuru.projects.coder.coder_intent import KIND, validate_record
+
+        validate_record(value, records, before_card=kind != KIND)
+    elif kind == "repository-intent-refused":
+        from emuru.projects.coder.coder_intent import validate_refusal
+
+        validate_refusal(value, records)
+    elif kind == "repository-stage":
+        from emuru.projects.coder.coder_journal import validate_record
+
+        validate_record(value, records)
+    elif kind in {
+        "repository-policy",
+        "repository-revoke",
+        "repository-reservation",
+        "repository-cancel",
+    }:
+        from emuru.projects.coder.coder_authority import validate_record
+
+        validate_record(value, records)
+    elif kind in {
         "binding-intent",
         "task-binding",
         "dependency-binding",
@@ -265,7 +317,9 @@ def _records(parent, size, marker):
 
             validate_record(value, records)
         elif value.get("kind") in {"coder-stage", "reviewer-stage"}:
-            from emuru.projects.supervisor_coder import validate_record
+            from emuru.projects.coder.history.coder_supervised_history import (
+                validate_record,
+            )
 
             validate_record(value, records)
         elif not _validate_continuation_record(value, records):
@@ -297,7 +351,12 @@ def _records(parent, size, marker):
         from emuru.projects.continuation import manifest_bytes
 
         size += manifest_bytes(Path(os.readlink(f"/proc/self/fd/{parent}")).parents[1])
-    if size + metadata_pending(records) > METADATA_BYTES:
+    from emuru.projects.coder.coder_journal import admission_pending_bytes
+
+    if (
+        size + metadata_pending(records) + admission_pending_bytes(records)
+        > METADATA_BYTES
+    ):
         raise ValueError(
             "Supervisor metadata and committed lifecycle reservations exceed capacity."
         )
@@ -326,7 +385,7 @@ def identity(root, image):
 
 def _initialize(home):
     """Commit opt-in first: interruption must never restore legacy launch authority."""
-    from emuru.projects.coder_board import _write_new
+    from emuru.vault.mutations import _write_new
 
     folder = Path(home) / "emuru-projects"
     with mutations.directory(folder) as parent:
@@ -350,8 +409,27 @@ def _publish_marker(folder, marker):
         os.fsync(parent)
 
 
+def _recover_repository_tail(folder, parent, size, marker):
+    """Finish a fully published repository record left ahead of its marker."""
+    name = f"{marker['generation'] + 1:08d}.json"
+    try:
+        value, _ = _read(parent, name)
+    except FileNotFoundError:
+        return marker
+    if (
+        not isinstance(value, dict)
+        or not str(value.get("kind", "")).startswith("repository-")
+        or value.get("previous") != marker["head"]
+    ):
+        return marker
+    recovered = marker | {"generation": marker["generation"] + 1, "head": digest(value)}
+    _records(parent, size, recovered)
+    _publish_marker(folder, recovered)
+    return recovered
+
+
 def _append(folder, records, size, value, *, emergency=False):
-    from emuru.projects.coder_board import _write_new
+    from emuru.vault.mutations import _write_new
 
     with mutations.directory(folder.parent) as parent:
         marker, _ = _read(parent, "supervisor-enabled.json")
@@ -361,14 +439,23 @@ def _append(folder, records, size, value, *, emergency=False):
         "previous": digest(records[-1]) if records else None,
         **value,
     }
-    if value["kind"] in {"stage", "coder-stage", "reviewer-stage"}:
+    if value["kind"] in {"coder-stage", "reviewer-stage"}:
+        raise ValueError("Legacy coder and reviewer receipts are read-only.")
+    if value["kind"] == "repository-stage":
+        from emuru.projects.coder.coder_journal import require_native_write
+
+        require_native_write(value, records)
+    if value["kind"] == "stage":
+        from emuru.projects.coder.coder_journal import pending
         from emuru.projects.supervisor_scout import validate_record
 
-        if value["kind"] in {"coder-stage", "reviewer-stage"}:
-            from emuru.projects.supervisor_coder import validate_record
+        if value["phase"] == "admitted" and pending(records):
+            raise ValueError("Repository launcher owns the active dispatcher claim.")
+
         validate_record(value, records)
     _validate_continuation_record(value, records)
     data = encoded(value)
+    from emuru.projects.coder.coder_journal import admission_pending_bytes
     from emuru.projects.supervisor_controls import emergency_size
     from emuru.projects.supervisor_scout import metadata_pending
 
@@ -377,13 +464,27 @@ def _append(folder, records, size, value, *, emergency=False):
         and value["phase"] != "admitted"
     )
     restriction_reserve = max(EMERGENCY_BYTES, emergency_size([*records, value]))
+    updated = [*records, value]
     if len(data) > RECEIPT_BYTES or size + len(data) + metadata_pending(
-        [*records, value]
-    ) > METADATA_BYTES - (0 if emergency or prepaid else restriction_reserve):
+        updated
+    ) + admission_pending_bytes(updated) > METADATA_BYTES - (
+        0 if emergency or prepaid else restriction_reserve
+    ):
         raise ValueError(
             "Supervisor metadata admission exhausted; 4 KiB emergency reserve retained."
         )
-    _write_new(folder, f"{value['generation']:08d}.json", data)
+    name = f"{value['generation']:08d}.json"
+    if value["kind"].startswith("repository-"):
+        from emuru.models.gateway import write_private
+
+        staged = folder.parent / ".repository-receipt"
+        write_private(staged, data.decode())
+        with mutations.directory(folder) as parent:
+            os.link(staged, name, dst_dir_fd=parent)
+            os.fsync(parent)
+        staged.unlink()
+    else:
+        _write_new(folder, name, data)
     _publish_marker(
         folder.parent,
         {
@@ -410,101 +511,81 @@ def enroll(
     bot=None,
 ):
     """Operator-only registration; never claim, initialize native state or launch work."""
-    from emuru.projects import board, coder_board
-    from emuru.projects.coder import load_grant
-    from emuru.projects.dispatcher import dispatcher_lock
+    from emuru.projects import board
+    from emuru.projects.coder.history import coder_history as coder_board
     from emuru.projects.scout import load_policy
 
-    if (
-        stage not in {"coder", "scout"}
-        or type(seconds) is not int
-        or not 1 <= seconds <= 86400
-    ):
-        raise ValueError("Enrollment needs a supported stage and 1..86400 seconds.")
-    grant = load_grant(policy) if stage == "coder" else load_policy(policy, task)
+    if stage != "scout" or type(seconds) is not int or not 1 <= seconds <= 86400:
+        raise ValueError("Scout enrollment requires 1..86400 seconds.")
+    grant = load_policy(policy, task)
     current_identity = identity(root, image)
     with dispatcher_lock(home):
-        if stage == "coder":
-            coder_board.authorize(home, vault, root, task, grant, readonly=True)
-            project, proposal = grant["project"], grant["proposal"]
-        else:
-            if any(type(v) is not int or v <= 0 for v in (owner, bot)):
-                raise ValueError("Scout enrollment needs exact owner and bot IDs.")
-            with board.project_board_readonly(home, root) as (kb, db):
-                card = kb.get_task(db, task)
+        if any(type(v) is not int or v <= 0 for v in (owner, bot)):
+            raise ValueError("Scout enrollment needs exact owner and bot IDs.")
+        with board.project_board_readonly(home, root) as (kb, db):
+            card = kb.get_task(db, task)
+            if (
+                not card
+                or card.created_by != "emuru-owner"
+                or card.assignee is not None
+                or card.status != "blocked"
+            ):
+                raise ValueError("Scout enrollment requires an unchanged tracked task.")
+            binding = json.loads(card.body)
+            prior_scope = {
+                **{
+                    key: grant[key]
+                    for key in (
+                        "repository",
+                        "baseline",
+                        "files",
+                        "timeout_seconds",
+                    )
+                },
+                "source_task": task,
+                "repository_id": digest(
+                    [grant["repository"], str(Path(grant["path"]))]
+                ),
+            }
+            for child in kb.list_tasks(db, tenant=card.tenant, include_archived=True):
+                child_binding = json.loads(child.body)
                 if (
-                    not card
-                    or card.created_by != "emuru-owner"
-                    or card.assignee is not None
-                    or card.status != "blocked"
+                    not isinstance(child_binding, dict)
+                    or child_binding.get("schema") != 1
                 ):
                     raise ValueError(
-                        "Scout enrollment requires an unchanged tracked task."
+                        "Legacy Scout binding invalid; explicit inspection required."
                     )
-                binding = json.loads(card.body)
-                prior_scope = {
-                    **{
-                        key: grant[key]
-                        for key in (
-                            "repository",
-                            "baseline",
-                            "files",
-                            "timeout_seconds",
-                        )
-                    },
-                    "source_task": task,
-                    "repository_id": digest(
-                        [grant["repository"], str(Path(grant["path"]))]
-                    ),
-                }
-                for child in kb.list_tasks(
-                    db, tenant=card.tenant, include_archived=True
+                prior = child_binding.get("scout")
+                if prior is not None and not isinstance(prior, dict):
+                    raise ValueError(
+                        "Legacy Scout grant invalid; explicit inspection required."
+                    )
+                if prior is not None and all(
+                    prior.get(key) == val for key, val in prior_scope.items()
                 ):
-                    child_binding = json.loads(child.body)
-                    if (
-                        not isinstance(child_binding, dict)
-                        or child_binding.get("schema") != 1
-                    ):
-                        raise ValueError(
-                            "Legacy Scout binding invalid; explicit inspection required."
-                        )
-                    prior = child_binding.get("scout")
-                    if prior is not None and not isinstance(prior, dict):
-                        raise ValueError(
-                            "Legacy Scout grant invalid; explicit inspection required."
-                        )
-                    if prior is not None and all(
-                        prior.get(key) == val for key, val in prior_scope.items()
-                    ):
-                        raise ValueError(
-                            "Scout identity already attempted; enrollment cannot renew historical work."
-                        )
-            preview = mutations.approved_project(
-                home, vault, binding["proposal"], owner, bot, readonly=True
-            )
-            project = board._digest(
-                [str(owner), str(bot), os.path.abspath(vault), preview["path"]]
-            )
-            proposal = binding["proposal"]
-            if (
-                not preview["current"]
-                or card.tenant != project
-                or binding.get("schema") != 1
-                or "scout" in binding
-                or "coder" in binding
-                or binding.get("revision") != preview["after_revision"]
-                or binding.get("approval") != preview["approval_digest"]
-                or binding.get("task") not in board.spec_tasks(preview["content"])
-            ):
-                raise ValueError("Scout approval or project binding changed.")
-        coder_board.ensure_idle(
-            home,
-            root,
-            task,
-            rework_grant=grant if is_rework(grant) and stage == "coder" else None,
+                    raise ValueError(
+                        "Scout identity already attempted; enrollment cannot renew historical work."
+                    )
+        preview = mutations.approved_project(
+            home, vault, binding["proposal"], owner, bot, readonly=True
         )
-        if stage == "coder" and coder_board.attempt_path(home, grant).exists():
-            raise ValueError("Attempted work cannot be enrolled or renewed.")
+        project = board._digest(
+            [str(owner), str(bot), os.path.abspath(vault), preview["path"]]
+        )
+        proposal = binding["proposal"]
+        if (
+            not preview["current"]
+            or card.tenant != project
+            or binding.get("schema") != 1
+            or "scout" in binding
+            or "coder" in binding
+            or binding.get("revision") != preview["after_revision"]
+            or binding.get("approval") != preview["approval_digest"]
+            or binding.get("task") not in board.spec_tasks(preview["content"])
+        ):
+            raise ValueError("Scout approval or project binding changed.")
+        coder_board.ensure_idle(home, root, task)
         _initialize(home)
         with _locked(home, write=True) as (parent, size, marker):
             records, size = _records(parent, size, marker)
@@ -544,54 +625,10 @@ def enroll(
                 ),
                 None,
             )
-            from emuru.projects.continuation_batch import require_task
-            from emuru.projects.continuation_execution import enrollment_authorization
+            from emuru.projects.continuation_batch import require_scout
 
-            if stage == "coder":
-                batch = require_task(home, records, grant)
-                original = previous
-                replay = (
-                    previous is not None
-                    and previous["grant_sha256"] == digest(grant)
-                    and "execution_authorization" in previous
-                )
-                if replay:
-                    origin = previous["execution_authorization"]["reused_from"]
-                    original = records[origin - 1] if origin is not None else None
-                authorization = enrollment_authorization(
-                    home, vault, root, records, grant, current_identity, original
-                )
-                if replay:
-                    if authorization != previous["execution_authorization"]:
-                        raise ValueError(
-                            "Original execution authorization changed; fresh approval required."
-                        )
-                    return previous
-            else:
-                from emuru.projects.continuation_batch import require_scout
-
-                batch = require_scout(home, records, project, task, grant)
-                authorization = None
-            if (
-                previous is not None
-                and previous["grant_sha256"] != digest(grant)
-                and not (
-                    stage == "coder"
-                    and is_rework(grant)
-                    and grant["rework"]["grant_sha256"] == previous["grant_sha256"]
-                )
-                and not (
-                    stage == "coder"
-                    and grant["schema"] == 4
-                    and batch is not None
-                    and previous["proposal"] != grant["proposal"]
-                    and not any(
-                        r["kind"] == "coder-stage"
-                        and r.get("grant_sha256") == previous["grant_sha256"]
-                        for r in records
-                    )
-                )
-            ):
+            batch = require_scout(home, records, project, task, grant)
+            if previous is not None and previous["grant_sha256"] != digest(grant):
                 raise ValueError(
                     "Enrollment task already bound to another grant; explicit reconciliation required."
                 )
@@ -613,8 +650,6 @@ def enroll(
             deadline = started + seconds * 10**9
             if batch is not None:
                 deadline = min(deadline, batch["deadline_ns"])
-            if authorization is not None and authorization["reused_from"] is not None:
-                deadline = min(deadline, previous["deadline_ns"])
             return _append(
                 folder,
                 records,
@@ -630,21 +665,12 @@ def enroll(
                     "started_ns": started,
                     "deadline_ns": deadline,
                     "identity": current_identity,
-                    **(
-                        {"execution_authorization": authorization}
-                        if authorization is not None
-                        else {}
-                    ),
                     "authority": {
-                        "owner": grant["owner"] if stage == "coder" else owner,
-                        "bot": grant["bot"] if stage == "coder" else bot,
+                        "owner": owner,
+                        "bot": bot,
                         "vault": os.path.abspath(vault),
-                        "revision": grant["revision"]
-                        if stage == "coder"
-                        else preview["after_revision"],
-                        "approval": grant["approval"]
-                        if stage == "coder"
-                        else preview["approval_digest"],
+                        "revision": preview["after_revision"],
+                        "approval": preview["approval_digest"],
                     },
                 },
             )[0]
@@ -671,7 +697,9 @@ def status(home, root, project, card):
                 "authority": "not enrolled",
                 "execution": "unavailable",
             }
-        if value["identity"] != identity(root, value["identity"]["image"]):
+        if value["stage"] != "coder" and value["identity"] != identity(
+            root, value["identity"]["image"]
+        ):
             raise ValueError(
                 "Supervisor source/image/pin/schema incompatible; preserve newest state."
             )
@@ -693,7 +721,13 @@ def status(home, root, project, card):
             "task": card.id,
             "native": card.status,
             "run": current_run,
-            "authority": "expired" if expired else "enrolled",
+            "authority": (
+                "retired"
+                if value["stage"] == "coder"
+                else "expired"
+                if expired
+                else "enrolled"
+            ),
             "generation": generation,
             "token": token,
             "grant_sha256": value["grant_sha256"],
@@ -721,7 +755,9 @@ def status(home, root, project, card):
     from emuru.projects.supervisor_scout import projection as scout_projection
 
     result.update(scout_projection(home, root, records, value))
-    from emuru.projects.supervisor_coder import projection as coder_projection
+    from emuru.projects.coder.history.coder_supervised_history import (
+        projection as coder_projection,
+    )
 
     result.update(coder_projection(home, root, records, value))
     return result

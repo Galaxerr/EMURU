@@ -1,6 +1,6 @@
 # EMURU v0.6.0 — Native project execution and verified result capture
 
-**Status:** M1–M9 implementation and the original v0.6.0 candidate qualification are complete. See the [release acceptance record](../releases/v0.6.0-acceptance.md) for owner acceptance and the packaging release gates.
+**Status:** M1–M9 implementation and the original v0.6.0 candidate qualification are complete. See the [release acceptance record](../releases/v0.6.1-implementation.md#v060-acceptance-record) for owner acceptance and the packaging release gates.
 **Prepared:** 2026-10-21.  
 **Repository:** `Galaxerr/EMURU`.  
 **Inspected baseline:** `main` at `129b8754e9e6ffa301cc25d44cd963f90316dda5` (2026-10-20).  
@@ -9,7 +9,7 @@
 
 > **Planning accuracy:** The sections below preserve the original design and milestone
 > criteria. See the [runbook](../RUNBOOK.md) for current operation and the
-> [release acceptance record](../releases/v0.6.0-acceptance.md) for verified evidence.
+> [release acceptance record](../releases/v0.6.1-implementation.md#v060-acceptance-record) for verified evidence.
 
 **Progress update, 2026-11-15:** M7 completes explicit private-owner capture of
 independently verified results into the original note through complete preview
@@ -285,7 +285,7 @@ See the [archived M8 release and acceptance record](https://github.com/Galaxerr/
 
 1. Conduct one integrated disposable Docker acceptance with pinned source/worker profiles, one native board/dispatcher, synthetic repo and synthetic vault. Include actual agent/tool invocation behind a qualified model where available; distinguish **synthetic deterministic** proof from **model-led** usefulness acceptance.
 2. Audit every owner-facing code/board/tool permission, Compose mount and secret, logs/artifact retention, task claim/stop/rollback interaction, profile audit, runtime pins and any newly added settings/schema. Update `README.md`, `docs/ARCHITECTURE.md`, `docs/RUNBOOK.md`, `AGENTS.md` **only where behavior actually changed**; keep source identity provenance consistent.
-3. Create `docs/releases/v0.6.0-acceptance.md` with criterion-by-criterion automated evidence, host/container/pin source, actual passed/failed/skipped runs, release-blocking limitations and separately owner-confirmed manual scenarios. Do not invent owner acceptance or copy a prior release's CI outcome.
+3. Record [v0.6.0 release acceptance](../releases/v0.6.1-implementation.md#v060-acceptance-record) with criterion-by-criterion automated evidence, host/container/pin source, actual passed/failed/skipped runs, release-blocking limitations and separately owner-confirmed manual scenarios. Do not invent owner acceptance or copy a prior release's CI outcome.
 4. Run exact-commit hosted CI after every final implementation/documentation edit. Require a clearly reviewed upgrade path for any native pin/schema change. Preserve v0.5.0 cloud-only, guarded vault, Telegram admission, manual wake/sleep and newest-state rollback behaviors.
 5. Tag and merge only on separate, explicit owner authorization after GO. The plan's completion does not authorize implementing features, touching a real vault, pushing, merging or tagging.
 

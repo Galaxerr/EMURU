@@ -43,6 +43,22 @@ DEPLOYMENT_ENV = ROOT / "infra/docker/deployment.env"
 CONTAINER_VAULT_PATH = Path("/state/vault")
 PROJECT_NAME = "emuru"
 
+# Exact Compose byte pairs verified to render the same four deployment modes.
+COMPOSE_LAYOUT_TRANSITION = {
+    "infra/docker/compose.yaml": (
+        "54a54bec6edf8b1425594a96bf5007a43211c315c2a34a468861df52145543ae",
+        "c1daf88c5ddea1c5c8fc8b4cb1851f61c6e01ec8d23c117bf78d987095a59d3d",
+    ),
+    "infra/docker/repository-dispatch.compose.yaml": (
+        "fd9e4bf44f6518024c44af84107b2c37d294ee918e4544d6add0f24d7127382b",
+        "f6438e73edc742947fc55d43d08e9d220786c4de334662dbd767217c0a400352",
+    ),
+}
+PREVIOUS_CODER_COMPOSE = "infra/docker/restricted-coder.compose.yaml"
+PREVIOUS_CODER_DIGEST = (
+    "eeef0526dd3c96cfb5bd2b5563c1dc5644a6697e421988f05fc1b2ba9e42beed"
+)
+
 UPSTREAM_KEYS = {
     "ollama": "OLLAMA_API_KEY",
     "gemini": "GEMINI_API_KEY",
@@ -287,9 +303,44 @@ def compose(home, *arguments):
         str(env_path),
         "-f",
         str(COMPOSE_FILE),
+        *sidecar_options(),
         *arguments,
     ]
     return subprocess.run(command, check=True).returncode
+
+
+def sidecar_services():
+    return [
+        *(["restricted-coder"] if os.environ.get("EMURU_REPOSITORY_PROVIDER") else []),
+        *(["publication"] if os.environ.get("EMURU_PUBLICATION_REPOSITORY") else []),
+    ]
+
+
+def sidecar_overlays():
+    files = {
+        "restricted-coder": ("repository-dispatch",),
+        "publication": ("publication",),
+    }
+    return [
+        f"infra/docker/{name}.compose.yaml"
+        for service in sidecar_services()
+        for name in files[service]
+    ]
+
+
+def sidecar_options():
+    return [
+        *(
+            ["--profile", "restricted-coder"]
+            if "restricted-coder" in sidecar_services()
+            else []
+        ),
+        *(
+            argument
+            for path in sidecar_overlays()
+            for argument in ("-f", str(ROOT / path))
+        ),
+    ]
 
 
 def deployment_metadata(home=None):
@@ -398,10 +449,14 @@ def saved_deployment(home=None):
     return values
 
 
-def ensure_image(root=None, *, build=True):
+def ensure_image(root=None, *, build=True, previous_layout=False):
     """Build with Docker's cache and verify bytes, rather than trusting a tag."""
     root = ROOT if root is None else root
-    identity = source_identity(root)
+    identity = (
+        source_identity(root, previous_layout=True)
+        if previous_layout
+        else source_identity(root)
+    )
     tag = f"emuru:local-{identity}"
 
     def image_record():
@@ -467,7 +522,8 @@ def ensure_image(root=None, *, build=True):
 
 def prepare_update(command, values, rollback_source=None):
     """Prepare one release without changing credentials, bindings, or database state."""
-    home = Path(values["EMURU_PROFILE"]).parents[1]
+    profile_home = Path(values["EMURU_PROFILE"])
+    home = profile_home.parents[1]
     if rollback_source is None:
         identity, image = ensure_image()
         snapshot = snapshot_source(ROOT, home, identity)
@@ -475,20 +531,55 @@ def prepare_update(command, values, rollback_source=None):
         if not re.fullmatch(r"[0-9a-f]{64}", rollback_source):
             raise ValueError("Invalid rollback source identity")
         snapshot = private_path(home / "sources" / rollback_source)
-        if source_identity(snapshot) != rollback_source:
+        previous_layout = source_identity(snapshot) != rollback_source
+        if previous_layout and (
+            not (snapshot / PREVIOUS_CODER_COMPOSE).is_file()
+            or source_identity(snapshot, previous_layout=True) != rollback_source
+        ):
             raise ValueError("Rollback source snapshot mismatch")
         from emuru.deployment import check_review_state
 
-        check_review_state(Path(values["EMURU_PROFILE"]), snapshot)
+        check_review_state(profile_home, snapshot)
+        projects = snapshot / "src/emuru/projects"
+        if (snapshot / "scripts/hermes/coder.py").exists() or any(
+            intake.is_file() and "def recover_legacy(" in intake.read_text()
+            for intake in (
+                projects / "repository_intent.py",
+                projects / "coder/coder_intent.py",
+            )
+        ):
+            raise ValueError("Rollback target still has a retired coder launcher.")
+        if supervisor.enabled(profile_home):
+            target = snapshot / "src/emuru/deployment.py"
+            if "def check_rollback_projects(" not in target.read_text():
+                raise ValueError(
+                    "Rollback target lacks the pinned project state reader"
+                )
         # Orchestration and runtime must match; schema/guidance checks run in the target image.
         for name in (
             "infra/docker/compose.yaml",
             "infra/docker/deployment-lock.json",
             "infra/hermes/runtime-lock.json",
+            *sidecar_overlays(),
         ):
-            if (snapshot / name).read_bytes() != (ROOT / name).read_bytes():
+            old, current = (snapshot / name).read_bytes(), (ROOT / name).read_bytes()
+            if old == current:
+                continue
+            if not previous_layout or tuple(
+                hashlib.sha256(data).hexdigest() for data in (old, current)
+            ) != COMPOSE_LAYOUT_TRANSITION.get(name):
                 raise ValueError("Rollback runtime or orchestration is incompatible")
-        identity, image = ensure_image(snapshot, build=False)
+        if previous_layout:
+            if "restricted-coder" in sidecar_services() and (
+                hashlib.sha256(
+                    (snapshot / PREVIOUS_CODER_COMPOSE).read_bytes()
+                ).hexdigest()
+                != PREVIOUS_CODER_DIGEST
+            ):
+                raise ValueError("Rollback runtime or orchestration is incompatible")
+            identity, image = ensure_image(snapshot, build=False, previous_layout=True)
+        else:
+            identity, image = ensure_image(snapshot, build=False)
     env = {
         **os.environ,
         "EMURU_IMAGE": image,
@@ -550,7 +641,7 @@ def record_release(values, env):
 
 def verify_release(command, env):
     """Verify the actual running image and gateway release labels, never just a tag."""
-    for service in ("emuru", "litellm"):
+    for service in ("emuru", "litellm", *sidecar_services()):
         identifier = subprocess.run(
             [*command, "ps", "--quiet", service],
             check=True,
@@ -566,7 +657,7 @@ def verify_release(command, env):
                     "docker",
                     "inspect",
                     "--format",
-                    '{"image":{{json .Image}},"source":{{json (index .Config.Labels "io.emuru.source")}},"status":{{json .State.Status}}}',
+                    '{"image":{{json .Image}},"source":{{json (index .Config.Labels "io.emuru.source")}},"status":{{json .State.Status}},"health":{{with .State.Health}}{{json .Status}}{{else}}null{{end}}}',
                     identifier[0],
                 ],
                 check=True,
@@ -574,8 +665,15 @@ def verify_release(command, env):
                 text=True,
             ).stdout
         )
-        if record["source"] != env["EMURU_SOURCE_ID"] or record["status"] != "running":
+        if record["status"] != "running" or (
+            service in ("emuru", "litellm")
+            and record["source"] != env["EMURU_SOURCE_ID"]
+        ):
             raise ValueError("Running deployment source mismatch")
+        if service in sidecar_services() and (
+            record["image"] != env["EMURU_IMAGE"] or record["health"] != "healthy"
+        ):
+            raise ValueError("Running repository sidecar identity or health mismatch")
         if service == "emuru" and record["image"] != env["EMURU_IMAGE"]:
             raise ValueError("Running worker image mismatch")
         if service == "litellm":
@@ -611,7 +709,16 @@ def wake(home=None, *, rollback_source=None):
     with lifecycle_lock(), ExitStack() as resources:
         values = saved_deployment(home)
         profile_home = Path(values["EMURU_PROFILE"])
-        project_warning = supervisor_lifecycle.wake_inspection(profile_home, ROOT)
+        if rollback_source is None:
+            project_warning = supervisor_lifecycle.wake_inspection(profile_home, ROOT)
+        else:
+            project_warning = supervisor_lifecycle.wake_inspection(
+                profile_home, ROOT, rollback=True
+            )
+        if rollback_source is not None and project_warning:
+            raise ValueError(
+                f"Rollback requires reconciled project work. {project_warning}"
+            )
         require_systemd_idle()
         command = [
             "docker",
@@ -622,6 +729,7 @@ def wake(home=None, *, rollback_source=None):
             str(DEPLOYMENT_ENV),
             "-f",
             str(COMPOSE_FILE),
+            *sidecar_options(),
         ]
         running = subprocess.run(
             [*command, "ps", "--status", "running", "--services", "emuru"],
@@ -648,6 +756,12 @@ def wake(home=None, *, rollback_source=None):
                     )
                 except (ValueError, OSError, subprocess.CalledProcessError) as error:
                     project_warning = f"Running release compatibility unproven; sleep fence retained ({type(error).__name__})."
+            elif sidecar_services():
+                identity, image = ensure_image(build=False)
+                verify_release(
+                    command,
+                    {**os.environ, "EMURU_SOURCE_ID": identity, "EMURU_IMAGE": image},
+                )
             if project_warning:
                 print(project_warning)
             print(
@@ -658,7 +772,7 @@ def wake(home=None, *, rollback_source=None):
             raise ValueError("Unexpected Compose worker state")
         # Paused/restarting workers must never be replaced by an implicit wake.
         existing = subprocess.run(
-            [*command, "ps", "--all", "--format", "json", "emuru"],
+            [*command, "ps", "--all", "--format", "json", "emuru", *sidecar_services()],
             check=True,
             capture_output=True,
             text=True,
@@ -741,6 +855,23 @@ def wake(home=None, *, rollback_source=None):
         started = datetime.now(UTC).isoformat()
         ready = False
         try:
+            if sidecar_services():
+                subprocess.run(
+                    [
+                        *command,
+                        "up",
+                        "-d",
+                        "--wait",
+                        "--wait-timeout",
+                        "30",
+                        "--no-build",
+                        "--pull",
+                        "never",
+                        *sidecar_services(),
+                    ],
+                    check=True,
+                    env=env,
+                )
             subprocess.run(
                 [
                     *command,
@@ -796,6 +927,10 @@ def wake(home=None, *, rollback_source=None):
         finally:
             if not ready:
                 subprocess.run([*command, "stop", "emuru"], check=True, env=env)
+                if sidecar_services():
+                    subprocess.run(
+                        [*command, "stop", *sidecar_services()], check=True, env=env
+                    )
         if supervisor.enabled(profile_home):
             project_warning = supervisor_lifecycle.clear_after_wake(
                 profile_home, Path(env["EMURU_SOURCE_ROOT"]), image=env["EMURU_IMAGE"]
@@ -820,6 +955,7 @@ def docker_compose(*arguments):
             str(DEPLOYMENT_ENV),
             "-f",
             str(COMPOSE_FILE),
+            *sidecar_options(),
             *arguments,
         ],
         check=True,
@@ -853,7 +989,11 @@ def containers():
         name = item["service"]
         if item["oneoff"] == "True":
             continue
-        if item["project"] != PROJECT_NAME or name not in SERVICES or name in found:
+        if (
+            item["project"] != PROJECT_NAME
+            or name not in (*SERVICES, *sidecar_services())
+            or name in found
+        ):
             raise ValueError("Unexpected deployment containers")
         if item["status"] not in STOPPED_STATES | {
             "running",
@@ -881,6 +1021,17 @@ def _sleep_services(remove):
     worker = containers().get("emuru")
     if worker and worker["status"] not in STOPPED_STATES:
         raise ValueError("Worker stop not confirmed; inference retained")
+    if sidecar_services():
+        docker_compose("stop", *sidecar_services())
+        current = containers()
+        if any(
+            current[name]["status"] not in STOPPED_STATES
+            for name in sidecar_services()
+            if name in current
+        ):
+            raise ValueError(
+                "Repository sidecar stop not confirmed; inference retained"
+            )
     docker_compose("stop", "litellm", "ollama")
     if any(item["status"] not in STOPPED_STATES for item in containers().values()):
         raise ValueError("Inference stop not confirmed")
@@ -941,7 +1092,8 @@ def status(home=None):
             name not in current
             or current[name]["status"] != "running"
             or current[name]["health"] == "unhealthy"
-            for name in ("emuru", "litellm")
+            or (name in sidecar_services() and current[name]["health"] != "healthy")
+            for name in ("emuru", "litellm", *sidecar_services())
         ):
             report["state"] = "UNAVAILABLE"
         else:

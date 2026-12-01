@@ -770,8 +770,8 @@ def vault_map(vault_root: Path, limit: int) -> dict[str, Any]:
 
 
 def vault_search(vault_root: Path, query: str, limit: int) -> dict[str, Any]:
-    fts_query = _safe_fts_query(query)
-    return _fresh_retrieval(vault_root, _vault_search, query, fts_query, limit)
+    _safe_fts_query(query)
+    return _fresh_retrieval(vault_root, _vault_search, query, limit)
 
 
 def vault_neighbors(vault_root: Path, path: str) -> dict[str, Any]:
@@ -827,9 +827,10 @@ def _vault_map(vault_root: Path, limit: int) -> dict[str, Any]:
 def _vault_search(
     vault_root: Path,
     query: str,
-    fts_query: str,
     limit: int,
 ) -> dict[str, Any]:
+    fts_query = _safe_fts_query(query)
+
     database = derived_outputs(vault_root)["sqlite"]
 
     if not database.is_file():

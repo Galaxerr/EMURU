@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -19,6 +20,10 @@ READY_CHECKPOINT = (
     "EMURU Telegram checkpoint: required guards and selected MCP tools READY"
 )
 CONTINUATION_GRANT_SCHEMA = 4
+PREVIOUS_COMPOSE_FILES = (
+    "infra/docker/scout.compose.yaml",
+    "infra/docker/restricted-coder.compose.yaml",
+)
 BUILD_FILES = (
     "Dockerfile",
     ".dockerignore",
@@ -31,8 +36,9 @@ BUILD_FILES = (
     "agents/emuru",
     "infra/docker/secret-exec.py",
     "infra/docker/compose.yaml",
-    "infra/docker/scout.compose.yaml",
-    "infra/docker/coder.compose.yaml",
+    *PREVIOUS_COMPOSE_FILES,
+    "infra/docker/repository-dispatch.compose.yaml",
+    "infra/docker/publication.compose.yaml",
     "infra/docker/deployment-lock.json",
     "tests/fixtures/hermes-vault",
     "tests/telegram/native_session_case.py",
@@ -42,8 +48,10 @@ BUILD_FILES = (
 )
 
 
-def source_files(root):
+def source_files(root, *, previous_layout=False):
     for name in BUILD_FILES:
+        if not previous_layout and name in PREVIOUS_COMPOSE_FILES:
+            continue
         path = root / name
         if path.is_symlink():
             raise ValueError("Build input symlinks refused")
@@ -59,9 +67,9 @@ def source_files(root):
                 raise ValueError(f"Missing build input: {name}")
 
 
-def source_identity(root):
+def source_identity(root, *, previous_layout=False):
     digest = hashlib.sha256()
-    for relative in source_files(root):
+    for relative in source_files(root, previous_layout=previous_layout):
         digest.update(str(relative).encode() + b"\0")
         digest.update(str((root / relative).stat().st_mode & 0o111).encode() + b"\0")
         digest.update(hashlib.sha256((root / relative).read_bytes()).digest())
@@ -78,7 +86,7 @@ def gateway_identity(root, launcher=None):
     return digest.hexdigest()
 
 
-def snapshot_source(root, home, identity):
+def snapshot_source(root, home, identity, *, previous_layout=False):
     """Freeze gateway imports; an old gateway must never import a changed checkout."""
     destination = private_path(home / "sources" / identity)
     if not destination.exists():
@@ -86,14 +94,14 @@ def snapshot_source(root, home, identity):
         with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
             stage = Path(temporary) / "source"
             stage.mkdir(mode=0o700)
-            for relative in source_files(root):
+            for relative in source_files(root, previous_layout=previous_layout):
                 target = stage / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(root / relative, target)
-            if source_identity(stage) != identity:
+            if source_identity(stage, previous_layout=previous_layout) != identity:
                 raise ValueError("Source changed during snapshot; retry wake")
             stage.rename(destination)
-    if source_identity(destination) != identity:
+    if source_identity(destination, previous_layout=previous_layout) != identity:
         raise ValueError("Deployment source snapshot mismatch")
     return destination
 
@@ -132,7 +140,8 @@ def _schema(path):
 
 
 def check_state(home, *, allow_proposal_upgrade=False, target_root=None):
-    check_review_state(home, target_root or Path(__file__).resolve().parents[2])
+    target_root = Path(target_root or Path(__file__).resolve().parents[2])
+    check_review_state(home, target_root)
     upgrade = False
     queue = home / "emuru-telegram/queue.sqlite3"
     if queue.exists():
@@ -144,18 +153,55 @@ def check_state(home, *, allow_proposal_upgrade=False, target_root=None):
             )
             baseline = TelegramQueue(reference, settings, 1)
             baseline.close()
-            if _schema(queue) != _schema(reference):
+            version, entries = _schema(reference)
+            previous = [
+                (version, [row for row in entries if row[1] not in omitted])
+                for omitted in (
+                    {"repository_prompts"},
+                    {"repository_prompts", "repository_origins"},
+                )
+            ]
+            if _schema(queue) not in ((version, entries), *previous):
                 raise ValueError("Queue migration requires explicit approval")
     journal = home / "emuru-mutations/mutations.sqlite"
     if journal.exists():
-        from emuru.vault.mutations import journal as open_journal
+        from emuru.vault import mutations
+
+        with _database_snapshot(journal) as db:
+            mutations.check_capture_metadata(db)
+            has_captures = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='project_result_captures'"
+            ).fetchone()
+            repository_captures = (
+                has_captures
+                and db.execute(
+                    "SELECT 1 FROM project_result_captures WHERE json_extract(binding, '$.schema')=? LIMIT 1",
+                    (mutations.REPOSITORY_CAPTURE_SCHEMA,),
+                ).fetchone()
+            )
+        if repository_captures:
+            target = target_root / "src/emuru/vault/mutations.py"
+            if (
+                not target.is_file()
+                or "REPOSITORY_CAPTURE_SCHEMA = 2\n" not in target.read_text()
+            ):
+                raise ValueError(
+                    "Repository capture state incompatible; preserve newest state and refuse rollback."
+                )
 
         with tempfile.TemporaryDirectory() as temporary:
             reference = Path(temporary)
-            with open_journal(reference):
+            with mutations.journal(reference):
                 pass
             actual = _schema(journal)
             expected = _schema(reference / "emuru-mutations/mutations.sqlite")
+            # The journal opens this additive table lazily. Compare any existing
+            # definition exactly and allow a pre-conversation journal without it.
+            note_table = next(
+                row for row in expected[1] if row[1] == "project_note_requests"
+            )
+            actual = (actual[0], [row for row in actual[1] if row != note_table])
+            expected = (expected[0], [row for row in expected[1] if row != note_table])
             if actual != expected:
                 legacy = (
                     expected[0],
@@ -194,9 +240,9 @@ def check_review_state(home, target_root):
     from emuru.projects.supervisor_lifecycle import check_compatible
 
     check_compatible(home, target_root)
-    from emuru.projects.coder_runtime import _read_private
-    from emuru.projects.reviewer import _read, unique_fields
-    from emuru.vault.mutations import directory, private_directory
+    from emuru.projects.coder.history.coder_review import _read
+    from emuru.projects.scout import unique_fields
+    from emuru.vault.mutations import _read_private, directory, private_directory
 
     attempts = Path(home) / "emuru-projects/coder-attempts"
     if not attempts.exists():
@@ -225,23 +271,31 @@ def check_review_state(home, target_root):
                 raise ValueError(
                     "Continuation grant state is incompatible; preserve newest state and refuse rollback."
                 )
-        if grant["schema"] == 3 or (continuation and grant["rework"] is not None):
-            source = Path(target_root) / "src/emuru/projects/rework.py"
-            if not source.is_file() or "STATE_SCHEMA = 1\n" not in source.read_text():
-                raise ValueError(
-                    "Rework state is incompatible; preserve newest state and refuse rollback."
-                )
+        if (
+            grant["schema"] == 3 or (continuation and grant["rework"] is not None)
+        ) and not compatible_history_reader(target_root, "coder_rework", "rework"):
+            raise ValueError(
+                "Rework state is incompatible; preserve newest state and refuse rollback."
+            )
         if grant["schema"] in {2, 3, CONTINUATION_GRANT_SCHEMA}:
             state = _read(folder / "loop.json")
-            source = Path(target_root) / "src/emuru/projects/reviewer.py"
-            if (
-                state.get("schema") != 1
-                or not source.is_file()
-                or "STATE_SCHEMA = 1\n" not in source.read_text()
+            if state.get("schema") != 1 or not compatible_history_reader(
+                target_root, "coder_review", "reviewer"
             ):
                 raise ValueError(
                     "Review state is incompatible; preserve newest state and refuse rollback."
                 )
+
+
+def compatible_history_reader(root, current, previous):
+    projects = Path(root) / "src/emuru/projects"
+    return any(
+        source.is_file() and "STATE_SCHEMA = 1\n" in source.read_text()
+        for source in (
+            projects / f"coder/history/{current}.py",
+            projects / f"{previous}.py",
+        )
+    )
 
 
 @contextmanager
@@ -259,6 +313,29 @@ def stopped_profile(home):
 def sync_profile(root, home, *, apply=False):
     with stopped_profile(home):
         return _sync_profile(root, home, apply=apply)
+
+
+def check_rollback_projects(home, root):
+    from emuru.projects import supervisor
+    from emuru.projects import supervisor_lifecycle as lifecycle
+    from emuru.projects.supervisor import dispatcher_lock
+
+    if not supervisor.enabled(home):
+        return
+    runtime = profile.installed_runtime(root)
+    version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    packages = runtime / ".venv" / "lib" / version / "site-packages"
+    if not packages.is_dir():
+        raise ValueError("Pinned project reader dependencies are unavailable")
+    sys.path[:0] = [str(runtime), str(packages)]
+    try:
+        with dispatcher_lock(home, create=False):
+            records = lifecycle.snapshot(home)
+            if not lifecycle.fenced(records):
+                raise ValueError("Rollback requires a project sleep fence.")
+            lifecycle.inspect_idle(home, root, records, host=False)
+    finally:
+        del sys.path[:2]
 
 
 def upgrade_proposals(home):
@@ -295,11 +372,11 @@ def upgrade_proposals(home):
 def upgrade_continuation(home, root=None):
     """Explicit stopped upgrade; retain byte-exact legacy backup and recovery marker."""
     from emuru.projects import supervisor
-    from emuru.projects.coder_board import _write_new
-    from emuru.projects.dispatcher import dispatcher_lock
     from emuru.projects.scout import encoded
+    from emuru.projects.supervisor import dispatcher_lock
     from emuru.projects.supervisor_lifecycle import inspect_idle
     from emuru.vault import mutations
+    from emuru.vault.mutations import _write_new
 
     home = Path(home)
     root = root or Path(__file__).resolve().parents[2]
@@ -429,6 +506,31 @@ def upgrade_continuation(home, root=None):
                 }
 
 
+def install_repository_plugin(root, home, *, apply=False):
+    """Provision the reviewed plugin in Hermes's native per-profile discovery directory."""
+    name = profile.REPOSITORY_TOOLSET
+    source = root / "infra/hermes/plugins" / name
+    target = private_path(home / "plugins" / name)
+    files = {
+        file: (source / file).read_bytes() for file in ("plugin.yaml", "__init__.py")
+    }
+    missing = []
+    for file, content in files.items():
+        try:
+            if _private_file(target / file) != content:
+                raise ValueError(
+                    "Customized repository intake plugin; explicit review required"
+                )
+        except FileNotFoundError:
+            missing.append(file)
+    if apply and missing:
+        target.parent.mkdir(mode=0o700, exist_ok=True)
+        target.mkdir(mode=0o700, exist_ok=True)
+        for file in missing:
+            write_private(target / file, files[file].decode())
+    return bool(missing)
+
+
 def _sync_profile(root, home, *, apply=False):
     """Only reviewed stock guidance and compatible managed registration may change."""
     import yaml
@@ -474,16 +576,52 @@ def _sync_profile(root, home, *, apply=False):
     registered = get("mcp_servers")
     if registered not in compatible:
         raise ValueError("Customized MCP registration; explicit review required")
-    profile.verify_profile(settings, registered["vault"], get)
-    updated = registered != {"vault": server} or add_dispatch_fence
+    previous_intake = get("platform_toolsets.telegram") == [
+        "mcp-vault",
+        profile.REPOSITORY_TOOLSET,
+    ]
+    requested_intake = "plugins.enabled" in settings
+    previous_settings = profile.expected_settings(
+        root, repository_intake=previous_intake
+    )
+    profile.verify_profile(previous_settings, registered["vault"], get)
+    if (
+        requested_intake
+        and not previous_intake
+        and (
+            get("plugins.enabled") not in (None, [])
+            or get("known_plugin_toolsets.cli")
+            not in (None, [], [profile.REPOSITORY_TOOLSET])
+        )
+    ):
+        raise ValueError("Customized plugin selection; explicit review required")
+    plugin_changed = requested_intake and install_repository_plugin(
+        root, home, apply=apply
+    )
+    updated = (
+        registered != {"vault": server}
+        or add_dispatch_fence
+        or previous_intake != requested_intake
+    )
     if apply:
         if updated:
             config["mcp_servers"] = {"vault": server}
+            if previous_intake != requested_intake:
+                config["platform_toolsets"]["telegram"] = settings[
+                    "platform_toolsets.telegram"
+                ]
+                config.setdefault("plugins", {})["enabled"] = settings.get(
+                    "plugins.enabled", []
+                )
+                if requested_intake:
+                    config.setdefault("known_plugin_toolsets", {})["cli"] = settings[
+                        "known_plugin_toolsets.cli"
+                    ]
             write_private(home / "config.yaml", yaml.safe_dump(config, sort_keys=False))
         if guidance != desired:
             write_private(home / "SOUL.md", desired.decode())
     return {
-        "profile_changed": updated,
+        "profile_changed": updated or plugin_changed,
         "guidance_changed": guidance != desired,
         "tools": server["tools"]["include"],
     }
@@ -520,6 +658,7 @@ def main():
         result = sync_profile(root, profile.profile_home())
         if result["profile_changed"] or result["guidance_changed"]:
             raise SystemExit("Rollback requires matching managed profile and guidance")
+        check_rollback_projects(profile.profile_home(), root)
         print(json.dumps(result))
     elif args.command == "continuation-upgrade":
         print(json.dumps(upgrade_continuation(profile.profile_home(), root)))

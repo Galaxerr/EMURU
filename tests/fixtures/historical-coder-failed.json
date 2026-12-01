@@ -1,0 +1,61 @@
+{
+  "changed_files": [],
+  "checks": [
+    {
+      "result": {
+        "case_count": 0,
+        "success": false
+      },
+      "snapshot_sha256": "778f888eda5b025b3293717a2b604d057c5e399effc9138902ccbe3af4bceaba"
+    }
+  ],
+  "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "failure": "tests_failed",
+  "final_manifest": {
+    "sum_prices.py": {
+      "mode": 420,
+      "sha256": "4529504aac4df52ccbedeb9ff5fa513a06ac2076440e43937a86de3e021fee73",
+      "size": 37
+    },
+    "test_sum_prices.py": {
+      "mode": 420,
+      "sha256": "3c01f258d7f9568e876b5f0ac855ca2f1b6afc0e06d7262efa6bcf109d220d3b",
+      "size": 161
+    }
+  },
+  "image": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "initial_manifest": {
+    "sum_prices.py": {
+      "mode": 420,
+      "sha256": "4529504aac4df52ccbedeb9ff5fa513a06ac2076440e43937a86de3e021fee73",
+      "size": 37
+    },
+    "test_sum_prices.py": {
+      "mode": 420,
+      "sha256": "3c01f258d7f9568e876b5f0ac855ca2f1b6afc0e06d7262efa6bcf109d220d3b",
+      "size": 161
+    }
+  },
+  "missing_checks": [
+    "independent_local_acceptance"
+  ],
+  "native": {
+    "success": true
+  },
+  "native_task_run": {
+    "run": 1,
+    "task": "t_123abc"
+  },
+  "qualification_only": false,
+  "schema": 1,
+  "success": false,
+  "task_branch": null,
+  "task_commits": [],
+  "tool_trace": [
+    {
+      "arguments_sha256": "a5dbed3f666fbae5e44d7ab49861c4ad6b3e7ee8d045ce31db770619473fc550",
+      "name": "coder_check"
+    }
+  ],
+  "usage": null
+}

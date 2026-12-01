@@ -1,0 +1,60 @@
+services:
+  emuru:
+    environment:
+      EMURU_PUBLICATION_REPOSITORY: ${EMURU_PUBLICATION_REPOSITORY:?}
+      EMURU_REPOSITORY_CREATION: ${EMURU_REPOSITORY_CREATION:-0}
+    volumes:
+      - type: bind
+        source: ${EMURU_PUBLICATION_SOCKET_DIR:?}
+        target: /run/emuru-publication
+        read_only: true
+        bind: {create_host_path: false}
+    depends_on:
+      publication: {condition: service_healthy}
+  publication:
+    image: ${EMURU_IMAGE:-emuru:latest}
+    user: "20002:20002"
+    group_add: ["${EMURU_GID:?}"]
+    init: true
+    entrypoint: [/opt/emuru/.venv/bin/python, -I, -B, -m, emuru.projects.publication_service]
+    command: []
+    environment:
+      EMURU_PUBLICATION_OWNER_UID: ${EMURU_UID:?}
+      EMURU_PUBLICATION_OWNER_GID: ${EMURU_GID:?}
+      EMURU_PUBLICATION_GITHUB_REPOSITORY: ${EMURU_PUBLICATION_GITHUB_REPOSITORY:?}
+      EMURU_PUBLICATION_GITHUB_REPOSITORY_ID: ${EMURU_PUBLICATION_GITHUB_REPOSITORY_ID:?}
+      EMURU_REPOSITORY_CREATION: ${EMURU_REPOSITORY_CREATION:-0}
+    volumes:
+      - type: bind
+        source: ${EMURU_PUBLICATION_SOCKET_DIR:?}
+        target: /run/emuru-publication
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${EMURU_PUBLICATION_STATE_DIR:?}
+        target: /var/lib/emuru-publication
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${EMURU_PUBLICATION_KEY_PARENT:?}
+        target: /etc/emuru
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [publication-egress]
+    read_only: true
+    ipc: none
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 1
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 32
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
+    logging: {driver: none}
+    restart: "no"
+    healthcheck:
+      test: [CMD, test, -S, /run/emuru-publication/publisher.sock]
+      interval: 2s
+      timeout: 1s
+      retries: 5
+networks:
+  publication-egress: {}

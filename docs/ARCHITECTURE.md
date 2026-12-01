@@ -5,7 +5,7 @@ stdio MCP, and accepts owner-private Telegram text. Markdown is durable knowledg
 native sessions are conversation history. Neither trains model weights.
 
 Current milestone is **v0.6.0 / M9**. The
-[release acceptance record](releases/v0.6.0-acceptance.md) lists the technical
+[release acceptance record](releases/v0.6.1-implementation.md#v060-acceptance-record) lists the technical
 and live results, the owner's acceptance, and the qualified source and image.
 
 ```text
@@ -50,7 +50,7 @@ when their Docker client dies. No model capability is qualified by this mileston
 The inherited M4 coding path is qualified on disposable data. Native Hermes
 inference exposes exactly `coder_read`, `coder_write` and `coder_check`. A separate
 trusted host dispatcher controls disposable offline check containers. Approval does not establish runtime security or compatibility. The
-[release acceptance record](releases/v0.6.0-acceptance.md#acceptance-criteria) records actual evidence.
+[release acceptance record](releases/v0.6.1-implementation.md#acceptance-criteria) records actual evidence.
 
 The controller exports approved committed UTF-8 files under their original paths.
 The task workspace has no Git metadata, branch, commit or task HEAD. Mediated
@@ -189,8 +189,10 @@ Paths below are relative to the repository root.
 | `src/emuru/hermes/` | Shared profile, runtime launch and inference/tool-dispatch guards |
 | `src/emuru/projects/{spec,board}.py` | Bounded planning projection and receipt-bound native Kanban tracking |
 | `src/emuru/projects/{scout,scout_board}.py`, `scripts/hermes/scout.py` | Fixed inspection, native run/evidence fences and owner-operated isolated dispatch |
-| `src/emuru/projects/coder*.py`, `scripts/hermes/coder*.py`, `infra/docker/coder.compose.yaml` | Grant-bound operator coding, selected-file confinement, evidence/status, conservative recovery and disposable qualification |
-| `src/emuru/projects/{reviewer,rework}.py`, `scripts/hermes/{reviewer,rework}-check.py` | Distinct tool-free review, single fresh-grant rework, lineage and disposable qualification |
+| `src/emuru/projects/coder/`, `infra/hermes/repository-coder.py` | Owner intent, scoped native coding and checks, independent review, and durable result and stop receipts |
+| `src/emuru/projects/coder/history/` | Retained board, artifact, supervised stage, review, and rework readers |
+| `src/emuru/projects/repository_*.py`, `publication_*.py` | Repository destinations, shared socket framing, and isolated publication with durable receipts |
+| `src/emuru/projects/{coder_board,coder_runtime,reviewer,rework}.py` | Historical grant, native run, evidence, and review lineage verification |
 | `src/emuru/projects/results.py`, `scripts/hermes/result-verifier.py` | Deterministic capture, historical evidence predicate, owner preview/status/renewal and first-write pinned verifier |
 | `src/emuru/projects/supervisor*.py`, `scripts/hermes/supervisor.py` | Opt-in enrollment, immutable facts, exact-token controls, stage accounting, stop proof and lifecycle fences |
 | `src/emuru/models/` | Provider configuration, route/qualification contract and bounded gateway behavior |
@@ -268,6 +270,6 @@ README-only edits change image provenance even when runtime code is unchanged.
 Re-verify the image/source pair for a future build or deployment; do not relabel an
 old image. Keep private runtime state, histories, credentials and real notes out of Git.
 
-The [v0.6.0 acceptance record](releases/v0.6.0-acceptance.md) records the release gates.
+The [v0.6.0 acceptance record](releases/v0.6.1-implementation.md#v060-acceptance-record) records the release gates.
 Permanent-host setup, encrypted backup/restore, migration, operational recovery,
 cutover and reboot evidence belong to the [deployment backlog](deployment-backlog.md).

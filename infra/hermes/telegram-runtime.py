@@ -343,16 +343,33 @@ def main():
         owner,
         lock_fd=fd,
     )
-    queue.recover()
+    queue.recover(receive=True)
 
     execution = native.NativeTelegram(queue, ROOT, **guard_classes)
     from agent import tool_executor
     from run_agent import AIAgent
 
-    from emuru.hermes.inference import install_guard
-
-    install_guard(AIAgent, permitted=execution.inference_permitted)
+    execution.install_inference_guard(AIAgent)
     execution.install_tool_guard(tool_executor)
+    stop_coder = None
+    coder = None
+    if os.environ.get("EMURU_REPOSITORY_INTAKE") == "1":
+        from threading import Event, Thread
+
+        from emuru.projects.coder.coder_dispatch import serve
+
+        stop_coder = Event()
+        coder = Thread(
+            target=serve,
+            args=(
+                Path(os.environ["HERMES_HOME"]),
+                ROOT,
+                os.environ["EMURU_REPOSITORY_PROVIDER"],
+                stop_coder,
+            ),
+            name="repository-dispatch",
+        )
+        coder.start()
     try:
         sys.argv = ["hermes", "-p", "emuru", "gateway", "run"]
         # Keep the CLI in this process: a supervisor exec would discard the guards.
@@ -366,6 +383,9 @@ def main():
         native_cli.main()
 
     finally:
+        if coder is not None:
+            stop_coder.set()
+            coder.join()
         queue.close()
 
 

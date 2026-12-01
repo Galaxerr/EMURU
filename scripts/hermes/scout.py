@@ -21,7 +21,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
 from emuru.models.gateway import private_path
-from emuru.projects.dispatcher import dispatcher_lock
 from emuru.projects.scout import (
     MAX_REPORT_BYTES,
     digest,
@@ -29,6 +28,7 @@ from emuru.projects.scout import (
     load_policy,
     snapshot,
 )
+from emuru.projects.supervisor import dispatcher_lock
 
 
 def _bounded_call(command, payload, deadline_ns, stopped, process_event=None):
@@ -199,7 +199,9 @@ class DockerScout:
         self.home = home
         self.image, self.admission, self.deadline_ns = image, admission, deadline_ns
         self.cleanup = cleanup
-        config = yaml.safe_load((root / "infra/docker/scout.compose.yaml").read_text())
+        config = yaml.safe_load((root / "infra/docker/compose.yaml").read_text())[
+            "x-emuru-scout"
+        ]
         if os.getuid() == 0 or os.getgid() == 0:
             raise ValueError("Scout dispatcher must run as an unprivileged owner.")
         for service in config["services"].values():
@@ -229,7 +231,7 @@ class DockerScout:
         ]
         attempts = home / "emuru-projects/coder-attempts"
         if attempts.exists():
-            from emuru.projects.coder import load_grant
+            from emuru.projects.coder.coder_scope import load_grant
             from emuru.vault.mutations import directory, private_directory
 
             with directory(attempts) as parent:
@@ -502,7 +504,7 @@ def interrupted(signum, frame):
 
 def cleanup_scout(home, root, policy, task, image, staging):
     from emuru.projects import supervisor_scout
-    from emuru.projects.coder_board import launcher_stopped
+    from emuru.projects.coder.history.coder_history import launcher_stopped
 
     stage, records = supervisor_scout.load(home, policy, task)
     admission = digest(stage)

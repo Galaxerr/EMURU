@@ -29,6 +29,7 @@ class HealthError(RuntimeError):
 
 
 TOOLS = ["vault_map", "vault_search", "vault_open", "vault_neighbors", "vault_write"]
+REPOSITORY_TOOLSET = "emuru_repository_intake"
 DISABLED_TOOLSETS = {
     "web",
     "browser",
@@ -68,7 +69,7 @@ def vault_tools(home=None):
     return list(TOOLS)
 
 
-def expected_settings(root: Path):
+def expected_settings(root: Path, *, repository_intake=None):
     try:
         load_telegram_settings(root / "infra/hermes/telegram-settings.json")
     except ValueError as error:
@@ -131,6 +132,12 @@ def expected_settings(root: Path):
         or settings.get("kanban.dispatch_profiles") != []
     ):
         raise ProfileError("Fallback, tool exposure or secret-redaction policy changed")
+    if repository_intake is None:
+        repository_intake = os.environ.get("EMURU_REPOSITORY_INTAKE") == "1"
+    if repository_intake:
+        settings["platform_toolsets.telegram"].append(REPOSITORY_TOOLSET)
+        settings["known_plugin_toolsets.cli"] = [REPOSITORY_TOOLSET]
+        settings["plugins.enabled"] = [REPOSITORY_TOOLSET]
     settings.update(route)
     return settings
 

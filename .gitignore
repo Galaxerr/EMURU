@@ -31,6 +31,7 @@ Thumbs.db
 EMURU-vault/
 vault/
 !/src/emuru/vault/
+!/tests/vault/
 
 # Generated vault indexes
 _index/

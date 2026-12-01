@@ -63,6 +63,35 @@ def regular(fd: int, *, private=False):
         raise ValueError("Private mutation file permissions invalid.")
 
 
+def _write_new(folder, name, data):
+    with directory(folder) as parent:
+        fd = os.open(
+            name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=parent,
+        )
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.fsync(parent)
+
+
+def _read_private(path, limit):
+    path = Path(path)
+    with directory(path.parent) as parent:
+        fd = os.open(
+            path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent
+        )
+        with os.fdopen(fd, "rb") as stream:
+            regular(stream.fileno(), private=True)
+            value = stream.read(limit + 1)
+    if len(value) > limit:
+        raise ValueError("Qualification artifact limit exceeded.")
+    return value
+
+
 @contextmanager
 def writer_lock(vault_root: Path):
     """All cooperating captures and index writers use this persistent inode."""
@@ -190,6 +219,9 @@ def load_policy(home: Path) -> dict:
     return policy
 
 
+REPOSITORY_CAPTURE_SCHEMA = 2
+
+
 def validate_capture_binding(raw, key):
     """Require the complete versioned identity before admitting or reading linkage."""
     from emuru.projects.scout import digest
@@ -214,14 +246,23 @@ def validate_capture_binding(raw, key):
     }
     try:
         binding = json.loads(raw)
+        schema = binding.get("schema") if isinstance(binding, dict) else None
+        run_fields = {"coder_run", "review_run"}
+        if schema == REPOSITORY_CAPTURE_SCHEMA:
+            patterns = {
+                "owner": patterns["owner"],
+                "bot": patterns["bot"],
+                "attempt": r"[0-9a-f]{32}",
+                "evidence_sha256": r"[0-9a-f]{64}",
+                "diff_sha256": r"[0-9a-f]{64}",
+            }
+            run_fields = set()
         valid = (
             isinstance(raw, str)
             and len(raw.encode()) <= 4096
-            and isinstance(binding, dict)
-            and set(binding)
-            == set(patterns) | {"schema", "vault", "coder_run", "review_run"}
-            and type(binding["schema"]) is int
-            and binding["schema"] == 1
+            and type(schema) is int
+            and schema in {1, REPOSITORY_CAPTURE_SCHEMA}
+            and set(binding) == set(patterns) | {"schema", "vault"} | run_fields
             and all(
                 isinstance(binding[k], str) and re.fullmatch(p, binding[k])
                 for k, p in patterns.items()
@@ -232,9 +273,12 @@ def validate_capture_binding(raw, key):
             and os.path.abspath(binding["vault"]) == binding["vault"]
             and all(
                 type(binding[k]) is int and 1 <= binding[k] <= 10**19 - 1
-                for k in ("coder_run", "review_run")
+                for k in run_fields
             )
-            and binding["coder_run"] != binding["review_run"]
+            and (
+                schema == REPOSITORY_CAPTURE_SCHEMA
+                or binding["coder_run"] != binding["review_run"]
+            )
             and digest(binding) == key
         )
     except (ValueError, TypeError):
@@ -376,6 +420,9 @@ def journal(home: Path, *, capture_upgrade=False):
                         owner TEXT NOT NULL, bot TEXT NOT NULL, vault TEXT NOT NULL,
                         update_id TEXT NOT NULL, request_id TEXT NOT NULL REFERENCES owner_requests(id),
                         PRIMARY KEY(owner,bot,vault,update_id));
+                    CREATE TABLE IF NOT EXISTS project_note_requests (
+                        request_id TEXT PRIMARY KEY REFERENCES owner_requests(id),
+                        repository_name TEXT NOT NULL);
                     CREATE TABLE IF NOT EXISTS proposal_bindings (
                         proposal_id TEXT PRIMARY KEY REFERENCES proposals(id),
                         request_id TEXT NOT NULL REFERENCES owner_requests(id),
@@ -802,6 +849,34 @@ def application_outcomes(home, vault_root, owner, bot, update_id):
             (str(owner), str(bot), os.path.abspath(vault_root), str(update_id)),
         ).fetchall()
         return [_receipt(db, row[0]) for row in identities]
+
+
+def record_project_note_request(home, request, repository_name):
+    with journal(home) as db:
+        db.execute(
+            "INSERT OR IGNORE INTO project_note_requests VALUES (?, ?)",
+            (request, repository_name),
+        )
+        db.commit()
+
+
+def saved_project_note(home, vault_root, owner, bot, update):
+    with journal(home) as db:
+        return db.execute(
+            """
+            SELECT n.request_id, n.repository_name
+            FROM request_updates u
+            JOIN application_requests a ON a.request_id=u.request_id
+            JOIN receipts r ON r.proposal_id=a.proposal_id
+            JOIN proposals p ON p.id=a.proposal_id
+            JOIN proposal_bindings b ON b.proposal_id=p.id
+            JOIN project_note_requests n ON n.request_id=b.request_id
+            WHERE u.owner=? AND u.bot=? AND u.vault=? AND u.update_id=?
+            AND r.outcome IN ('applied', 'index_pending') AND r.before_hash IS NULL
+            AND p.target GLOB '10_Projects/*.md'
+            """,
+            (str(owner), str(bot), os.path.abspath(vault_root), str(update)),
+        ).fetchone()
 
 
 def owner_preview(home, vault_root, identity, owner, bot):
@@ -1659,7 +1734,7 @@ def prepare_result_capture(
                 "Inconsistent capture metadata; authenticated request mismatch."
             )
         previous = db.execute(
-            "SELECT proposal_id,binding,generation,request_id FROM project_result_captures WHERE completion_key=? ORDER BY generation",
+            "SELECT proposal_id,binding,generation,request_id,anchor FROM project_result_captures WHERE completion_key=? ORDER BY generation",
             (key,),
         ).fetchall()
         generation = 1
@@ -1670,6 +1745,16 @@ def prepare_result_capture(
             replay = next((row for row in previous if row[3] == request), None)
             latest = replay or previous[-1]
             preview = _preview(db, latest[0])
+            if identity_binding["schema"] == REPOSITORY_CAPTURE_SCHEMA and (
+                preview["path"],
+                latest[4],
+            ) != (
+                path,
+                anchor,
+            ):
+                raise ValueError(
+                    "This result is already bound to a different capture target."
+                )
             if (
                 replay
                 or not renew

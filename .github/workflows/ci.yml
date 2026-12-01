@@ -146,40 +146,18 @@ jobs:
       - uses: ./.github/actions/load-acceptance-image
       - run: uv run --frozen python -c 'import runpy; runpy.run_path("scripts/hermes/container-check.py")["verify"]()'
 
-  # The former single 8-step job, split so each check gets its own runner,
-  # Docker daemon and .runtime directory. Deterministic verdicts prove mechanics;
-  # provider usefulness is qualified separately.
-  container-foundation:
-    name: Gateway contract (${{ matrix.check }})
+  repository-offline:
+    name: Native repository offline acceptance
     needs: container-build
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.check == 'rework-matrix' && 40 || 25 }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - check: coder-confinement
-            cmd: scripts/hermes/coder-check.py --image "$EMURU_TEST_IMAGE" --native-self-check --sandbox-self-check --isolation-probes
-          - check: reviewer
-            cmd: scripts/hermes/reviewer-check.py --image "$EMURU_TEST_IMAGE"
-          - check: coder-lifecycle
-            cmd: scripts/hermes/coder-lifecycle-check.py --image "$EMURU_TEST_IMAGE" --supervised
-          - check: reviewer-supervised
-            cmd: scripts/hermes/reviewer-check.py --image "$EMURU_TEST_IMAGE" --supervised
-          - check: rework-supervised
-            cmd: scripts/hermes/rework-check.py --image "$EMURU_TEST_IMAGE" --supervised
-          - check: wake-supervised
-            cmd: scripts/hermes/wake-check.py --image "$EMURU_TEST_IMAGE" --supervised
-          - check: rework-matrix
-            cmd: "- < scripts/ci/rework-matrix.py"
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-python-env
-        with:
-          python-install-dir: ${{ runner.temp }}/coder-python
       - uses: ./.github/actions/load-acceptance-image
-      - name: Run ${{ matrix.check }}
-        run: bash scripts/ci/as-coder.sh ${{ matrix.cmd }}
+        with:
+          pull-infra: "false"
+      - run: bash tests/fixtures/repository-dispatch.sh "$EMURU_TEST_IMAGE"
 
   lifecycle-acceptance:
     name: Wake, update and rollback

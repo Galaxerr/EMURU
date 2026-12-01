@@ -1,0 +1,27 @@
+services:
+  restricted-coder:
+    profiles: [restricted-coder]
+    image: ${EMURU_IMAGE:-emuru:latest}
+    user: "20001:20001"
+    init: true
+    entrypoint: [/bin/sleep, infinity]
+    command: []
+    environment:
+      HOME: /tmp/coder-home
+      HERMES_HOME: /tmp/coder-home
+      XDG_STATE_HOME: /tmp/coder-home
+      PYTHONDONTWRITEBYTECODE: "1"
+    network_mode: none
+    ipc: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 1
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 64
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,nr_inodes=1024,mode=1777
+    logging: {driver: none}
+    restart: "no"
+    stop_grace_period: 1s

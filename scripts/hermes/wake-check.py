@@ -1,6 +1,5 @@
 """Exercise real wake in disposable Docker state, with synthetic inference and no Telegram HTTP."""
 
-import argparse
 import hashlib
 import json
 import os
@@ -9,13 +8,14 @@ import shlex
 import shutil
 import subprocess
 import tempfile
-import time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import yaml
 
-from emuru.deployment import READY_CHECKPOINT, source_identity
+from emuru.deployment import READY_CHECKPOINT, snapshot_source, source_identity
 from emuru.models.gateway import render, write_private
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,7 +49,177 @@ def build_rollback_fixture(source, base_image):
         )
 
 
-def verify(*, native_checked=False):
+@contextmanager
+def joined_compose(home, image, daemon_path, run):
+    paths = {
+        "EMURU_REPOSITORY_SOCKET_DIR": home / "coder-socket",
+        "EMURU_PUBLICATION_SOCKET_DIR": home / "publisher-socket",
+        "EMURU_PUBLICATION_STATE_DIR": home / "publisher-state",
+        "EMURU_PUBLICATION_KEY_PARENT": home / "empty-key-parent",
+    }
+    for path in paths.values():
+        path.mkdir()
+    owner, group = os.getuid(), os.getgid()
+    volumes = [
+        argument
+        for path in paths.values()
+        for argument in ("-v", f"{daemon_path(path)}:/fixture/{path.name}")
+    ]
+    command = [
+        "docker",
+        "run",
+        "--rm",
+        "--pull=never",
+        "--network",
+        "none",
+        "--user",
+        "0:0",
+        *volumes,
+        "--entrypoint",
+        "/bin/sh",
+        image,
+        "-ec",
+    ]
+    run(
+        [
+            *command,
+            (
+                "chown 20001 /fixture/coder-socket; chmod 0755 /fixture/coder-socket; "
+                f"chown 20002:{group} /fixture/publisher-socket; chmod 0750 /fixture/publisher-socket; "
+                "chown 20002:20002 /fixture/publisher-state; chmod 0700 /fixture/publisher-state; "
+                "chmod 0755 /fixture/empty-key-parent"
+            ),
+        ],
+        check=True,
+    )
+    override = home / "offline.yaml"
+    write_private(
+        override,
+        yaml.safe_dump(
+            {
+                "networks": {
+                    "default": {"internal": True},
+                    "publication-egress": {"internal": True},
+                }
+            }
+        ),
+    )
+    try:
+        with patch.dict(
+            os.environ,
+            {key: daemon_path(path) for key, path in paths.items()}
+            | {
+                "EMURU_REPOSITORY_PROVIDER": "approved",
+                "EMURU_PUBLICATION_REPOSITORY": "repo",
+                "EMURU_PUBLICATION_GITHUB_REPOSITORY": "fixture",
+                "EMURU_PUBLICATION_GITHUB_REPOSITORY_ID": "72",
+                "EMURU_REPOSITORY_CREATION": "0",
+            },
+        ):
+            yield ["-f", str(override)]
+    finally:
+        run([*command, f"chown -R {owner}:{group} /fixture/*"], check=True)
+
+
+def verify_joined(home, module, compose, calls, profile, rollback_from):
+    services = {"emuru", "restricted-coder", "publication", "litellm", "ollama"}
+    fixture = ROOT / "tests/fixtures/repository-lifecycle.py"
+    recovery = ROOT / "tests/fixtures/repository-recovery.py"
+    python = "/opt/emuru/.venv/bin/python"
+
+    def expect_services(status):
+        current = module["containers"]()
+        assert current.keys() == services
+        assert all(item["status"] in status for item in current.values()), current
+
+    def exec_fixture(service, action):
+        return compose("exec", "-T", service, python, "-c", fixture.read_text(), action)
+
+    def historical(action, worker_image):
+        with patch.dict(os.environ, {"EMURU_IMAGE": worker_image}):
+            return compose(
+                "run",
+                "--rm",
+                "--no-deps",
+                "--pull",
+                "never",
+                "-v",
+                f"{recovery}:/repository-recovery.py:ro",
+                "emuru",
+                python,
+                "-c",
+                fixture.read_text(),
+                action,
+            )
+
+    module["wake"](home)
+    expect_services({"running"})
+    baseline = json.loads((home / "release.json").read_text())
+    module["sleep"](home)
+    expect_services(module["STOPPED_STATES"])
+    target_source, target_image = baseline["source"], baseline["image"]
+    if rollback_from is not None:
+        previous_layout = (rollback_from / module["PREVIOUS_CODER_COMPOSE"]).is_file()
+        target_source = source_identity(rollback_from, previous_layout=previous_layout)
+        retained = snapshot_source(
+            rollback_from, home, target_source, previous_layout=previous_layout
+        )
+        _, target_image = module["ensure_image"](
+            retained, build=False, previous_layout=previous_layout
+        )
+
+    newer = home / "newer-source"
+    shutil.copytree(home / "sources" / baseline["source"], newer)
+    with (newer / "src/emuru/__init__.py").open("a") as stream:
+        stream.write("\n# Disposable joined rollback fixture.\n")
+    build_rollback_fixture(newer, f"emuru:local-{baseline['source']}")
+    module["wake"].__globals__["ROOT"] = newer
+    module["wake"](home)
+    expect_services({"running"})
+    updated = json.loads((home / "release.json").read_text())
+    assert updated["image"] != baseline["image"]
+
+    identifier, receipt_bytes = exec_fixture("publication", "publish").splitlines()
+    receipt = exec_fixture("emuru", identifier)
+    module["sleep"](home)
+    expect_services(module["STOPPED_STATES"])
+    historical("claim", updated["image"])
+
+    newest = {path: path.read_bytes() for path in profile.rglob("*") if path.is_file()}
+    previous = len(calls)
+    try:
+        module["wake"](home, rollback_source=target_source)
+    except ValueError as error:
+        assert "Rollback requires reconciled project work" in str(error)
+    else:
+        raise AssertionError("Rollback accepted an unresolved historical claim")
+    assert len(calls) == previous
+    assert all(path.read_bytes() == data for path, data in newest.items())
+    assert json.loads((home / "release.json").read_text()) == updated
+    expect_services(module["STOPPED_STATES"])
+    print(
+        "A12: active historical claim refused rollback before service I/O", flush=True
+    )
+
+    historical("resolve", updated["image"])
+    module["wake"](home, rollback_source=target_source)
+    expect_services({"running"})
+    restored = json.loads((home / "release.json").read_text())
+    assert (restored["source"], restored["image"]) == (target_source, target_image)
+    if rollback_from is None:
+        assert restored == baseline
+    assert exec_fixture("emuru", identifier) == receipt
+    assert exec_fixture("publication", "receipt-bytes") == receipt_bytes
+    assert not (newer / "scripts/hermes/coder.py").exists()
+    module["sleep"](home)
+    expect_services(module["STOPPED_STATES"])
+    print(
+        f"A09/A12: joined stop, update, rollback and byte-exact publisher receipt PASS ({target_source}, {target_image})",
+        flush=True,
+    )
+
+
+def verify(*, native_checked=False, joined=False, rollback_from=None):
     if not __debug__:
         raise SystemExit("Qualification requires Python assertions enabled.")
     checks = runpy.run_path(str(ROOT / "scripts/hermes/container-check.py"))
@@ -61,7 +231,10 @@ def verify(*, native_checked=False):
     runtime = ROOT / ".runtime"
     runtime.mkdir(mode=0o700, exist_ok=True)
     original_run = subprocess.run
-    with tempfile.TemporaryDirectory(prefix="emuru-wake-", dir=runtime) as temporary:
+    with (
+        tempfile.TemporaryDirectory(prefix="emuru-wake-", dir=runtime) as temporary,
+        ExitStack() as resources,
+    ):
         home = Path(temporary)
         module = runpy.run_path(str(ROOT / "scripts/hermes/container.py"))
         scope = module["wake"].__globals__
@@ -182,6 +355,13 @@ def verify(*, native_checked=False):
             "-f",
             str(compose_file),
         ]
+        if joined:
+            joined_options = resources.enter_context(
+                joined_compose(home, image, daemon_path, original_run)
+            )
+            sidecar_options = scope["sidecar_options"]
+            scope["sidecar_options"] = lambda: [*sidecar_options(), *joined_options]
+            command.extend(scope["sidecar_options"]())
 
         calls = []
 
@@ -245,6 +425,10 @@ def verify(*, native_checked=False):
                     "--runtime-check",
                 )
             profile = Path(values["EMURU_PROFILE"])
+            if joined:
+                subprocess.run = run
+                verify_joined(home, module, compose, calls, profile, rollback_from)
+                return
             cfg = yaml.safe_load((profile / "config.yaml").read_text())
             cfg["mcp_servers"]["vault"]["tools"]["include"].remove("vault_propose")
             cfg["mcp_servers"]["vault"]["tools"]["include"].remove(
@@ -382,58 +566,25 @@ mutations.finish_request(home, request)
             )
         finally:
             subprocess.run = original_run
-            compose("down", "--timeout", "10", "--remove-orphans")
-
-
-def verify_supervised(image):
-    """Reuse the matching-image native fixture for separate project workers."""
-    if not __debug__:
-        raise SystemExit("Qualification requires Python assertions enabled.")
-    import pytest
-
-    source, current = runpy.run_path(str(ROOT / "scripts/hermes/container.py"))[
-        "ensure_image"
-    ](build=False)
-    if image != current:
-        raise ValueError("Service qualification requires the current verified image.")
-    output = ROOT / ".runtime" / ("service-supervisor-" + str(time.time_ns()))
-    output.mkdir(mode=0o700)
-    load_runtime = runpy.run_path(str(ROOT / "scripts/hermes/coder-task-check.py"))[
-        "_runtime"
-    ]
-    load_runtime(image, output)
-    os.environ["EMURU_CODER_TEST_IMAGE"] = image
-    os.environ["EMURU_CODER_QUALIFICATION"] = str(output)
-    code = pytest.main(
-        ["-q", "--tb=short", str(ROOT / "tests/test_service_supervisor_native.py")]
-    )
-    cases = {path.stem: json.loads(path.read_text()) for path in output.glob("*.json")}
-    report = {
-        "status": "PASS" if code == 0 and len(cases) == 5 else "FAIL",
-        "source": source,
-        "image": image,
-        "cases": cases,
-        "pytest_exit": int(code),
-        "limitations": "Synthetic SDK replies; no provider/model usefulness claim.",
-    }
-    (output / "matrix.json").write_text(json.dumps(report, sort_keys=True, indent=2))
-    print(
-        f"Supervised service qualification: {report['status']} ({output})", flush=True
-    )
-    if report["status"] != "PASS":
-        raise SystemExit(1)
+            compose("--profile", "agent", "down", "--timeout", "10", "--remove-orphans")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--supervised", action="store_true")
-    parser.add_argument("--image")
-    args = parser.parse_args()
-    if args.supervised and not args.image:
-        parser.error("--supervised requires --image")
     os.umask(0o077)
     try:
-        verify_supervised(args.image) if args.supervised else verify()
+        import argparse
+
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--joined", action="store_true")
+        parser.add_argument("--rollback-from", type=Path)
+        args = parser.parse_args()
+        if args.rollback_from and not args.joined:
+            parser.error("--rollback-from requires --joined")
+        verify(
+            native_checked=args.joined,
+            joined=args.joined,
+            rollback_from=args.rollback_from,
+        )
     except subprocess.CalledProcessError as error:
         print((error.stderr or error.stdout or "")[-4000:])
         raise

@@ -1,10 +1,12 @@
 """Profile-wide service fence; callers hold the service lifecycle lock."""
 
+import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from emuru.projects import coder_board, supervisor
-from emuru.projects.dispatcher import dispatcher_lock
+from emuru.projects import supervisor
+from emuru.projects.coder.history import coder_history as coder_board
+from emuru.projects.supervisor import dispatcher_lock
 from emuru.projects.supervisor_scout import unresolved
 
 FENCE_SCHEMA = 1
@@ -54,6 +56,48 @@ def check_compatible(home, root):
     if not supervisor.enabled(home):
         return
     records = snapshot(home)
+    from emuru.projects.coder.coder_authority import KINDS
+    from emuru.projects.coder.coder_journal import KIND
+
+    projects = Path(root) / "src/emuru/projects"
+
+    def declares(current, previous, *markers):
+        for path in (projects / "coder" / current, projects / previous):
+            if path.is_file():
+                source = path.read_text()
+                if all(marker in source for marker in markers):
+                    return True
+        return False
+
+    if any(r["kind"] == "repository-preview" for r in records) and not declares(
+        "coder_intent.py", "repository_intent.py", 'PREVIEW = "repository-preview"'
+    ):
+        raise ValueError("Repository confirmation state incompatible; refuse rollback.")
+    if any(
+        r["kind"] == "repository-intent-prepared"
+        or (r["kind"] == "repository-intent-refused" and "reason" in r)
+        for r in records
+    ) and not declares(
+        "coder_intent.py",
+        "repository_intent.py",
+        'PREPARED = "repository-intent-prepared"',
+    ):
+        raise ValueError("Repository recovery state incompatible; refuse rollback.")
+    for phase in {"native-observed", "native-terminal"} & {
+        r.get("phase") for r in records
+    }:
+        if not declares("coder_journal.py", "repository_lifecycle.py", f'"{phase}":'):
+            raise ValueError("Repository recovery state incompatible; refuse rollback.")
+    if any(
+        r["kind"] in {KIND, "repository-intent", "repository-intent-refused"}
+        for r in records
+    ) and not declares("coder_journal.py", "repository_lifecycle.py", "SCHEMA = 1\n"):
+        raise ValueError("Repository launcher state incompatible; refuse rollback.")
+    authority = {r["kind"] for r in records} & KINDS
+    if authority and not declares(
+        "coder_authority.py", "repository_authority.py", "SCHEMA = 1\n", *authority
+    ):
+        raise ValueError("Repository authority state incompatible; refuse rollback.")
     if any("execution_authorization" in r for r in records):
         candidate = Path(root) / "src/emuru/projects/supervisor.py"
         if (
@@ -89,7 +133,7 @@ def check_compatible(home, root):
 
 
 def require_absent(kind, identity):
-    from emuru.projects.coder_sandbox import bounded_process
+    from emuru.projects.process_limits import bounded_process
 
     command = [
         "docker",
@@ -113,8 +157,17 @@ def require_absent(kind, identity):
         raise ValueError("Exact project resource stop unproven; sleep fence retained.")
 
 
-def inspect_idle(home, root, records):
+def inspect_idle(home, root, records, *, host=True, native=True):
     """A free lock alone proves nothing about a dead launcher's surviving work."""
+    from emuru.projects.board import running_repository_cards
+    from emuru.projects.coder.coder_journal import pending
+
+    if pending(records):
+        raise ValueError("Repository work active or uncertain; sleep fence retained.")
+    if running_repository_cards(home):
+        raise ValueError(
+            "Native repository board owns active work; sleep fence retained."
+        )
     if unresolved(records):
         raise ValueError("Project work active or uncertain; sleep fence retained.")
     for stage in records:
@@ -123,7 +176,7 @@ def inspect_idle(home, root, records):
             or stage["phase"] != "admitted"
         ):
             continue
-        if not coder_board.launcher_stopped(stage["launcher"]):
+        if host and not coder_board.launcher_stopped(stage["launcher"]):
             raise ValueError(
                 "Project launcher active or uncertain; sleep fence retained."
             )
@@ -131,27 +184,63 @@ def inspect_idle(home, root, records):
         if stage["kind"] == "stage":
             from emuru.projects.supervisor_scout import all_stopped, projection
 
-            stopped = all_stopped(records, stage)
+            stopped = not host or all_stopped(records, stage)
         else:
-            from emuru.projects.supervisor_coder import projection, resources_stopped
+            from emuru.projects.coder.history.coder_supervised_history import (
+                projection,
+                resources_stopped,
+            )
 
-            stopped = resources_stopped(events)
+            stopped = not host or resources_stopped(events)
         if not stopped:
             raise ValueError("Project resources uncertain; sleep fence retained.")
-        for event in events:
-            if event["phase"] == "client-bound" and not coder_board.launcher_stopped(
-                event["process"]
-            ):
-                raise ValueError("Project client active; sleep fence retained.")
-            if event["phase"] == "created":
-                require_absent("container", event["container_id"])
-            elif event["phase"] == "network-created":
-                require_absent("network", event["network_id"])
-        enrollment = next(r for r in records if r["generation"] == stage["enrollment"])
-        detail = projection(home, root, records, enrollment)
-        if detail.get("execution") != "finished":
-            raise ValueError("Project outcome uncertain; sleep fence retained.")
-    coder_board.ensure_idle(home, root, None)
+        if host:
+            for event in events:
+                if event[
+                    "phase"
+                ] == "client-bound" and not coder_board.launcher_stopped(
+                    event["process"]
+                ):
+                    raise ValueError("Project client active; sleep fence retained.")
+                if event["phase"] == "created":
+                    require_absent("container", event["container_id"])
+                elif event["phase"] == "network-created":
+                    require_absent("network", event["network_id"])
+        if native:
+            enrollment = next(
+                r for r in records if r["generation"] == stage["enrollment"]
+            )
+            detail = projection(home, root, records, enrollment)
+            if detail.get("execution") != "finished":
+                raise ValueError("Project outcome uncertain; sleep fence retained.")
+    if not native:
+        return
+    from emuru.vault.mutations import _read_database
+
+    folder = Path(home) / "emuru-projects"
+    attempts = folder / "coder-attempts"
+    try:
+        coder_board.ensure_idle(home, root, None)
+    except (FileNotFoundError, ModuleNotFoundError):
+        if attempts.exists() or attempts.is_symlink():
+            raise
+        agents = (coder_board.CODER, coder_board.SCOUT, "emuru-reviewer")
+        active = sorted(coder_board.ACTIVE)
+        slots = ", ".join("?" for _ in active)
+        try:
+            with _read_database(folder / "kanban.db") as db:
+                legacy = db.execute(
+                    f"SELECT 1 FROM tasks WHERE assignee IN (?, ?, ?) AND status IN ({slots}) LIMIT 1",
+                    (*agents, *active),
+                ).fetchone()
+        except FileNotFoundError:
+            if any(r["kind"] == "repository-intent" for r in records):
+                raise ValueError(
+                    "Project board disappeared; sleep fence retained."
+                ) from None
+        else:
+            if legacy:
+                raise ValueError("Another Scout or coder task is active or unresolved.")
 
 
 @contextmanager
@@ -167,15 +256,20 @@ def sleeping(home, root):
         yield
 
 
-def wake_inspection(home, root):
+def wake_inspection(home, root, *, rollback=False):
     """Read only, including when diagnostics must retain uncertain ownership."""
     if not supervisor.enabled(home):
         return None
     check_compatible(home, root)
+    if rollback and not fenced(snapshot(home)):
+        raise ValueError("Rollback requires a project sleep fence.")
     try:
-        with dispatcher_lock(Path(home)):
-            inspect_idle(home, root, snapshot(home))
-    except (ValueError, OSError) as error:
+        with dispatcher_lock(Path(home), create=not rollback):
+            if rollback:
+                inspect_idle(home, root, snapshot(home), native=False)
+            else:
+                inspect_idle(home, root, snapshot(home))
+    except (ValueError, OSError, sqlite3.Error, ImportError) as error:
         return f"Project work not proven idle; sleep fence retained ({type(error).__name__})."
     return None
 
@@ -190,7 +284,11 @@ def clear_after_wake(home, root, *, image):
             if not fenced(records):
                 return None
             # Source/pin/schema must match before clearing any restriction.
-            for enrollment in (r for r in records if r["kind"] == "enrollment"):
+            for enrollment in (
+                r
+                for r in records
+                if r["kind"] == "enrollment" and r["stage"] == "scout"
+            ):
                 if enrollment["identity"] != supervisor.identity(root, image):
                     raise ValueError("Supervisor source/image/pin/schema incompatible.")
             inspect_idle(home, root, records)
@@ -204,6 +302,6 @@ def clear_after_wake(home, root, *, image):
                     size,
                     {"kind": "sleep-fence", "active": False},
                 )
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, sqlite3.Error, ImportError) as error:
         return f"Project work not proven idle; sleep fence retained ({type(error).__name__})."
     return None

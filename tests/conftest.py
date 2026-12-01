@@ -18,3 +18,8 @@ def mcp_environment():
             "Rerun with approved local socket IPC permissions: " + str(error),
             pytrace=False,
         )
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"

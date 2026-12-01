@@ -1,7 +1,7 @@
 # Permanent-host deployment backlog
 
 Updated for v0.6.0 / M9. Technical qualification and owner acceptance
-are recorded in the [release acceptance record](releases/v0.6.0-acceptance.md).
+are recorded in the [release acceptance record](releases/v0.6.1-implementation.md#v060-acceptance-record).
 Permanent-host certification remains a separate milestone.
 The temporary laptop does not require production certification. These
 items are out of scope for development acceptance, not failed tests or waived

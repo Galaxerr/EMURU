@@ -51,6 +51,7 @@ async def child(directory, mode):
 
     worker = TelegramWorker(queue, DeterministicTelegram(execute))
     execution = object.__new__(NativeTelegram)
+    execution._receipt_task = None
     execution.worker, execution.queue, execution.turn_timeout = worker, queue, 0.3
 
     async def stop_polling():

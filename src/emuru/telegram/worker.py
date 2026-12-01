@@ -55,20 +55,23 @@ class TelegramWorker:
             self._running.clear()
             self._task = asyncio.create_task(self.run(), name="emuru-telegram-worker")
             self._task.add_done_callback(self._worker_done)
-        self._wake.set()
+        self.wake()
 
-    def stage(self, bot_id, updates, username=""):
+    def stage(self, bot_id, updates, username="", *, receive=False):
         """Commit intake before acknowledgement; wake only after the whole batch commits."""
         self.ensure_accepting()
         try:
             if self._bot_id is not None and self._bot_id != bot_id:
                 raise HealthError("consumer_bot_scope_changed")
-            result = self.queue.stage(bot_id, updates, username)
+            result = self.queue.stage(bot_id, updates, username, receive=receive)
         except Exception:
             self.intake_failed = True
             raise
-        self._wake.set()
+        self.wake()
         return result
+
+    def wake(self):
+        self._wake.set()
 
     def _worker_done(self, task):
         error = None if task.cancelled() else task.exception()
@@ -109,12 +112,24 @@ class TelegramWorker:
                 if row["text"].split(maxsplit=1)[0].split("@")[0] == "/stop":
                     interrupted = self.execution.interrupt()
                     self.retired |= interrupted
+                    stop_repository = getattr(
+                        self.execution, "stop_repository_work", None
+                    )
+                    repository_stopped = (
+                        stop_repository(queue_module.as_update(row))
+                        if stop_repository
+                        else False
+                    )
                     await self.execution.notice(
                         row["update_id"],
                         {
                             "stop": "interrupted" if interrupted else "idle",
                             "gateway_restart_required": self.retired,
-                            "effects": "Completed actions were not rolled back.",
+                            "effects": (
+                                "Repository stop requested. Awaiting teardown proof."
+                                if repository_stopped
+                                else "Completed actions were not rolled back."
+                            ),
                         },
                     )
                     self.queue.finish(row["sequence"], True)
