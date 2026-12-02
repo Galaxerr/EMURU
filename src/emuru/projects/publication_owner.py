@@ -1,10 +1,12 @@
 """Authenticated owner adapter for reviewed repository publication."""
 
+import base64
 import hashlib
 import os
 import re
 import time
 from pathlib import Path
+from subprocess import SubprocessError
 
 from emuru.projects import repository_setup
 from emuru.projects.coder import coder_authority as authority
@@ -18,8 +20,13 @@ from emuru.projects.coder.coder_journal import (
 )
 from emuru.projects.coder.coder_scope import candidate
 from emuru.projects.publication_service import call
-from emuru.projects.repository_destination import read_choice
-from emuru.projects.repository_publication import PublicationError, require
+from emuru.projects.repository_destination import baseline_ref, managed_ref, read_choice
+from emuru.projects.repository_publication import (
+    MAX_RECONCILIATION_PACK,
+    ZERO,
+    PublicationError,
+    require,
+)
 from emuru.projects.scout import MAX_FILE_BYTES, digest, git, selected_path
 from emuru.projects.supervisor_lifecycle import require_admission
 from emuru.telegram.queue import confirmed_repository_claim
@@ -165,6 +172,8 @@ def check_branch(home, repository, owner, bot, branch):
             "name": managed["name"],
             "repository_id": managed["repository_id"],
         }
+        reconcile_managed_branch(home, repository, managed, target, owner, bot)
+        return
     else:
         require(
             repository == os.environ.get("EMURU_PUBLICATION_REPOSITORY"),
@@ -176,9 +185,104 @@ def check_branch(home, repository, owner, bot, branch):
     )
 
 
+def reconcile_managed_branch(home, repository, managed, target, owner, bot):
+    branch = target["branch"]
+    expected_path = (
+        Path(home)
+        / "emuru-projects/managed-repositories"
+        / str(managed["repository_id"])
+    )
+
+    def selection(records):
+        require_admission(records)
+        policy = authority._active(records, repository)
+        require(
+            policy is not None
+            and policy["request"] == managed["approval"]
+            and (policy["owner"], policy["bot"]) == (owner, bot)
+            and policy["issued"] <= time.time() < policy["expires"],
+            "The managed repository enrollment is no longer active.",
+        )
+        repo = authority.repository_source(home, repository, policy["binding"])
+        choice = read_choice(home, repository)
+        require(
+            repo == expected_path
+            and choice
+            and choice["request"] == managed["approval"],
+            "The managed checkout identity changed.",
+        )
+        ref = baseline_ref(home, repo, repository, branch)
+        return ref, git(
+            repo, "rev-parse", "--verify", f"{ref}^{{commit}}"
+        ).decode().strip()
+
+    try:
+        with transaction(home) as (records, _):
+            ref, baseline = selection(records)
+        result = call(target | {"baseline": baseline, "owner": owner, "bot": bot})
+        if result == {"status": "permitted"}:
+            return
+        commit, payload = result.get("commit"), result.get("pack")
+        require(
+            result.get("status") == "permitted"
+            and isinstance(commit, str)
+            and re.fullmatch(r"[a-f0-9]{40}", commit)
+            and isinstance(payload, str)
+            and len(payload) <= 4 * ((MAX_RECONCILIATION_PACK + 2) // 3),
+            "The managed repository update is invalid.",
+        )
+        pack = base64.b64decode(payload, validate=True)
+        with transaction(home, write=True) as (records, _):
+            require(
+                selection(records) == (ref, baseline),
+                "The managed checkout changed during reconciliation.",
+            )
+            git(
+                expected_path,
+                "index-pack",
+                "--stdin",
+                "--strict",
+                f"--max-input-size={MAX_RECONCILIATION_PACK}",
+                data=pack,
+            )
+            require(
+                git(expected_path, "rev-list", "--parents", "-n1", commit)
+                .decode()
+                .split()
+                == [commit, baseline],
+                "The verified commit does not directly extend the managed baseline.",
+            )
+            git(
+                expected_path,
+                "update-ref",
+                "--no-deref",
+                managed_ref(branch),
+                commit,
+                ZERO if ref == "HEAD" else baseline,
+            )
+    except SubprocessError as error:
+        raise PublicationError(
+            "The managed checkout could not be reconciled."
+        ) from error
+
+
+def require_managed_branch(records, attempt, branch, target):
+    if target:
+        require(
+            any(
+                row["kind"] == "repository-intent"
+                and row["attempt"] == attempt
+                and row.get("branch") == branch
+                for row in records
+            ),
+            "Publication must use the branch selected for the managed edit.",
+        )
+
+
 def prepare_push(home, attempt, branch, owner, bot, request):
     with transaction(home) as (records, _):
         repository, target = destination(home, records, attempt, owner, bot)
+        require_managed_branch(records, attempt, branch, target)
         binding, changes, patch = reviewed(
             home, records, attempt, owner, bot, repository, files=True
         )
@@ -204,6 +308,9 @@ def approve_push(home, identifier, owner, bot, request, guard):
             require(
                 preview["repository_id"] == target["created"]["repository_id"],
                 "The approved repository identity changed.",
+            )
+            require_managed_branch(
+                records, preview["attempt"], preview["branch"], target
             )
         binding, changes, _ = reviewed(
             home, records, preview["attempt"], owner, bot, repository, files=True

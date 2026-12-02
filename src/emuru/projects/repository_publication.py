@@ -17,6 +17,7 @@ from emuru.projects.scout import (
 )
 
 ZERO = "0" * 40
+MAX_RECONCILIATION_PACK = MAX_TOTAL_BYTES + 1024 * 1024
 
 
 class PublicationError(ValueError):
@@ -309,6 +310,65 @@ class Publisher:
             and effect["repository"] == f"{github_app.OWNER}/{self.remote.name}"
         )
 
+    def managed_tip(self, branch):
+        with closing(self.connect()) as db:
+            row = db.execute(
+                """
+                SELECT id FROM previews
+                WHERE branch=? AND state IN ('uncertain', 'published')
+                    AND json_extract(effect, '$.operation')='push'
+                    AND json_extract(effect, '$.repository_id')=?
+                ORDER BY rowid DESC LIMIT 1
+                """,
+                (branch, self.remote.repository_id),
+            ).fetchone()
+        if row is None:
+            return None
+        row, effect = self.row(row["id"])
+        receipt = json.loads(row["receipt"]) if row["receipt"] else {}
+        require(
+            row["state"] == "published"
+            and self.matches_remote(effect)
+            and receipt.get("actor") == github_app.BOT
+            and receipt.get("commit") == effect["commit"],
+            "The previous managed publication must be confirmed first.",
+        )
+        return effect
+
+    def reconcile_branch(self, branch, baseline, owner, bot):
+        working_branch(branch)
+        require(
+            isinstance(baseline, str) and re.fullmatch(r"[a-f0-9]{40}", baseline),
+            "The managed checkout baseline is invalid.",
+        )
+        tip = self.managed_tip(branch)
+        if tip is not None:
+            require(
+                (tip["owner"], tip["bot"]) == (owner, bot)
+                and baseline in (tip["baseline"], tip["commit"]),
+                "The managed checkout does not match the confirmed publication.",
+            )
+        return self.remote_call(
+            self.remote.reconcile_branch,
+            branch,
+            baseline,
+            tip["commit"] if tip else ZERO,
+        )
+
+    def require_managed_head(self, effect):
+        if self.creation_row(self.remote.name) is not None:
+            tip = self.managed_tip(effect["branch"])
+            expected = tip["commit"] if tip else ZERO
+            require(
+                effect["expected"] == expected
+                and (
+                    effect["baseline"] == expected
+                    if tip
+                    else effect["seed"] is not None
+                ),
+                "Managed branch head differs from its last confirmed publication.",
+            )
+
     def preview(self, binding, target, changes, request):
         validate_binding(binding)
         require(target.get("operation") == "push", "Only branch push is supported.")
@@ -359,6 +419,7 @@ class Publisher:
         )
         effect["files"] = sorted(changes)
         effect.update(self.remote_call(self.remote.prepare_push, effect, changes))
+        self.require_managed_head(effect)
         identifier = digest(effect)
         with closing(self.connect()) as db:
             db.execute(
@@ -395,6 +456,7 @@ class Publisher:
         )
         self.require_creation_identity()
         working_branch(effect["branch"])
+        self.require_managed_head(effect)
         require(ci_disabled is True, "Confirm privileged CI is disabled.")
         require(
             request != row["preview_request"],

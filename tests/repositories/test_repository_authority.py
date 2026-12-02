@@ -202,7 +202,7 @@ def test_standing_repository_admission(authority_profile, monkeypatch):
     monkeypatch.setenv("EMURU_REPOSITORY_PROVIDER", "approved")
     effects = []
 
-    def head(home, policy):
+    def head(home, policy, branch=None):
         effects.append(policy["repository"])
         return "a" * 40
 
@@ -397,8 +397,8 @@ def test_export_uses_committed_blobs_and_fences_stale_or_revoked_work(
     assert (repo / "app.py").read_text() == "return_value = 99\n"
     snapshot = authority.snapshot
 
-    def revoke_during_export(*args):
-        snapshot(*args)
+    def revoke_during_export(*args, **kwargs):
+        snapshot(*args, **kwargs)
         revoke = '/project repository-revoke {"repository":"repo","policy":1}'
         assert "revoked" in control(home, queue, 2, update(queue, 2, revoke))
 

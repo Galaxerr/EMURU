@@ -5,7 +5,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from emuru.projects.scout import encoded, git
+from emuru.projects.scout import digest, encoded, git
 from emuru.vault.mutations import (
     _publish_note,
     _read_private,
@@ -41,6 +41,36 @@ def source_path(home, path, repository):
         if [str(path), stat.st_dev, stat.st_ino] != choice["destination"]:
             raise ValueError("Selected project destination changed.")
     return folder / "snapshot" if choice["mode"] == "directory" else path
+
+
+def managed_ref(branch):
+    from emuru.projects.repository_publication import working_branch
+
+    return f"refs/emuru/working/{digest(working_branch(branch))}"
+
+
+def baseline_ref(home, repo, repository, branch):
+    if (
+        branch is None
+        or repo.parent != Path(home) / "emuru-projects/managed-repositories"
+    ):
+        return "HEAD"
+    choice = read_choice(home, repository)
+    ref = managed_ref(branch)
+    with directory(repo / ".git"):
+        if (
+            not choice
+            or choice["mode"] != "git"
+            or git(repo, "rev-parse", "--verify", "HEAD").decode().strip()
+            != choice["baseline"]
+        ):
+            raise ValueError("The managed checkout seed changed.")
+        refs = git(repo, "for-each-ref", "--format=%(refname) %(symref)", ref)
+    if not refs:
+        return "HEAD"
+    if refs != f"{ref} \n".encode():
+        raise ValueError("The managed branch baseline must be a direct ref.")
+    return ref
 
 
 def initialize(home, path, repository, mode, request, *, attempt=None):

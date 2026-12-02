@@ -15,6 +15,7 @@ from emuru.projects.coder.coder_journal import (
     reservation,
     transaction,
 )
+from emuru.projects.repository_destination import baseline_ref
 from emuru.projects.scout import digest, git, unique_fields
 from emuru.projects.supervisor_lifecycle import fenced, require_admission
 from emuru.telegram.queue import REPOSITORY_CONFIRM as CONFIRM
@@ -209,11 +210,14 @@ def policies(records, owner, bot):
     }
 
 
-def selected_head(home, policy):
+def selected_head(home, policy, branch=None):
     root = authority.repository_source(home, policy["repository"], policy["binding"])
     try:
         with mutations.directory(root), mutations.directory(root / ".git"):
-            head = git(root, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+            ref = baseline_ref(home, root, policy["repository"], branch)
+            head = (
+                git(root, "rev-parse", "--verify", f"{ref}^{{commit}}").decode().strip()
+            )
     except SubprocessError as error:
         raise ValueError("Selected repository HEAD is unavailable.") from error
     if not authority._token(head, "(?:[0-9a-f]{40}|[0-9a-f]{64})"):
@@ -472,7 +476,7 @@ def _admit(home, root, records, size, value):
     if time.time() >= policy["expires"]:
         raise ValueError("Repository enrollment expired.")
     require_unused_repository_card(home, value["attempt"])
-    head = selected_head(home, policy)
+    head = selected_head(home, policy, value.get("branch"))
     value.setdefault("baseline", head)
     if time.time() >= policy["expires"]:
         raise ValueError("Repository authority expired before admission.")
@@ -512,7 +516,7 @@ def complete_admission(home, root, records, size, prepared, *, head=None):
         reason = "authority"
     else:
         if head is None:
-            head = selected_head(home, policy)
+            head = selected_head(home, policy, prepared.get("branch"))
         if head != prepared["baseline"]:
             reason = "stale"
     if reason:
@@ -595,7 +599,7 @@ def materialize(home, provider):
                 for name in selected["scope"]["checks"]
             ):
                 raise ValueError("Repository check exceeds the approved snapshot.")
-            head = selected_head(home, policy)
+            head = selected_head(home, policy, selected.get("branch"))
             if selected.get("baseline", head) != head:
                 raise BaselineChanged(
                     "Selected repository HEAD changed before reservation."

@@ -226,6 +226,7 @@ def test_workflow_and_ref_substitution_are_refused(setup):
         "working-head",
         "guarded-head",
         "guarded-head-race",
+        "managed",
     ],
 )
 def test_disposable_git_ref_and_bot_attribution(tmp_path, monkeypatch, scenario):
@@ -233,12 +234,24 @@ def test_disposable_git_ref_and_bot_attribution(tmp_path, monkeypatch, scenario)
     import subprocess
     from contextlib import nullcontext
 
-    from emuru.projects import github_app
+    from emuru.projects import github_app, publication_owner
+    from emuru.projects.coder.coder_intent import selected_head
+    from emuru.projects.coder.coder_journal import BaselineChanged, Journal
     from emuru.projects.github_transport import BOT_EMAIL, GitHub
+    from emuru.projects.publication_service import dispatch
+    from emuru.projects.repository_destination import initialize, managed_ref
+    from emuru.projects.scout import snapshot
 
     work, remote, state = (tmp_path / d for d in ("work", "origin.git", "state"))
     work.mkdir()
     state.mkdir()
+    managed = scenario == "managed"
+    branch = "publication/fixture"
+    ref = f"refs/heads/{branch}"
+    if managed:
+        managed_root = tmp_path / "emuru-projects/managed-repositories"
+        managed_root.mkdir(mode=0o700, parents=True)
+        work = initialize(tmp_path, managed_root / "72", "project", "git", "setup")
     sentinel = "personal-credential-must-not-leak"
     monkeypatch.setenv("GH_TOKEN", sentinel)
     monkeypatch.setenv("SSH_AUTH_SOCK", sentinel)
@@ -265,7 +278,13 @@ def test_disposable_git_ref_and_bot_attribution(tmp_path, monkeypatch, scenario)
     default = "publication/fixture" if scenario == "default" else "main"
     git("init", "-q", "-b", default)
     seed = None
-    if scenario == "empty":
+    if managed:
+        seed = {
+            "repository": "project",
+            "commit": git("cat-file", "commit", "HEAD") + "\n",
+        }
+        git("clone", "-q", "--bare", str(work), str(remote))
+    elif scenario == "empty":
         (work / "README.md").write_text("# fixture\n")
         git("add", "README.md")
         git(
@@ -311,8 +330,13 @@ test "$ref" != "$(git symbolic-ref HEAD)"
 
     traces = []
     app_secret = "fixture_app_secret"
+    protected = False
+    default_locked = True
+    activity_head = baseline
 
     def isolated(args, **kwargs):
+        if "pass_fds" not in kwargs:
+            return run(args, **kwargs)
         env = kwargs["env"] | {"GIT_ALLOW_PROTOCOL": "file"}
         assert sentinel not in repr(env) + repr(args)
         assert app_secret not in repr(env) + repr(args)
@@ -335,7 +359,15 @@ test "$ref" != "$(git symbolic-ref HEAD)"
                 "default_branch": git("symbolic-ref", "--short", "HEAD", cwd=remote),
             }
         if "/rules/branches/" in path:
-            if scenario == "protected" or (existing_head and path.endswith("/main")):
+            if (
+                scenario == "protected"
+                or (protected and not path.endswith("/main"))
+                or (
+                    (existing_head or managed)
+                    and default_locked
+                    and path.endswith("/main")
+                )
+            ):
                 return [{"type": "update", "ruleset_id": 123}]
             return []
         if "/rulesets/" in path:
@@ -352,7 +384,12 @@ test "$ref" != "$(git symbolic-ref HEAD)"
                 **({"bypass_actors": []} if scenario != "working-head" else {}),
             }
         if "/branches/" in path:
-            return {"protected": False, "commit": {"sha": baseline}}
+            return {
+                "protected": False,
+                "commit": {
+                    "sha": git("rev-parse", ref, cwd=remote) if managed else baseline
+                },
+            }
         assert "/activity?" in path
         actor = {"id": github_app.BOT_ID, "login": github_app.BOT}
         timestamp = "2099-01-01T00:00:00Z"
@@ -368,7 +405,11 @@ test "$ref" != "$(git symbolic-ref HEAD)"
         return [
             {
                 "id": 42,
-                "before": baseline if existing_head else ZERO,
+                "before": activity_head
+                if managed
+                else baseline
+                if existing_head
+                else ZERO,
                 "after": git("rev-parse", "refs/heads/publication/fixture", cwd=remote),
                 "ref": "refs/heads/publication/fixture",
                 **activity,
@@ -380,6 +421,157 @@ test "$ref" != "$(git symbolic-ref HEAD)"
     monkeypatch.setattr(transport, "token", lambda operation: nullcontext(app_secret))
     publisher = Publisher(state, transport)
     binding = BINDING | {"baseline": baseline, "seed": seed}
+
+    if managed:
+        with closing(publisher.connect()) as db:
+            db.execute(
+                "INSERT INTO creations (name, approval, private, repository_id) VALUES ('project', 'setup', 1, 72)"
+            )
+        monkeypatch.setattr(transport, "for_repository", Mock(return_value=transport))
+        catalogue = tmp_path / "emuru-projects/repository-catalogue.json"
+        catalogue.write_text(json.dumps({"project": str(work)}))
+        catalogue.chmod(0o600)
+        policy = {
+            "kind": "repository-policy",
+            "repository": "project",
+            "request": "setup",
+            "owner": 12,
+            "bot": 34,
+            "issued": 1,
+            "expires": binding["policy_expires"],
+            "binding": digest(["project", str(work)]),
+        }
+        records = [policy]
+        monkeypatch.setattr(
+            publication_owner,
+            "transaction",
+            lambda *_, **__: nullcontext((records, None)),
+        )
+        monkeypatch.setattr(
+            publication_owner.repository_setup,
+            "destination",
+            lambda *_: {"name": "project", "repository_id": 72, "approval": "setup"},
+        )
+        monkeypatch.setattr(
+            publication_owner, "call", lambda message: dispatch(publisher, message)
+        )
+
+        def preflight():
+            return publication_owner.check_branch(tmp_path, "project", 12, 34, branch)
+
+        git("update-ref", ref, baseline, cwd=remote)
+        with pytest.raises(QualificationError, match="branch moved"):
+            preflight()
+        git("update-ref", "-d", ref, cwd=remote)
+        preflight()
+        assert selected_head(tmp_path, policy, branch) == baseline
+        preview = publisher.preview(
+            binding,
+            {"operation": "push", "branch": branch},
+            {"README.md": "first\n"},
+            "preview-1",
+        )
+        activity_head = ZERO
+        find_push = transport.find_push
+        monkeypatch.setattr(transport, "find_push", lambda _: None)
+        assert (
+            publisher.approve(preview["id"], binding, "approve-1", ci_disabled=True)[
+                "status"
+            ]
+            == "uncertain"
+        )
+        with pytest.raises(ValueError, match="confirmed first"):
+            preflight()
+        monkeypatch.setattr(transport, "find_push", find_push)
+        publisher = Publisher(state, transport)
+        published = publisher.status(preview["id"], 12, 34)
+        assert published["status"] == "published"
+        first = published["commit"]
+
+        default_locked = False
+        with pytest.raises(QualificationError, match="default-branch ruleset"):
+            preflight()
+        default_locked = True
+        protected = True
+        with pytest.raises(QualificationError, match="protected ruleset"):
+            preflight()
+        protected = False
+        assert selected_head(tmp_path, policy, branch) == baseline
+        preflight()
+        preflight()
+        assert selected_head(tmp_path, policy, branch) == first
+        assert selected_head(tmp_path, policy, "publication/other") == baseline
+        assert (work / "README.md").read_text() == "# project\n"
+        stale = {
+            "repository": "project",
+            "attempt": binding["attempt"],
+            "head": baseline,
+        }
+        records.append(
+            {"kind": "repository-intent", "attempt": stale["attempt"], "branch": branch}
+        )
+        with pytest.raises(BaselineChanged):
+            Journal(tmp_path).require_baseline(records, stale)
+        Journal(tmp_path).require_baseline(records, stale | {"head": first})
+        snapshot_dir = tmp_path / "snapshot"
+        snapshot_dir.mkdir()
+        snapshot(
+            {
+                "path": str(work),
+                "repository": "project",
+                "baseline": first,
+                "files": ["README.md"],
+                "timeout_seconds": 10,
+            },
+            snapshot_dir,
+            baseline_ref=managed_ref(branch),
+        )
+        assert (snapshot_dir / "0").read_bytes() == b"first\n"
+
+        second_binding = binding | {
+            "baseline": first,
+            "seed": None,
+            "evidence": "f" * 64,
+        }
+        second = publisher.preview(
+            second_binding,
+            {"operation": "push", "branch": branch},
+            {"README.md": "second\n"},
+            "preview-2",
+        )
+        activity_head = first
+        git("update-ref", ref, baseline, cwd=remote)
+        with pytest.raises(QualificationError, match="branch moved"):
+            preflight()
+        with pytest.raises(QualificationError, match="branch head is stale"):
+            publisher.approve(
+                second["id"], second_binding, "approve-2", ci_disabled=True
+            )
+        git("update-ref", ref, first, cwd=remote)
+        published = publisher.approve(
+            second["id"], second_binding, "approve-2", ci_disabled=True
+        )
+        assert published["status"] == "published"
+        assert selected_head(tmp_path, policy, branch) == first
+        records.append({"kind": "repository-revoke", "repository": "project"})
+        with pytest.raises(ValueError, match="enrollment is no longer active"):
+            preflight()
+        records.pop()
+        preflight()
+        assert selected_head(tmp_path, policy, branch) == published["commit"]
+        assert git("show", f"{published['commit']}:README.md") == "second"
+        git("update-ref", "-d", ref, cwd=remote)
+        with pytest.raises(QualificationError, match="branch moved"):
+            preflight()
+        with pytest.raises(ValueError, match="last confirmed publication"):
+            publisher.preview(
+                binding,
+                {"operation": "push", "branch": branch},
+                {"README.md": "from stale seed\n"},
+                "preview-stale",
+            )
+        assert len([args for args in traces if "push" in args]) == 2
+        return
 
     def prepare():
         return publisher.preview(

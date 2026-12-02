@@ -65,6 +65,11 @@ def dispatch(publisher, message, confirm=None):
             )
         if kind == "check-branch":
             publisher.require_creation_identity()
+            if "baseline" in message:
+                require(
+                    created is not None, "A confirmed managed repository is required."
+                )
+                return publisher.reconcile_branch(**message)
             publisher.remote_call(
                 publisher.remote.check_working_branch, message["branch"]
             )

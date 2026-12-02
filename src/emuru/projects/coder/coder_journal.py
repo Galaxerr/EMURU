@@ -347,8 +347,9 @@ class Journal:
             self.home, grant["repository"], active["binding"]
         )
         with directory(root), directory(root / ".git"):
+            ref = authority.attempt_ref(self.home, root, records, grant)
             if (
-                git(root, "rev-parse", "--verify", "HEAD").decode().strip()
+                git(root, "rev-parse", "--verify", ref).decode().strip()
                 != grant["head"]
             ):
                 raise BaselineChanged("Repository baseline differs from HEAD.")

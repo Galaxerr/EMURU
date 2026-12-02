@@ -157,6 +157,20 @@ def repository_source(home, repository, binding):
     return source_path(home, _catalogue_path(home, repository, binding), repository)
 
 
+def attempt_ref(home, repo, records, grant):
+    from emuru.projects.repository_destination import baseline_ref
+
+    branch = next(
+        (
+            row.get("branch")
+            for row in records
+            if row["kind"] == "repository-intent" and row["attempt"] == grant["attempt"]
+        ),
+        None,
+    )
+    return baseline_ref(home, repo, grant["repository"], branch)
+
+
 def checks_catalogue(home, names):
     from emuru.projects.coder.coder_checks import valid_contract
     from emuru.projects.scout import unique_fields
@@ -607,11 +621,10 @@ def export_reservation(home, staging_root, attempt, grant_digest):
             records, _ = supervisor._records(parent, size, marker)
             grant = require_reservation(records, attempt, grant_digest)
             policy = _active(records, grant["repository"])
-            return grant, repository_source(
-                home, grant["repository"], policy["binding"]
-            )
+            repo = repository_source(home, grant["repository"], policy["binding"])
+            return grant, repo, attempt_ref(home, repo, records, grant)
 
-    grant, repo = authorized_root()
+    grant, repo, ref = authorized_root()
     staging_root = private_path(staging_root)
     with directory(staging_root) as parent:
         private_directory(parent)
@@ -636,17 +649,28 @@ def export_reservation(home, staging_root, attempt, grant_digest):
                 "timeout_seconds": grant["limits"]["seconds"],
             },
             stage,
+            baseline_ref=ref,
         )
         for target in grant["scope"]["create"]:
             if git(repo, "ls-tree", "-z", "--full-tree", grant["head"], "--", target):
                 raise ValueError("Repository creation target already exists.")
-        if git(repo, "rev-parse", "--verify", "HEAD").decode().strip() != grant["head"]:
-            raise ValueError("Repository HEAD changed during export.")
         with supervisor._locked(home) as (parent, size, marker):
             records, _ = supervisor._records(parent, size, marker)
             require_reservation(records, attempt, grant_digest)
             policy = _active(records, grant["repository"])
             if repository_source(home, grant["repository"], policy["binding"]) != repo:
                 raise ValueError("Repository catalogue changed during export.")
+            if (
+                git(
+                    repo,
+                    "rev-parse",
+                    "--verify",
+                    attempt_ref(home, repo, records, grant),
+                )
+                .decode()
+                .strip()
+                != grant["head"]
+            ):
+                raise ValueError("Repository baseline changed during export.")
             stage.rename(destination)
     return destination

@@ -380,9 +380,9 @@ async def qualify(home):
 
     original_head = repository_intent.selected_head
 
-    def head(home, policy):
+    def head(home, policy, branch=None):
         events.append(("head", active, policy["repository"]))
-        return original_head(home, policy)
+        return original_head(home, policy, branch)
 
     repository_intent.selected_head = head
 

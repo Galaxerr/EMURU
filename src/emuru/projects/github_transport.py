@@ -11,7 +11,13 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from emuru.projects import github_app as app
-from emuru.projects.repository_publication import ZERO, branch_name, working_branch
+from emuru.projects.process_limits import bounded_process
+from emuru.projects.repository_publication import (
+    MAX_RECONCILIATION_PACK,
+    ZERO,
+    branch_name,
+    working_branch,
+)
 from emuru.projects.scout import digest
 
 BOT_EMAIL = f"{app.BOT_ID}+{app.BOT}@users.noreply.github.com"
@@ -45,20 +51,33 @@ def isolated_git(token):
             "GIT_COMMITTER_EMAIL": BOT_EMAIL,
         }
 
-        def git(*args, data=None, date=None):
+        def git(*args, data=None, date=None, output_limit=None):
+            if output_limit is not None:
+                result = bounded_process(
+                    ["/usr/bin/git", "--git-dir", directory, *args],
+                    data,
+                    25,
+                    output_limit,
+                    env=env
+                    | {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ALLOW_PROTOCOL": ""},
+                    binary=True,
+                )
+                app.require(result["exit_code"] == 0, "Managed Git export failed.")
+                return result["stdout"]
+            command = [
+                "/usr/bin/git",
+                "-c",
+                "http.followRedirects=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "credential.helper=",
+                "-c",
+                "protocol.version=2",
+                *args,
+            ]
             result = subprocess.run(
-                [
-                    "/usr/bin/git",
-                    "-c",
-                    "http.followRedirects=false",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                    "-c",
-                    "credential.helper=",
-                    "-c",
-                    "protocol.version=2",
-                    *args,
-                ],
+                command,
                 cwd=directory,
                 env=env
                 | (
@@ -247,27 +266,56 @@ class GitHub:
         )
 
     def check_working_branch(self, branch):
+        with self.token("read") as token, isolated_git(token) as git:
+            self.checked_head(token, git, branch)
+
+    def checked_head(self, token, git, branch):
         effect = {
             "branch": branch,
             "repository": f"{app.OWNER}/{self.name}",
             "repository_id": self.repository_id,
         }
-        with self.token("read") as token, isolated_git(token) as git:
-            default = self.default_branch(token, git, effect)
-            path = quote(branch, safe="")
+        default = self.default_branch(token, git, effect)
+        path = quote(branch, safe="")
+        app.require(
+            not self.call(token, f"/rules/branches/{path}"),
+            "The requested branch has a protected ruleset.",
+        )
+        head = self.head(git, branch)
+        if head != ZERO:
+            metadata = self.call(token, f"/branches/{path}")
             app.require(
-                not self.call(token, f"/rules/branches/{path}"),
-                "The requested branch has a protected ruleset.",
+                metadata["protected"] is False and metadata["commit"]["sha"] == head,
+                "The requested branch is protected or changed.",
             )
-            head = self.head(git, branch)
-            if head != ZERO:
-                metadata = self.call(token, f"/branches/{path}")
+            self.require_default_lock(token, default)
+        return head
+
+    def reconcile_branch(self, branch, baseline, expected):
+        with self.token("read") as token, isolated_git(token) as git:
+            head = self.checked_head(token, git, branch)
+            app.require(
+                head == expected,
+                "The managed branch moved since its last confirmed publication.",
+            )
+            result = {"status": "permitted"}
+            if head != ZERO and head != baseline:
+                git("fetch", "--quiet", "--depth=2", "--no-tags", self.url, head)
                 app.require(
-                    metadata["protected"] is False
-                    and metadata["commit"]["sha"] == head,
-                    "The requested branch is protected or changed.",
+                    git("rev-list", "--parents", "-n1", head).decode().split()
+                    == [head, baseline],
+                    "The published commit does not directly extend the managed baseline.",
                 )
-                self.require_default_lock(token, default)
+                pack = git(
+                    "pack-objects",
+                    "--stdout",
+                    "--revs",
+                    "--window=0",
+                    data=f"{head}\n^{baseline}\n".encode(),
+                    output_limit=MAX_RECONCILIATION_PACK,
+                )
+                result.update(commit=head, pack=base64.b64encode(pack).decode("ascii"))
+            return result
 
     def prepare_push(self, effect, changes):
         with self.token("read") as token, isolated_git(token) as git:
