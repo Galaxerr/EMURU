@@ -280,9 +280,7 @@ def test_native_commands_ignore_interrupted_proposal_request(
             worked = await b.bridge.once()
             if command == "/stop":
                 assert not worked
-                status = json.loads(b.network[-1][1]["text"].split(": ", 1)[1])
-                assert status["stop"] == "idle"
-                assert not status["gateway_restart_required"]
+                assert b.network[-1][1]["text"] == "There’s no active request."
             else:
                 assert worked
                 assert b.network[-1][1]["text"].split("\n")[0] == (
@@ -455,7 +453,7 @@ def test_local_status_bypasses_active_turn_and_keeps_duplicate_receipt(boundary)
         await b.app.process_update(b.bot.batch[0])
         assert b.queue.status() == {"started": 1, "completed": 1}
         assert b.effects == ["wait"]
-        assert "consumer_running" in b.network[0][1]["text"]
+        assert b.network[0][1]["text"].startswith("I’m ready.")
         await b.bot.get_updates()
         await b.app.process_update(b.bot.batch[0])
         assert len(b.network) == 1
@@ -512,8 +510,7 @@ def test_owner_stop_interrupts_blocked_turn_and_preserves_pending(
             assert b.bridge.retired and b.effects == ["wait"]
             assert len(b.network) == (2 if distinct_stop else 1)
             for _, data in b.network:
-                status = json.loads(data["text"].split(": ", 1)[1])
-                assert status["gateway_restart_required"]
+                assert "Restart the gateway" in data["text"]
             with pytest.raises(RuntimeError, match="restart"):
                 await b.bridge.once()
             b.release.set()
@@ -557,9 +554,7 @@ def test_idle_stop_does_not_interrupt_later_input_in_same_batch(boundary, comman
         assert await b.bridge.once()
         assert b.queue.status() == {"completed": 2}
         assert b.effects == ["hello"] and not b.bridge.retired
-        status = json.loads(b.network[0][1]["text"].split(": ", 1)[1])
-        assert status["stop"] == "idle"
-        assert not status["gateway_restart_required"]
+        assert b.network[0][1]["text"] == "There’s no active request."
         assert not await b.bridge.once()
 
     asyncio.run(check())
@@ -1331,8 +1326,7 @@ def test_bound_stdio_proposals_preview_apply_and_repetition(
             if failed_preview:
                 await b.bridge.once()
                 assert any(
-                    "Mutation outcome:" in data.get("text", "")
-                    and "applied" in data["text"]
+                    "I saved the note." in data.get("text", "")
                     for endpoint, data in b.network
                     if endpoint == "sendMessage"
                 )
@@ -1344,8 +1338,7 @@ def test_bound_stdio_proposals_preview_apply_and_repetition(
             b.bot.fail_send = False
             if failed_preview:
                 await b.bridge.once()
-                assert "Mutation outcome:" in b.network[-1][1]["text"]
-                assert "applied" in b.network[-1][1]["text"]
+                assert "I saved the note." in b.network[-1][1]["text"]
             assert (vault / "10_Projects/new.md").stat().st_mtime_ns == modified
             b.queue.stage(7, [raw(8, "/new"), raw(9, "create project")])
             row = b.queue.claim(7)

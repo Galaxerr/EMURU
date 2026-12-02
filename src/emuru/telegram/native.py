@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import time
@@ -426,10 +427,6 @@ class NativeTelegram:
                     "Independent review accepted. Applying to your checkout requires separate approval.",
                 )
             )
-            if report.get("native_evidence_sha256"):
-                lines.append(
-                    f"Optional vault capture: /project repository-capture {attempt} <note path>, followed by an anchor: line."
-                )
         for part in message_parts("\n".join(lines), label="Repository"):
             await bot.send_message(chat_id=owner, text=part, parse_mode=None)
         if outcome != "completed" or not (patch := report.get("patch")):
@@ -471,7 +468,8 @@ class NativeTelegram:
         for preview in previews:
             if "proposal_id" not in preview:
                 await self._app.bot.send_message(
-                    chat_id=self.queue.owner_id, text=json.dumps(preview)
+                    chat_id=self.queue.owner_id,
+                    text=f"I kept the existing note at {preview['path']}.",
                 )
                 continue
             identity, digest = preview["proposal_id"], preview["approval_digest"]
@@ -622,6 +620,8 @@ class NativeTelegram:
                 result = "Project control outcome is uncertain; inspect status. No rollback or safe retry is implied."
             finally:
                 mutations.finish_request(home, request)
+        if result.startswith(("Repository policy ", "Repository stop requested")):
+            result = re.sub(r" at generation \d+(?=\.)", "", result, count=1)
         if len(result) > 3500:
             raise ValueError("Control response limit exceeded.")
         with self._turn_scope(uid, notice=True):
@@ -856,7 +856,15 @@ class NativeTelegram:
                                     "Code verified; awaiting separate note approval."
                                 )
                             else:
-                                result = json.dumps(result)
+                                target = result.get("path")
+                                state = result.get("outcome", "unavailable").replace(
+                                    "_", " "
+                                )
+                                result = (
+                                    f"The capture for {target} is {state}."
+                                    if target
+                                    else f"The capture is {state}."
+                                )
                         else:
                             result = project_command(
                                 home, vault, self.root, text, owner, bot
@@ -1077,6 +1085,25 @@ class NativeTelegram:
                     turn.buffering = False
                     delivery = None
                     if admission is not None and (text := admission.acknowledgement()):
+                        from emuru.projects.publication_owner import check_branch
+
+                        home, _, _, owner, bot, _, _ = admission.owner_turn
+                        try:
+                            async with asyncio.timeout_at(turn.deadline):
+                                await asyncio.to_thread(
+                                    check_branch,
+                                    home,
+                                    admission.selected[0],
+                                    owner,
+                                    bot,
+                                    admission.branch,
+                                )
+                        except (OSError, ValueError):
+                            await app.bot.send_message(
+                                chat_id=self.queue.owner_id,
+                                text="Which permitted working branch should I use?",
+                            )
+                            return TurnResult(True)
                         try:
                             async with asyncio.timeout_at(turn.deadline):
                                 message = await app.bot.send_message(
@@ -1136,11 +1163,13 @@ class NativeTelegram:
                 home, vault, self.queue.owner_id, self.identity()[0], uid
             )
             if outcomes and control_result is None:
-                text = (
-                    "Mutation outcome: "
-                    + json.dumps(outcomes)
-                    + ". Telegram delivery failed or is unknown; no mutation replayed."
-                )
+                states = {item["outcome"] for item in outcomes if item is not None}
+                if states and states <= {"applied", "index_pending"}:
+                    text = "I saved the note. My earlier confirmation may not have reached you."
+                    if "index_pending" in states:
+                        text += " Indexing is still pending."
+                else:
+                    text = "I couldn’t confirm that the note was saved. Check it before trying again."
             if (
                 control_result is None
                 and not outcomes
@@ -1158,7 +1187,7 @@ class NativeTelegram:
                     pass
                 else:
                     if report["outcome"] == "awaiting_confirmation":
-                        text = f"Repository preview for request {uid} is awaiting confirmation. Recover it with /project repository-status {uid}."
+                        text = "The repository preview is waiting for confirmation. Ask me to show it again."
         with self._turn_scope(uid, notice=True):
             await self._app.bot.send_message(chat_id=self.queue.owner_id, text=text)
             if status is None and self.mutation_target is not None and outcomes:
