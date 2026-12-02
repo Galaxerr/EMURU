@@ -106,7 +106,7 @@ class GitHub:
 
     def verify_created(self, name, repository_id):
         with app.publication_token(
-            app.APP_ID, name, repository_id, "read", **self.options
+            app.APP_ID, name, repository_id, "push", **self.options
         ):
             pass
 

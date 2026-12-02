@@ -69,3 +69,22 @@ def test_creation_collision_never_adopts_repository(tmp_path):
     assert publisher.create("lantern", False, "b" * 32)["status"] == "rejected"
     assert remote.create.call_count == 1
     remote.verify_created.assert_not_called()
+
+
+def test_confirmed_creations_keep_independent_identities_across_restart(tmp_path):
+    remote = Mock()
+    identities = {"Lantern": 1234, "Beacon": 5678}
+
+    def create(name, private, claim, record):
+        claim()
+        record(identities[name])
+
+    remote.create.side_effect = create
+    for name, approval in (("Lantern", "a" * 32), ("Beacon", "b" * 32)):
+        report = Publisher(tmp_path, remote).create(name, True, approval)
+        assert report["repository_id"] == identities[name]
+
+    restarted = Publisher(tmp_path, remote)
+    for name, repository_id in identities.items():
+        assert restarted.creation_status(name)["repository_id"] == repository_id
+    assert remote.create.call_count == 2
