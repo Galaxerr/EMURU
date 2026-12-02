@@ -409,7 +409,7 @@ def test_registry_adapter_starts_consumer_and_drains_ingress(
         assert b.queue.status() == {"completed": 1}
         assert b.execution.identity()[0] == b.bot.id == 7
         assert b.network == [
-            ("sendMessage", {"chat_id": 42, "text": "Request 20 received."}),
+            ("sendMessage", {"chat_id": 42, "text": "Got your message."}),
             ("sendMessage", {"chat_id": 42, "text": "native reply"}),
         ]
         await adapter.disconnect()
@@ -1815,7 +1815,7 @@ def test_owner_text_receipt_precedes_native_model_call(boundary, text):
         await b.bot.get_updates()
         assert b.effects == []
         assert b.network == [
-            ("sendMessage", {"chat_id": 42, "text": "Request 2 received."})
+            ("sendMessage", {"chat_id": 42, "text": "Got your message."})
         ]
         await b.bot.get_updates()
         assert len(b.network) == 1
@@ -1823,6 +1823,45 @@ def test_owner_text_receipt_precedes_native_model_call(boundary, text):
         assert b.effects == [text]
         assert b.adapter.runner.model_histories == [(text, "A", [])]
         assert not await b.bridge.once()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    ("text", "acknowledgement"),
+    [
+        ("Create a note for Lantern.", "On it, boss! I’ll create the note Lantern."),
+        (
+            "Edit the note 10_Projects/Lantern.md.",
+            "On it, boss! I’ll edit the note 10_Projects/Lantern.md.",
+        ),
+    ],
+)
+def test_note_acknowledgement_precedes_drafting(boundary, text, acknowledgement):
+    b = boundary
+
+    async def check():
+        b.bot.batch = [b.Update(raw(2, text)), b.Update(raw(2, text))]
+        await b.bot.get_updates()
+        assert b.effects == []
+        assert b.network == [("sendMessage", {"chat_id": 42, "text": acknowledgement})]
+        assert await b.bridge.once()
+        assert b.effects == [text]
+
+    asyncio.run(check())
+
+
+def test_missing_note_target_asks_before_drafting(boundary):
+    b = boundary
+
+    async def check():
+        b.bot.batch = [b.Update(raw(2, "Edit the project note."))]
+        await b.bot.get_updates()
+        assert b.network == [
+            ("sendMessage", {"chat_id": 42, "text": "Which note should I work on?"})
+        ]
+        assert not await b.bridge.once()
+        assert not b.effects
 
     asyncio.run(check())
 
@@ -1838,7 +1877,7 @@ def test_receipt_failure_blocks_execution_and_reports_cause(boundary):
         b.bot.fail_send = False
         assert await b.bridge.once()
         assert b.network[-1][1]["text"] == (
-            "Could not confirm delivery of the receipt for request 1. Execution did not start."
+            "I couldn't confirm that my acknowledgement reached you. I paused before starting."
         )
         assert not await b.bridge.once()
         assert not b.effects
@@ -1852,7 +1891,7 @@ def test_slow_receipt_keeps_poll_and_local_stop_available(boundary, monkeypatch)
     send = b.bot.send_message
 
     async def slow_send(*args, **kwargs):
-        if kwargs["text"].startswith("Request "):
+        if kwargs["text"] == "Got your message.":
             waiting.set()
             await release.wait()
         return await send(*args, **kwargs)
@@ -1887,24 +1926,25 @@ def test_later_receipt_does_not_block_acknowledged_turn(boundary, monkeypatch):
     send = b.bot.send_message
 
     async def slow_send(*args, **kwargs):
-        if kwargs["text"] == "Request 2 received.":
+        if kwargs["text"] == "Got your message.":
             waiting.set()
             await release.wait()
         return await send(*args, **kwargs)
 
     async def check():
         monkeypatch.setattr(b.bot, "send_message", slow_send)
-        b.bot.batch = [b.Update(raw(1, "First question")), b.Update(raw(2, "wait"))]
+        first = "Create a note for Lantern."
+        b.bot.batch = [b.Update(raw(1, first)), b.Update(raw(2, "wait"))]
         await b.bot.get_updates()
         await asyncio.wait_for(waiting.wait(), 1)
         b.bridge.start()
         try:
             await asyncio.wait_for(b.started.wait(), 1)
-            assert b.effects == ["First question"]
+            assert b.effects == [first]
             b.started.clear()
             release.set()
             await asyncio.wait_for(b.started.wait(), 1)
-            assert b.effects == ["First question", "wait"]
+            assert b.effects == [first, "wait"]
         finally:
             release.set()
             b.release.set()

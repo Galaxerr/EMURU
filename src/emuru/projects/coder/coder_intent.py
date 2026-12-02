@@ -36,7 +36,15 @@ def validate_record(value, records, *, before_card=False):
         | (set() if before_card else {"task"})
         | ({"baseline"} if "baseline" in value else set())
         | ({"native_session"} if "native_session" in value else set())
-        | (value.keys() & {"context", "confirmation", "destination"})
+        | (
+            value.keys()
+            & {"context", "confirmation", "destination", "branch", "delivery"}
+        )
+        or ("branch" in value) != ("delivery" in value)
+        or (
+            "delivery" in value
+            and (type(value["delivery"]) is not int or value["delivery"] <= 0)
+        )
         or ("destination" in value and not isinstance(value["destination"], str))
         or (
             "context" in value
@@ -65,6 +73,10 @@ def validate_record(value, records, *, before_card=False):
         or set(value["intent"]) not in (INTENT, INTENT | {"session"})
     ):
         raise ValueError("Invalid repository intent receipt.")
+    if "branch" in value:
+        from emuru.projects.repository_publication import working_branch
+
+        working_branch(value["branch"])
     if value["kind"] == PREVIEW:
         if (
             any(key in value for key in ("confirmation", "baseline", "context"))
@@ -246,6 +258,8 @@ def admit(
     deadline,
     context=None,
     new_project=False,
+    branch=None,
+    delivery=None,
 ):
     verified = intake(
         home,
@@ -277,6 +291,7 @@ def admit(
         "native_session": native_session,
         "policy": policy_generation,
         **({"context": context} if context is not None else {}),
+        **({"branch": branch, "delivery": delivery} if branch is not None else {}),
     }
     with supervisor._locked(home, write=True) as (parent, size, marker):
         records, size = supervisor._records(parent, size, marker)
@@ -316,7 +331,7 @@ def admit(
             )
             return confirmation_message(preview)
         _admit(home, root, records, size, value)
-    return f"Planning repository attempt {attempt}."
+    return "" if branch is not None else f"Planning repository attempt {attempt}."
 
 
 def confirm(home, vault, root, text, owner, bot, request, update):
@@ -782,9 +797,9 @@ def status(home, attempt, owner, bot):
                 from emuru.projects.repository_publication import requested_branch
 
                 evidence["native_evidence_sha256"] = final["evidence"]
-                evidence["publication_branch"] = requested_branch(
-                    intent["intent"]["goal"]
-                )
+                evidence["publication_branch"] = intent.get(
+                    "branch"
+                ) or requested_branch(intent["intent"]["goal"])
             return evidence | {
                 "attempt": attempt,
                 "outcome": final["outcome"],

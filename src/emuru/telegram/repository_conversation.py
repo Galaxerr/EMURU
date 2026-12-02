@@ -25,6 +25,28 @@ PROJECT_NOTE = re.compile(
     r"project note\s+(?:for|called|named|titled)\s+([^\r\n]{1,100})",
     re.IGNORECASE,
 )
+NOTE_REQUEST = re.compile(
+    r"(?:please\s+)?(?:(?:can|could|would) you\s+)?"
+    r"(?P<action>create|save|write|make|edit|update|change)\s+"
+    r"(?:(?:a|the|my)\s+)?(?:new\s+)?(?:project\s+)?note"
+    r"(?:\s+(?:(?:for|called|named|titled)\s+)?(?P<target>[^\r\n]{1,120}?))?[.!?]?",
+    re.IGNORECASE,
+)
+
+
+def note_request(text):
+    match = NOTE_REQUEST.fullmatch(text.strip())
+    if match is None:
+        return None
+    target = match["target"]
+    if not target:
+        return "Which note should I work on?", False
+    action = (
+        "edit"
+        if match["action"].casefold() in {"edit", "update", "change"}
+        else "create"
+    )
+    return f"On it, boss! I’ll {action} the note {target}.", True
 
 
 def project_note_name(text):

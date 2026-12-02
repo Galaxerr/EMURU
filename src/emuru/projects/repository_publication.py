@@ -49,18 +49,23 @@ def working_branch(value):
     return value
 
 
-def requested_branch(goal):
-    choices = set(
-        re.findall(
+def requested_branches(goal):
+    return {
+        branch.removesuffix(".")
+        for branch in re.findall(
             r"\b(?:on|onto|to|in|use|using)\s+(?:(?:a|the)\s+)?(?:working\s+)?"
             r"branch\s+(?:(?:called|named)\s+)?"
             r"([a-zA-Z0-9][a-zA-Z0-9_./-]*)(?=\s|[,!?]|$)",
             goal,
             re.IGNORECASE,
         )
-    )
+    }
+
+
+def requested_branch(goal):
+    choices = requested_branches(goal)
     if len(choices) == 1:
-        return choices.pop().removesuffix(".")
+        return choices.pop()
     return None
 
 

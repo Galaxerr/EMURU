@@ -12,6 +12,7 @@ from emuru.projects import supervisor
 from emuru.projects.coder import coder_authority as authority
 from emuru.projects.coder import coder_intent as repository_intent
 from emuru.projects.coder.coder_journal import transaction
+from emuru.projects.repository_publication import requested_branches, working_branch
 from emuru.projects.supervisor_lifecycle import require_admission
 
 RESOLVE = "emuru_resolve_repository"
@@ -27,9 +28,7 @@ GUIDANCE = (
 )
 PROVENANCE = "emuru_repository_owner_text"
 _active = ContextVar("emuru_repository_admission", default=None)
-REFUSAL = (
-    "Repository request refused. Check the enrolled repository, scope, and expiry."
-)
+REFUSAL = "What would you like me to change within the repository’s approved scope?"
 
 
 def mentions(text, reference):
@@ -59,6 +58,8 @@ class RepositoryAdmission:
         self.owner_turn = (home, vault, text, owner, bot, request, update)
         self.provider = os.environ.get("EMURU_REPOSITORY_PROVIDER")
         self.selected = None
+        self.branch = None
+        self.allowed_scope = None
         self.context = None
         self.resolution_started = False
         self.choice = None
@@ -164,6 +165,23 @@ class RepositoryAdmission:
             if self.provider not in scope["providers"]:
                 return {"status": "unavailable"}
             self.new_project = source == "new"
+            if (
+                not self.new_project
+                and os.environ.get("EMURU_PUBLICATION_REPOSITORY") == selected
+            ):
+                branches = requested_branches(goal)
+                self.choice = "Which permitted working branch should I use?"
+                if len(branches) > 1:
+                    return {"status": "needs_branch", "message": self.choice}
+                branch = next(iter(branches), None) or os.environ.get(
+                    "EMURU_PUBLICATION_WORKING_BRANCH", ""
+                )
+                try:
+                    self.branch = working_branch(branch)
+                except ValueError:
+                    return {"status": "needs_branch", "message": self.choice}
+                self.choice = None
+            self.allowed_scope = scope
             self.selected = (
                 selected,
                 authority._active(records, selected)["generation"],
@@ -180,7 +198,9 @@ class RepositoryAdmission:
 
     def choose(self, status, eligible):
         choices = sorted(eligible)
-        self.choice = "Choose one enrolled repository: " + ", ".join(choices) + "."
+        self.choice = (
+            "Which enrolled repository should I use? " + ", ".join(choices) + "."
+        )
         return {"status": status, "choices": choices}
 
     def prepare(self, scope):
@@ -198,7 +218,15 @@ class RepositoryAdmission:
                 else items
                 for key, items in scope.items()
             }
-        if not authority._scope(scope) or scope["providers"] != [self.provider]:
+        if (
+            not authority._scope(scope)
+            or scope["providers"] != [self.provider]
+            or any(
+                set(scope[key]) - set(self.allowed_scope[key])
+                for key in authority.SCOPE
+            )
+        ):
+            self.choice = REFUSAL
             return {"status": "refused", "message": REFUSAL}
         self.plan = {"repository": self.selected[0], "scope": scope}
         return {
@@ -206,7 +234,12 @@ class RepositoryAdmission:
             "message": "The gateway will check the plan against standing repository authority.",
         }
 
-    def commit(self, root, deadline):
+    def acknowledgement(self):
+        if self.plan is None or self.branch is None:
+            return None
+        return f"On it, boss! I’ll make the requested change in {self.selected[0]} on {self.branch}"
+
+    def commit(self, root, deadline, *, delivery=None):
         if self.plan is None:
             return self.choice if not self.other_tool else None
         if time.monotonic() >= deadline:
@@ -225,6 +258,8 @@ class RepositoryAdmission:
                 deadline=deadline,
                 context=self.context,
                 new_project=self.new_project,
+                branch=self.branch,
+                delivery=delivery,
             )
         except ValueError:
             return REFUSAL

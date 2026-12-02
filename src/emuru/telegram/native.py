@@ -204,18 +204,24 @@ class NativeTelegram:
         return self._app.bot.id, self._app.bot.username or ""
 
     async def _deliver_receipts(self, bot):
+        from emuru.telegram.repository_conversation import note_request
+
         while not self.worker._stopping and (row := self.queue.claim_receipt(bot.id)):
+            note = note_request(row["text"]) if row["original"] else None
+            text, proceed = note or ("Got your message.", True)
             try:
                 async with asyncio.timeout(self.turn_timeout):
                     with self._turn_scope(row["update_id"], notice=True):
                         await bot.send_message(
                             chat_id=self.queue.owner_id,
-                            text=f"Request {row['update_id']} received.",
+                            text=text,
                         )
             except Exception:  # noqa: BLE001
                 self.queue.finish_receipt(row["sequence"], delivered=False)
             else:
-                self.queue.finish_receipt(row["sequence"], delivered=True)
+                self.queue.finish_receipt(
+                    row["sequence"], delivered=True, proceed=proceed
+                )
             self.worker.wake()
         if (
             self.mutation_target is None
@@ -339,9 +345,7 @@ class NativeTelegram:
 
         owner = self.queue.owner_id
         outcome, attempt = report["outcome"], report["attempt"]
-        lines = [
-            f"Repository request {report.get('request', attempt)} — {outcome.replace('_', ' ')}."
-        ]
+        lines = [f"The repository work is {outcome.replace('_', ' ')}."]
         if report.get("preview"):
             lines.append(report["preview"])
         if report.get("reason"):
@@ -414,7 +418,7 @@ class NativeTelegram:
         )
         if oversized:
             document = io.BytesIO(full)
-            document.name = f"{attempt}.patch"
+            document.name = "reviewed-change.patch"
             await bot.send_document(
                 chat_id=owner, document=document, caption="Complete verified patch"
             )
@@ -1012,16 +1016,30 @@ class NativeTelegram:
                     )
                 if not turn.failed and not any("proposal_id" in p for p in previews):
                     turn.buffering = False
+                    delivery = None
+                    if admission is not None and (text := admission.acknowledgement()):
+                        try:
+                            async with asyncio.timeout_at(turn.deadline):
+                                message = await app.bot.send_message(
+                                    chat_id=self.queue.owner_id,
+                                    text=text,
+                                    parse_mode=None,
+                                )
+                        except Exception:  # noqa: BLE001
+                            return TurnResult(False, "receipt_failed")
+                        delivery = getattr(message, "message_id", None)
+                        if type(delivery) is not int or delivery <= 0:
+                            return TurnResult(False, "receipt_failed")
                     result = (
-                        admission.commit(self.root, turn.deadline)
+                        admission.commit(self.root, turn.deadline, delivery=delivery)
                         if admission is not None
                         else None
                     )
-                    if result is not None:
+                    if result:
                         await app.bot.send_message(
                             chat_id=self.queue.owner_id, text=result
                         )
-                    else:
+                    elif result is None:
                         for endpoint, data, args, kwargs in turn.buffered:
                             await app.bot._post(endpoint, data, *args, **kwargs)
             except TimeoutError:

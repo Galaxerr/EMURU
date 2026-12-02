@@ -159,21 +159,27 @@ def test_standing_repository_admission(authority_profile, monkeypatch):
         admission = repository_admission.RepositoryAdmission(
             home, vault, goal, 42, 7, request, uid
         )
+        if uid == 4:
+            monkeypatch.setenv("EMURU_PUBLICATION_REPOSITORY", "repo")
+            monkeypatch.setenv("EMURU_PUBLICATION_WORKING_BRANCH", "emuru/work")
         admission.bind_history((), "synthetic-session")
         assert admission.resolve(["repo"], "current")["status"] == "resolved"
         prepared = admission.prepare(scope)
         deadline = time.monotonic() + 10
-        result = admission.commit(ROOT, deadline)
+        assert admission.commit(ROOT, deadline) == repository_admission.REFUSAL
+        assert not effects
         if uid == 4:
             assert prepared["status"] == "prepared"
-            assert result.startswith("Planning repository attempt ")
-            assert admission.commit(ROOT, deadline) == repository_admission.REFUSAL
+            assert admission.acknowledgement() == (
+                "On it, boss! I’ll make the requested change in repo on emuru/work"
+            )
+            assert admission.commit(ROOT, deadline, delivery=123) == ""
+            assert (
+                admission.commit(ROOT, deadline, delivery=123)
+                == repository_admission.REFUSAL
+            )
         else:
-            assert not effects
-            if uid == 3:
-                assert prepared["status"] == "refused" and result is None
-            else:
-                assert result == repository_admission.REFUSAL
+            assert prepared["status"] == "refused"
         with journal(home) as db:
             db.execute("DELETE FROM active_request")
             db.commit()

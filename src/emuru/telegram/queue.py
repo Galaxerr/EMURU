@@ -810,7 +810,9 @@ class TelegramQueue:
     def claim_receipt(self, bot):
         with self.transaction():
             row = self.db.execute(
-                "SELECT sequence, update_id FROM updates WHERE bot_id=? AND user_id=? "
+                "SELECT sequence, update_id, text, EXISTS(SELECT 1 FROM repository_origins "
+                "WHERE repository_origins.sequence=updates.sequence) AS original "
+                "FROM updates WHERE bot_id=? AND user_id=? "
                 "AND chat_id=? AND state='queued' AND error_code='receipt_pending' "
                 "AND message_date>=? ORDER BY sequence LIMIT 1",
                 (
@@ -832,11 +834,17 @@ class TelegramQueue:
             confirmed_repository_claim(self.db, bot, update, self.owner_id) is not None
         )
 
-    def finish_receipt(self, sequence, *, delivered):
-        if delivered:
+    def finish_receipt(self, sequence, *, delivered, proceed=True):
+        if delivered and proceed:
             self.db.execute(
                 "UPDATE updates SET error_code='receipt_delivered' WHERE sequence=? AND error_code='receipt_sending'",
                 (sequence,),
+            )
+        elif delivered:
+            self.db.execute(
+                "UPDATE updates SET state='completed',text=NULL,error_code=NULL,"
+                "finished_at=? WHERE sequence=? AND error_code='receipt_sending'",
+                (int(self.now()), sequence),
             )
         else:
             self.db.execute(
@@ -967,7 +975,7 @@ class TelegramQueue:
             "SELECT error_code FROM updates WHERE bot_id=? AND update_id=?", (bot, uid)
         ).fetchone()
         if failure and _receipt_error(failure[0]) == "receipt_failed":
-            return f"Could not confirm delivery of the receipt for request {uid}. Execution did not start."
+            return "I couldn't confirm that my acknowledgement reached you. I paused before starting."
         row = self.db.execute(
             "SELECT tools_started FROM turn_effects JOIN updates USING(sequence) "
             "WHERE bot_id=? AND update_id=?",

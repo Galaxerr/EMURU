@@ -215,7 +215,7 @@ async def qualify(home):
                     DISCUSS in str(message["content"])
                     for message in messages[:turn_start]
                 )
-            assert ("send", active, f"Request {active} received.") in events
+            assert ("send", active, "Got your message.") in events
             events.append(("model", active))
             assert {
                 item["function"]["name"] for item in payload["tools"]
@@ -442,7 +442,7 @@ async def qualify(home):
             assert "confirmation" not in intent
             sent = [event[2] for event in events if event[:2] == ("send", uid)]
             assert sent == [
-                f"Request {uid} received.",
+                "Got your message.",
                 f"Planning repository attempt {intent['attempt']}.",
             ]
         assert len({row["native_session"] for row in intents}) == 1
@@ -456,7 +456,7 @@ async def qualify(home):
         }
         assert {2, 3, 8} <= anchors and 7 not in anchors
         for uid in (4, 5, 9):
-            assert ("send", uid, "Choose one enrolled repository: repo.") in events
+            assert ("send", uid, "Which enrolled repository should I use? repo.") in events
         assert ("send", 10, admission.REFUSAL) in events
         if DISPATCH:
             fixture = importlib.util.spec_from_file_location(
