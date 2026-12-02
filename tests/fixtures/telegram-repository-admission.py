@@ -456,7 +456,11 @@ async def qualify(home):
         }
         assert {2, 3, 8} <= anchors and 7 not in anchors
         for uid in (4, 5, 9):
-            assert ("send", uid, "Which enrolled repository should I use? repo.") in events
+            assert (
+                "send",
+                uid,
+                "Which enrolled repository should I use? repo.",
+            ) in events
         assert ("send", 10, admission.REFUSAL) in events
         if DISPATCH:
             fixture = importlib.util.spec_from_file_location(

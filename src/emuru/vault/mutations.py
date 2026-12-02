@@ -1077,24 +1077,47 @@ def preview_parts(preview, limit=3500):
     return message_parts(preview_text(preview), limit, label="Preview")
 
 
+def preview_diff(home, vault_root, preview):
+    path = preview["path"]
+    before = None
+    if preview["before_revision"] is not None:
+        with mutation_parent(vault_root, path, roots=load_policy(home)["roots"]) as (
+            parent,
+            name,
+        ):
+            before = read_note(parent, name)
+        if _hash(before) != preview["before_revision"]:
+            raise ValueError("The note changed. Request a fresh preview.")
+    return unified_diff(
+        (before or b"").decode("utf-8"),
+        preview["content"],
+        path if before is not None else "/dev/null",
+        path,
+    )
+
+
+def unified_diff(before, after, source, target):
+    return "".join(
+        line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+        for line in difflib.unified_diff(
+            before.splitlines(keepends=True),
+            after.splitlines(keepends=True),
+            fromfile=source,
+            tofile=target,
+        )
+    )
+
+
 def applied_diff_parts(preview, receipt):
     """Report only the approved change; edit line numbers refer to its exact fragment."""
     changes = preview.get("changes")
     before = changes["anchor"] if changes else ""
     after = changes["replacement"] if changes else preview["content"]
-    lines = list(
-        difflib.unified_diff(
-            before.splitlines(keepends=True),
-            after.splitlines(keepends=True),
-            fromfile=preview["path"] + " (approved fragment)"
-            if changes
-            else "/dev/null",
-            tofile=preview["path"],
-        )
-    )
-    diff = "".join(
-        line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
-        for line in lines
+    diff = unified_diff(
+        before,
+        after,
+        preview["path"] + " (approved fragment)" if changes else "/dev/null",
+        preview["path"],
     )
     label = (
         "Previously applied proposal; no mutation replayed"

@@ -7,7 +7,7 @@ import re
 from uuid import uuid4
 
 from emuru.projects import github_app, publication_owner, publication_service
-from emuru.projects.repository_publication import ZERO, requested_branch
+from emuru.projects.repository_publication import requested_branch
 from emuru.telegram.queue import approval_reply, confirmed_repository_claim
 from emuru.vault import mutations
 
@@ -64,7 +64,7 @@ def creation_request(text):
     }
 
 
-def prepare(queue, bot, update, kind, payload, *, source=None):
+def prepare(queue, bot, update, kind, payload, *, source=None, ttl=TTL):
     owner = queue.owner_id
     source = source if source is not None else f"{kind}:{update}"
     with queue.transaction():
@@ -82,7 +82,7 @@ def prepare(queue, bot, update, kind, payload, *, source=None):
                 update,
                 kind,
                 json.dumps(payload),
-                int(queue.now()) + TTL,
+                int(queue.now()) + ttl,
             ),
         ).rowcount
         row = queue.db.execute(
@@ -109,10 +109,18 @@ def prepare(queue, bot, update, kind, payload, *, source=None):
                     "attempt": payload.get("attempt"),
                 },
             )
+        if inserted and kind == "note":
+            queue.db.execute(
+                """UPDATE repository_prompts SET decision='superseded'
+                WHERE owner=? AND bot=? AND kind='note'
+                AND (decision IS NULL OR decision='revision_requested') AND id!=?
+                AND json_extract(payload, '$.proposal')=?""",
+                (owner, bot, row["id"], payload["proposal"]),
+            )
     return row
 
 
-async def present(execution, row, text):
+async def present(execution, row, text, *, patch=None):
     queue = execution.queue
     with queue.transaction():
         started = queue.db.execute(
@@ -123,19 +131,24 @@ async def present(execution, row, text):
             (int(queue.now()), row["id"], queue.now()),
         )
     if started.rowcount != 1:
-        return
-    message = await execution._app.bot.send_message(
-        chat_id=queue.owner_id,
-        text=text,
-        reply_markup={
-            "inline_keyboard": [
-                [
-                    {"text": label, "callback_data": f"emuru:repo:{action}:{row['id']}"}
-                    for label, action in (("Accept", "a"), ("Decline", "r"))
-                ]
+        return row["delivery"]
+    markup = {
+        "inline_keyboard": [
+            [
+                {"text": label, "callback_data": f"emuru:repo:{action}:{row['id']}"}
+                for label, action in (("Accept", "a"), ("Decline", "r"))
             ]
-        },
-    )
+        ]
+    }
+    bot = execution._app.bot
+    if patch is None:
+        message = await bot.send_message(
+            chat_id=queue.owner_id, text=text, reply_markup=markup
+        )
+    else:
+        from emuru.telegram.patch_preview import send_patch
+
+        message = await send_patch(bot, queue.owner_id, text, patch, markup)
     if type(message.message_id) is not int or message.message_id <= 0:
         raise ValueError("Repository prompt delivery could not be verified.")
     with queue.transaction():
@@ -143,6 +156,7 @@ async def present(execution, row, text):
             "UPDATE repository_prompts SET delivery=? WHERE id=?",
             (message.message_id, row["id"]),
         )
+    return message.message_id
 
 
 async def preview_creation(execution, bot, update, target):
@@ -169,22 +183,19 @@ async def preview_push(execution, bot, update, preview, *, source=None):
         bot,
         update,
         "push",
-        {"identifier": identifier, "attempt": attempt},
+        {
+            "identifier": identifier,
+            "attempt": attempt,
+            "name": f"{preview['repository']} on {preview['branch']}",
+        },
         source=source,
     )
-    expected = "new branch" if preview["expected"] == ZERO else preview["expected"]
-    files = ", ".join(preview.get("files", ()))
-    if len(files) > 1100:
-        files = files[:1100] + "…"
     await present(
         execution,
         row,
-        f"Publish the reviewed change to {preview['repository']} (ID {preview['repository_id']})?\n"
-        f"Working branch: {preview['branch']}\nExpected head: {expected}\n"
-        f"Reviewed commit: {preview['commit']}\n"
-        f"Changed files: {files}\n"
-        "Verify privileged CI is disabled before accepting. "
-        "Accept here, send /accept, or say “I approve” within five minutes.",
+        f"Publish these changes to {preview['repository']} on {preview['branch']}?\n"
+        "Verify privileged CI is disabled before accepting.",
+        patch=preview["patch"],
     )
 
 
@@ -214,22 +225,44 @@ def creation_report(result):
     repository = result.get("repository")
     match result["status"]:
         case "created":
-            return f"Created {repository} (repository ID {result['repository_id']}). GitHub App access verified."
+            return f"I created {repository} on GitHub, boss."
         case "selection_required":
             return (
-                f"Created {repository} (repository ID {result['repository_id']}). "
-                "Select it in the GitHub App installation, then check /project repository-created "
-                f"{repository.split('/')[-1]} before editing."
+                f"I created {repository}, boss, but I couldn’t finish setting it up for edits. "
+                f"Say ‘finish setting up {repository.split('/')[-1]}’ to try again."
             )
         case "rejected":
-            return f"GitHub refused to create {repository}. An existing repository cannot be adopted."
+            return f"GitHub declined the request to create {repository}."
         case "uncertain":
-            return f"Creation of {repository} is unconfirmed. Check /project repository-created {repository.split('/')[-1]}."
+            return f"I couldn’t confirm that GitHub created {repository}."
         case _:
-            return "No repository creation receipt."
+            return "I couldn’t find a confirmed creation request for that repository."
+
+
+async def retry_creation_access(result):
+    if result["status"] != "selection_required":
+        return result
+    name = result["repository"].split("/")[-1]
+    for delay in (1, 2):
+        await asyncio.sleep(delay)
+        try:
+            async with asyncio.timeout(5):
+                current = await asyncio.to_thread(
+                    publication_service.call, {"kind": "creation-status", "name": name}
+                )
+        except (OSError, ValueError):
+            continue
+        if (
+            current.get("repository_id") == result["repository_id"]
+            and current["status"] == "created"
+        ):
+            return current
+    return result
 
 
 def decision(text):
+    if qualified_response(text):
+        return "revision_requested", None
     parts = text.split()
     command = parts[0].split("@")[0]
     if command == "/accept":
@@ -294,15 +327,16 @@ def applicable(queue, bot, update, message, identifier, *, reply_to=None):
     ]
 
 
-def consume(queue, row, action, update):
+def consume(queue, row, action, update, *, condition=None):
     with queue.transaction():
         return (
             queue.db.execute(
                 """
-            UPDATE OR IGNORE repository_prompts SET decision=?, decision_update=?
+                UPDATE OR IGNORE repository_prompts SET decision=?, decision_update=?,
+                payload=CASE WHEN ? IS NULL THEN payload ELSE json_set(payload,'$.condition',?) END
             WHERE id=? AND decision IS NULL AND expires>?
             """,
-                (action, update, row["id"], queue.now()),
+                (action, update, condition, condition, row["id"], queue.now()),
             ).rowcount
             == 1
         )
@@ -320,7 +354,9 @@ async def handle(execution, payload, session_key):
     target = creation_request(text) if creation_enabled else None
     status = (
         re.fullmatch(
-            r"/project(?:@\w+)? repository-created ([a-zA-Z0-9._-]{1,100})", text
+            r"(?:/project(?:@\w+)? repository-created|finish setting up) ([a-zA-Z0-9._-]{1,100}?)[.!?]?",
+            text,
+            re.IGNORECASE,
         )
         if creation_enabled
         else None
@@ -338,6 +374,21 @@ async def handle(execution, payload, session_key):
         reply = None
     if reply is None:
         rows = applicable(queue, bot, uid, message, identifier) if action else []
+    if any(row["kind"] == "note" for row in rows):
+        notes = {}
+        if execution.mutation_target is not None:
+            notes = {
+                note["proposal_id"]: note["approval_digest"]
+                for note in mutations.pending_previews(
+                    *execution.mutation_target, queue.owner_id, bot
+                )
+            }
+        eligible = []
+        for row in rows:
+            data = json.loads(row["payload"])
+            if row["kind"] != "note" or notes.get(data["proposal"]) == data["digest"]:
+                eligible.append(row)
+        rows = eligible
     changed_branch = (
         requested_branch(text)
         if execution.mutation_target is not None
@@ -348,7 +399,14 @@ async def handle(execution, payload, session_key):
     if reply:
         changed_branch = None
     if not (
-        target or status or rows or changed_branch or command == "/accept" or reply
+        target
+        or status
+        or rows
+        or changed_branch
+        or command == "/accept"
+        or reply
+        or action
+        and not text.startswith("/")
     ):
         return False
 
@@ -393,9 +451,11 @@ async def handle(execution, payload, session_key):
         elif status:
             try:
                 result = creation_report(
-                    await asyncio.to_thread(
-                        publication_service.call,
-                        {"kind": "creation-status", "name": status[1]},
+                    await retry_creation_access(
+                        await asyncio.to_thread(
+                            publication_service.call,
+                            {"kind": "creation-status", "name": status[1]},
+                        )
                     )
                 )
             except (OSError, ValueError) as error:
@@ -407,27 +467,36 @@ async def handle(execution, payload, session_key):
         elif not rows:
             result = "No applicable repository approval. Request a fresh preview."
         else:
-            notes = (
-                mutations.pending_previews(*execution.mutation_target, owner, bot)
-                if not identifier
-                and not reply
-                and execution.mutation_target is not None
-                else []
-            )
-            if len(rows) + len(notes) > 1:
-                names = [note["path"] for note in notes]
-                names.extend(
+            if len(rows) > 1:
+                names = [
                     json.loads(row["payload"]).get("name", "reviewed code change")
                     for row in rows
-                )
+                ]
                 await send(
                     chat_id=owner,
                     text="Which proposal do you mean? " + ", ".join(names) + ".",
                 )
                 return True
             row = rows[0]
-            if not consume(queue, row, action, uid):
+            condition = (
+                (reply["response"] if reply else text)
+                if action == "revision_requested"
+                else None
+            )
+            if not consume(queue, row, action, uid, condition=condition):
                 result = "Repository approval expired or was already used."
+            elif row["kind"] == "note":
+                note = json.loads(row["payload"])
+                if condition is not None:
+                    return f"/revise {note['proposal']} {condition}"
+                revision = note["digest"][:16]
+                if action == "a":
+                    return f"/apply {note['proposal']} writers-paused {revision}"
+                return f"/cancel {note['proposal']} {revision}"
+            elif condition is not None:
+                result = (
+                    "I’ve closed this revision. A fresh preview needs your approval."
+                )
             elif action == "r":
                 result = "Repository action declined."
             elif row["kind"] != "push" and not creation_enabled:
@@ -471,10 +540,13 @@ async def handle(execution, payload, session_key):
                         )
                     else:
                         result = creation_report(
-                            await asyncio.to_thread(
-                                publication_service.call,
-                                {"kind": "create", "identifier": row["id"]} | approved,
-                                guard=still_confirmed,
+                            await retry_creation_access(
+                                await asyncio.to_thread(
+                                    publication_service.call,
+                                    {"kind": "create", "identifier": row["id"]}
+                                    | approved,
+                                    guard=still_confirmed,
+                                )
                             )
                         )
                 except (OSError, ValueError) as error:

@@ -1,7 +1,6 @@
 """Authenticated owner adapter for reviewed repository publication."""
 
 import hashlib
-import json
 import os
 import re
 import time
@@ -100,7 +99,7 @@ def reviewed(home, records, attempt, owner, bot, repository, *, files=False):
         == (report["changed"], report["patch"], report["candidate"]),
         "Reviewed workspace bytes differ from verified evidence.",
     )
-    return binding, {name: after[name] for name in changed}
+    return binding, {name: after[name] for name in changed}, patch
 
 
 def confirmed_request(home, vault, text, owner, bot):
@@ -137,7 +136,7 @@ def prepare_push(home, attempt, branch, owner, bot, request):
     repository = os.environ.get("EMURU_PUBLICATION_REPOSITORY")
     require(repository, "GitHub App publication is disabled.")
     with transaction(home) as (records, _):
-        binding, changes = reviewed(
+        binding, changes, patch = reviewed(
             home, records, attempt, owner, bot, repository, files=True
         )
     return call(
@@ -148,7 +147,7 @@ def prepare_push(home, attempt, branch, owner, bot, request):
             "changes": changes,
             "request": request,
         }
-    )
+    ) | {"patch": patch}
 
 
 def approve_push(home, identifier, owner, bot, request, guard):
@@ -158,7 +157,7 @@ def approve_push(home, identifier, owner, bot, request, guard):
         {"kind": "lookup", "identifier": identifier, "owner": owner, "bot": bot}
     )
     with transaction(home) as (records, _):
-        binding, changes = reviewed(
+        binding, changes, _ = reviewed(
             home, records, preview["attempt"], owner, bot, repository, files=True
         )
         require(
@@ -187,7 +186,10 @@ def command(home, vault, text, owner, bot):
     action = fields[1]
     lookup = {"owner": owner, "bot": bot}
     if action == "publish-status" and len(fields) == 3 and not rest:
-        return render(call({"kind": "status", "identifier": fields[2]} | lookup))
+        return render(
+            call({"kind": "status", "identifier": fields[2]} | lookup),
+            confirmation=False,
+        )
     if action == "publish-approve" and len(fields) == 4 and not rest:
         require(
             fields[3] == "ci-disabled",
@@ -210,38 +212,21 @@ def command(home, vault, text, owner, bot):
     )
 
 
-def render(result):
-    details = {
-        key: result[key]
-        for key in (
-            "status",
-            "operation",
-            "repository",
-            "repository_id",
-            "actor",
-            "branch",
-            "commit",
-            "evidence",
-        )
-    }
-    if result["operation"] == "push":
-        details["expected"] = result["expected"]
-        if "default" in result:
-            details["default"] = result["default"]
-    else:
-        details.update({key: result[key] for key in ("base", "title", "body")})
-    if result["receipt"]:
-        details["receipt"] = result["receipt"]
-    for key in ("base_commit", "http", "recovery_of", "recovery_claim"):
-        if result.get(key) is not None:
-            details[key] = result[key]
-    details["id"] = result["id"]
-    message = json.dumps(details, ensure_ascii=False, indent=2)
-    if result["status"] == "preview" and result["operation"] == "push":
-        message += (
-            f"\nAfter verifying privileged CI is disabled, send within five minutes:\n"
-            f"/project publish-approve {result['id']} ci-disabled"
-        )
-    elif result["status"] == "uncertain" and result["operation"] == "push":
-        message += f"\nRemote result unconfirmed. Check /project publish-status {result['id']}."
-    return message
+def render(result, *, confirmation=True):
+    target = f"{result['repository']} on {result['branch']}"
+    if result["status"] == "published":
+        receipt = result.get("receipt") or {}
+        commit = receipt.get("commit", "")
+        repository = result["repository"]
+        if (
+            commit == result.get("commit")
+            and re.fullmatch(r"[a-f0-9]{40}", commit)
+            and re.fullmatch(r"[\w.-]+/[\w.-]+", repository, re.ASCII)
+        ):
+            url = f"https://github.com/{repository}/commit/{commit}"
+            if confirmation:
+                return f"I applied the accepted diff to the repository, boss! You can check out the changes here: {url}"
+            return f"The changes are published to {target}. {url}"
+    if result["status"] == "preview":
+        return f"The proposal for {target} is waiting for approval."
+    return f"I couldn’t confirm publication to {target}. I’ll pause further writes while the result is uncertain."

@@ -106,7 +106,9 @@ def test_single_proposal_message_revision_and_decisions(boundary, tmp_path, deci
                 {"callback_query_id": payload["callback_query"]["id"]},
             )
         else:
-            b.queue.stage(7, [payload], "emuru")
+            payload["message"]["message_id"] += 1000
+            b.bot.batch = [b.Update(payload)]
+            await b.bot.get_updates()
         assert await b.bridge.once()
         assert (
             b.queue.db.execute(
@@ -125,13 +127,14 @@ def test_single_proposal_message_revision_and_decisions(boundary, tmp_path, deci
             for endpoint, data in b.network
             if endpoint in {"sendMessage", "sendDocument"}
         ]
-        assert len(messages) == 1
-        card = messages[0].get("text", messages[0].get("caption"))
+        message = messages[-1]
+        card = message.get("text", message.get("caption"))
         assert (
-            "# Original" in card or b"# Original" in messages[0]["document"]
+            "# Original" in card or b"# Original" in message["document"]
         ) and "Apply these exact changes?" in card
-        buttons = messages[0]["reply_markup"]["inline_keyboard"][0]
-        assert [button["text"] for button in buttons] == ["Accept", "Reject"]
+        buttons = message["reply_markup"]["inline_keyboard"][0]
+        assert [button["text"] for button in buttons] == ["Accept", "Decline"]
+        first_delivery = b.bot.proposal_message_id
         assert all(len(button["callback_data"].encode()) <= 64 for button in buttons)
         if decision == "expire":
             import time
@@ -156,20 +159,21 @@ def test_single_proposal_message_revision_and_decisions(boundary, tmp_path, deci
         assert revised["proposal_id"] == first["proposal_id"]
         assert revised["approval_digest"] != first["approval_digest"]
         assert b.network[-1][1]["text"].count("# Revised") == 1
-        await request(
-            callback_update(4, first["proposal_id"], first["approval_digest"][:16])
-        )
-        assert "Proposal changed" in b.network[-1][1]["text"]
+        revised_buttons = b.network[-1][1]["reply_markup"]["inline_keyboard"][0]
+        stale_button = callback_update(4, "", "")
+        stale_button["callback_query"]["data"] = buttons[0]["callback_data"]
+        await request(stale_button)
+        assert "No applicable" in b.network[-1][1]["text"]
         assert not (vault / first["path"]).exists()
         stale = raw(5, "I accept")
         stale["message"]["reply_to_message"] = {
-            "message_id": 500,
+            "message_id": first_delivery,
             "chat": {"id": 42, "type": "private"},
             "from": {"id": 7, "is_bot": True},
             "text": card,
         }
         await request(stale)
-        assert "Proposal changed" in b.network[-1][1]["text"]
+        assert "No applicable" in b.network[-1][1]["text"]
         assert not (vault / first["path"]).exists()
         if decision.startswith("button"):
             payload = callback_update(
@@ -178,6 +182,11 @@ def test_single_proposal_message_revision_and_decisions(boundary, tmp_path, deci
                 revised["approval_digest"][:16],
                 "a" if decision.endswith("accept") else "r",
             )
+            payload["callback_query"]["message"]["message_id"] = (
+                b.bot.proposal_message_id
+            )
+            index = 0 if decision.endswith("accept") else 1
+            payload["callback_query"]["data"] = revised_buttons[index]["callback_data"]
         else:
             payload = raw(
                 6,
@@ -202,7 +211,7 @@ def test_single_proposal_message_revision_and_decisions(boundary, tmp_path, deci
             assert not (vault / revised["path"]).exists()
             assert (
                 b.network[-1][1]["text"]
-                == f"Proposal {revised['proposal_id']} cancelled."
+                == f"I declined the proposal for {revised['path']}."
             )
         assert b.queue.stage(7, [payload], "emuru") == ["completed"]
         assert not await b.bridge.once()
@@ -1987,7 +1996,7 @@ def test_repository_status_delivers_exact_patch_privately(
     b.queue.stage(7, [raw(1, command, owner_id=99), raw(2, command)], "emuru")
     asyncio.run(b.bridge.once())
     assert b.queue.stage(7, [raw(2, command)], "emuru") == ["completed"]
-    assert repository_intent.notice_state(home, attempt) == "delivered"
+    assert repository_intent.notice_state(home, attempt) == "pending"
     messages = [data for endpoint, data in b.network if endpoint == "sendMessage"]
     documents = [data for endpoint, data in b.network if endpoint == "sendDocument"]
     assert all(data["chat_id"] == 42 for data in messages + documents)
@@ -2012,6 +2021,42 @@ def test_repository_status_delivers_exact_patch_privately(
         assert content.encode() == patch.encode()
         assert not documents
     assert all(len(data["text"].encode("utf-16-le")) <= 8192 for data in messages)
+
+
+@pytest.mark.parametrize("size", [4096, 4097, "4080-character patch"])
+def test_complete_patch_preview_uses_one_message(boundary, size):
+    from emuru.telegram.patch_preview import send_patch
+
+    b = boundary
+    prompt = "Review Lantern.md? Accept or decline."
+    prefix = prompt + "\n\n"
+    literal = "+😀 `example`\n+"
+    length = 4080 if isinstance(size, str) else size - len(prefix)
+    patch = literal + "x" * (length - len(literal))
+    markup = {"inline_keyboard": [[{"text": "Accept", "callback_data": "accept"}]]}
+
+    async def check():
+        with b.execution._turn_scope(1, notice=True):
+            await send_patch(b.bot, 42, prompt, patch, markup)
+
+    asyncio.run(check())
+    ((endpoint, message),) = b.network
+    assert message["reply_markup"] == markup
+    if size == 4096:
+        assert endpoint == "sendMessage"
+        assert message["text"] == prefix + patch
+        entity = message["entities"][0]
+        assert entity["type"] == "pre"
+        assert (
+            message["text"]
+            .encode("utf-16-le")[entity["offset"] * 2 :]
+            .decode("utf-16-le")
+            == patch
+        )
+    else:
+        assert endpoint == "sendDocument"
+        assert message["caption"] == prompt
+        assert message["document"] == patch.encode("utf-8")
 
 
 def test_repository_patch_guard_checks_effective_recipient(boundary):
@@ -2084,8 +2129,10 @@ def test_conversational_repository_preview_requires_separate_clean_owner_approva
         await request(raw(5, "/accept", owner_id=77))
         assert calls == []
 
-        def reply(mid):
-            payload = raw(6 if mid != 500 else 7, "I approve")
+        delivery = b.bot.proposal_message_id
+
+        def reply(uid, mid):
+            payload = raw(uid, "I approve")
             payload["message"]["reply_to_message"] = {
                 "message_id": mid,
                 "chat": {"id": 42, "type": "private"},
@@ -2095,12 +2142,13 @@ def test_conversational_repository_preview_requires_separate_clean_owner_approva
             return payload
 
         if approval == "reply":
-            await request(reply(499))
+            await request(reply(6, 499))
             assert calls == []
-            accepted = reply(500)
+            accepted = reply(7, delivery)
         elif approval == "button":
             accepted = callback_update(6, "", "")
             accepted["callback_query"]["data"] = button
+            accepted["callback_query"]["message"]["message_id"] = delivery
         elif approval == "expired":
             b.queue.clock = lambda: 100301
             accepted = raw(6, "/accept", date=100301)
@@ -2119,7 +2167,8 @@ def test_conversational_repository_preview_requires_separate_clean_owner_approva
             "identifier": button.split(":")[-1],
         }
         assert any(
-            "repository ID 1234" in data.get("text", "") for _, data in b.network
+            data.get("text") == "I created Galaxerr/Lantern on GitHub, boss."
+            for _, data in b.network
         )
 
     asyncio.run(asyncio.wait_for(check(), 5))
@@ -2238,7 +2287,9 @@ def test_repository_offer_follows_only_a_saved_new_project_note(
     asyncio.run(asyncio.wait_for(check(), 10))
 
 
-@pytest.mark.parametrize("acceptance", ["button", "/accept", "I approve"])
+@pytest.mark.parametrize(
+    "acceptance", ["button", "/accept", "I approve", "mixed button"]
+)
 def test_reviewed_working_branch_preview_and_exact_owner_approval(
     boundary, tmp_path, monkeypatch, acceptance
 ):
@@ -2248,6 +2299,7 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
     from emuru.projects import publication_owner
     from emuru.projects.coder import coder_intent as repository_intent
     from emuru.projects.repository_publication import requested_branch
+    from emuru.vault import mutations
 
     b = boundary
     home = tmp_path / "profile"
@@ -2255,6 +2307,9 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
     vault = create_vault(tmp_path)
     b.execution.mutation_target = (home, vault)
     monkeypatch.setenv("EMURU_PUBLICATION_REPOSITORY", "lantern")
+    policy = home / "mutation-policy.json"
+    policy.write_text('{"enabled":false,"roots":["10_Projects"]}')
+    policy.chmod(0o600)
     attempt, evidence, commit = "a" * 32, "b" * 64, "c" * 40
     first, final = "d" * 64, "e" * 64
     goal = "Improve the help text in Lantern on working branch docs/first."
@@ -2289,6 +2344,7 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
             "id": first if branch_arg == "docs/first" else final,
             "actor": "fixture",
             "receipt": None,
+            "patch": report["patch"],
         }
 
     approvals = []
@@ -2316,11 +2372,16 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
 
     async def check():
         await request(raw(2, f"/project repository-status {attempt}"))
-        initial = b.network[-1][1]
-        assert "docs/first" in initial["text"]
         assert any(
             "Verified unified diff" in data.get("text", "") for _, data in b.network
         )
+        assert not any(data.get("reply_markup") for _, data in b.network)
+        with b.execution._turn_scope(2, notice=True):
+            await b.execution._present_repository_report(
+                b.bot, report, offer_publication=True
+            )
+        initial = b.network[-1][1]
+        assert "docs/first" in initial["text"]
         stale = callback_update(4, "", "")
         stale["callback_query"]["data"] = initial["reply_markup"]["inline_keyboard"][0][
             0
@@ -2333,27 +2394,46 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
             for value in (
                 "Galaxerr/lantern",
                 "docs/revised",
-                commit,
-                "f" * 40,
                 "README.md",
             )
         )
         await request(stale)
         assert approvals == []
 
-        if acceptance == "button":
-            accepted = callback_update(5, "", "")
+        code_delivery = b.bot.proposal_message_id
+        approval_update = 5
+        if acceptance == "mixed button":
+            identity, _ = mutations.begin_request(home, vault, 42, 7, 4, "write note")
+            note = mutations.propose_note(
+                home,
+                vault,
+                "10_Projects/release.md",
+                content="# Release",
+                authenticated_id=identity,
+            )
+            with b.execution._turn_scope(4, notice=True):
+                await b.execution._present_previews([note])
+            await request(raw(5, "I approve"))
+            question = b.network[-1][1]["text"]
+            assert "10_Projects/release.md" in question and "docs/revised" in question
+            assert not approvals
+            assert not (vault / note["path"]).exists()
+            approval_update = 6
+        if acceptance.endswith("button"):
+            accepted = callback_update(approval_update, "", "")
+            accepted["callback_query"]["message"]["message_id"] = code_delivery
             accepted["callback_query"]["data"] = preview["reply_markup"][
                 "inline_keyboard"
             ][0][0]["callback_data"]
         else:
-            accepted = raw(5, acceptance)
+            accepted = raw(approval_update, acceptance)
         await request(accepted)
         await request(accepted)
-        assert approvals == ["telegram-approval:7:5"]
-        assert any(
-            "published" in data.get("text", "") and commit in data["text"]
-            for _, data in b.network
+        assert approvals == [f"telegram-approval:7:{approval_update}"]
+        success = (
+            "I applied the accepted diff to the repository, boss! You can check out the changes here: "
+            f"https://github.com/Galaxerr/lantern/commit/{commit}"
         )
+        assert [data.get("text") for _, data in b.network].count(success) == 1
 
     asyncio.run(asyncio.wait_for(check(), 10))

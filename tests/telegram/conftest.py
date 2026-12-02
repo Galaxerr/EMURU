@@ -65,6 +65,14 @@ def boundary(tmp_path, policy, runtime, monkeypatch):
 
         def __init__(self):
             self.poll_offsets = []
+            self.proposal_message_id = 499
+
+        def proposal_receipt(self, markup, result):
+            buttons = (markup or {}).get("inline_keyboard", [])
+            if buttons and buttons[0][0]["callback_data"].startswith("emuru:repo:"):
+                self.proposal_message_id += 1
+                return NS(message_id=self.proposal_message_id)
+            return result
 
         async def get_updates(self, *args, **kwargs):
             self.poll_offsets.append(kwargs.get("offset"))
@@ -90,16 +98,14 @@ def boundary(tmp_path, policy, runtime, monkeypatch):
                 {"chat_id": chat_id, "text": text, **kwargs},
                 api_kwargs=api_kwargs,
             )
-            buttons = (kwargs.get("reply_markup") or {}).get("inline_keyboard", [])
-            if buttons and buttons[0][0]["callback_data"].startswith("emuru:repo:"):
-                return NS(message_id=500)
-            return result
+            return self.proposal_receipt(kwargs.get("reply_markup"), result)
 
         async def send_document(self, chat_id, document, **kwargs):
-            return await self._post(
+            result = await self._post(
                 "sendDocument",
                 {"chat_id": chat_id, "document": document.getvalue(), **kwargs},
             )
+            return self.proposal_receipt(kwargs.get("reply_markup"), result)
 
     class Updater:
         async def start_polling(self, **kwargs):

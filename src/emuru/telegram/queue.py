@@ -501,6 +501,8 @@ def admit_update(update, owner_id, settings, now, bot_username="", bot_id=None):
             r"EMURU approval: ([0-9a-f]{32})",
             reply_text.split("\n", 1)[0],
         )
+        if reply_text.startswith("EMURU approval:") and header is None:
+            return None
         author, reply_chat = reply.get("from", {}), reply.get("chat", {})
         if (
             header
@@ -796,6 +798,17 @@ class TelegramQueue:
                     raw, self.owner_id, self.settings, now, bot_username, bot
                 )
                 if payload is None:
+                    states.append(None)
+                    continue
+                if receive and (
+                    "callback_query" in raw
+                    and payload["message"]["text"].startswith(("/apply ", "/cancel "))
+                    or isinstance(raw.get("message", {}).get("reply_to_message"), dict)
+                    and not raw["message"]["text"].lstrip().startswith("/")
+                    and payload["message"]["text"].startswith(
+                        ("/apply ", "/cancel ", "/revise ")
+                    )
+                ):
                     states.append(None)
                     continue
                 existing = self.db.execute(
