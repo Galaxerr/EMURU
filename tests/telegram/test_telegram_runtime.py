@@ -2029,7 +2029,7 @@ def test_repository_patch_guard_checks_effective_recipient(boundary):
 
 
 @pytest.mark.parametrize(
-    "approval", ["button", "/accept", "I approve", "decline", "expired"]
+    "approval", ["button", "reply", "/accept", "I approve", "decline", "expired"]
 )
 def test_conversational_repository_preview_requires_separate_clean_owner_approval(
     boundary, monkeypatch, approval
@@ -2084,7 +2084,21 @@ def test_conversational_repository_preview_requires_separate_clean_owner_approva
         await request(raw(5, "/accept", owner_id=77))
         assert calls == []
 
-        if approval == "button":
+        def reply(mid):
+            payload = raw(6 if mid != 500 else 7, "I approve")
+            payload["message"]["reply_to_message"] = {
+                "message_id": mid,
+                "chat": {"id": 42, "type": "private"},
+                "from": {"id": 7, "is_bot": True},
+                "text": preview["text"],
+            }
+            return payload
+
+        if approval == "reply":
+            await request(reply(499))
+            assert calls == []
+            accepted = reply(500)
+        elif approval == "button":
             accepted = callback_update(6, "", "")
             accepted["callback_query"]["data"] = button
         elif approval == "expired":

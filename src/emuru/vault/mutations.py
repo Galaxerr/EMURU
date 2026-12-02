@@ -447,6 +447,9 @@ def journal(home: Path, *, capture_upgrade=False):
                         request_id TEXT PRIMARY KEY REFERENCES owner_requests(id),
                         proposal_id TEXT NOT NULL REFERENCES proposals(id),
                         approval_digest TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS revision_conditions (
+                        request_id TEXT PRIMARY KEY REFERENCES revision_requests(request_id),
+                        condition TEXT NOT NULL);
                 """)
                 connection.execute(
                     "INSERT OR IGNORE INTO proposal_lifecycle(proposal_id,created_at) SELECT id,? FROM proposals",
@@ -952,7 +955,11 @@ def pending_previews(home, vault_root, owner, bot):
             """SELECT p.id FROM proposals p JOIN proposal_bindings b ON b.proposal_id=p.id
             JOIN owner_requests r ON r.id=b.request_id
             WHERE r.owner=? AND r.bot=? AND r.vault=? AND p.outcome='proposed'
-            AND NOT EXISTS(SELECT 1 FROM receipts x WHERE x.proposal_id=p.id)""",
+            AND NOT EXISTS(SELECT 1 FROM receipts x WHERE x.proposal_id=p.id)
+            AND NOT EXISTS(
+                SELECT 1 FROM revision_requests x JOIN revision_conditions c USING(request_id)
+                JOIN validated_proposals v ON v.proposal_id=x.proposal_id
+                WHERE x.proposal_id=p.id AND x.approval_digest=v.approval_digest)""",
             (str(owner), str(bot), os.path.abspath(vault_root)),
         ).fetchall()
         return [_preview(db, row[0]) for row in identities]
@@ -977,7 +984,9 @@ def note_owner_activity(home, vault_root, owner, bot, update_id):
         db.commit()
 
 
-def begin_revision(home, vault_root, request_id, preview, owner, bot):
+def begin_revision(
+    home, vault_root, request_id, preview, owner, bot, *, condition=None
+):
     with journal(home) as db:
         db.execute("BEGIN IMMEDIATE")
         identity = preview["proposal_id"]
@@ -1008,6 +1017,13 @@ def begin_revision(home, vault_root, request_id, preview, owner, bot):
             "INSERT INTO revision_requests VALUES(?,?,?)",
             (request_id, identity, current["approval_digest"]),
         )
+        if condition is not None:
+            db.execute(
+                "INSERT INTO revision_conditions VALUES(?,?)", (request_id, condition)
+            )
+            db.execute(
+                "DELETE FROM preview_deliveries WHERE proposal_id=?", (identity,)
+            )
         db.execute(
             "UPDATE proposal_lifecycle SET interacted=1 WHERE proposal_id=?",
             (identity,),
@@ -1027,8 +1043,15 @@ def _check_owner(db, identity, vault_root, owner, bot):
 
 def record_preview(home, identity, digest, *, complete=False):
     with journal(home) as db:
+        db.execute("BEGIN IMMEDIATE")
         if _preview(db, identity)["approval_digest"] != digest:
             raise ValueError("Preview approval digest changed.")
+        if db.execute(
+            """SELECT 1 FROM revision_requests JOIN revision_conditions USING(request_id)
+            WHERE proposal_id=? AND approval_digest=?""",
+            (identity, digest),
+        ).fetchone():
+            raise ValueError("This draft needs revision before it can be approved.")
         db.execute(
             "INSERT OR REPLACE INTO preview_deliveries VALUES(?,?,?)",
             (identity, digest, int(complete)),

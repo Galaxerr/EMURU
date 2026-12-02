@@ -598,6 +598,7 @@ class NativeTelegram:
             handle,
             offer_saved_project,
             project_note_name,
+            qualified_response,
         )
 
         if await handle(self, payload, session_key):
@@ -930,7 +931,15 @@ class NativeTelegram:
                     + fields[2]
                     + "\nFor edits, search/open current sources and call vault_propose for the revised preview. The transport preserves its ID. Otherwise answer the owner's question. No application is authorized."
                 )
-                mutations.begin_revision(home, vault, identity, revision, owner, bot)
+                mutations.begin_revision(
+                    home,
+                    vault,
+                    identity,
+                    revision,
+                    owner,
+                    bot,
+                    condition=fields[2] if qualified_response(fields[2]) else None,
+                )
                 payload = {
                     **payload,
                     "message": {

@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from emuru.projects import github_app, publication_owner, publication_service
 from emuru.projects.repository_publication import ZERO, requested_branch
-from emuru.telegram.queue import confirmed_repository_claim
+from emuru.telegram.queue import approval_reply, confirmed_repository_claim
 from emuru.vault import mutations
 
 TTL = 300
@@ -248,6 +248,17 @@ def decision(text):
     return response, None
 
 
+def qualified_response(text):
+    return (
+        re.match(
+            r"(?i)^(?:yes|ok(?:ay)?|(?:i )?(?:accept|approve))(?:[, ]+)"
+            r"(?:but|(?:only )?if|provided(?: that)?)\b",
+            text.strip(),
+        )
+        is not None
+    )
+
+
 def mutations_response(text):
     from emuru.telegram.queue import proposal_response
 
@@ -262,7 +273,7 @@ def mutations_response(text):
     return None
 
 
-def applicable(queue, bot, update, message, identifier):
+def applicable(queue, bot, update, message, identifier, *, reply_to=None):
     rows = queue.db.execute(
         """
         SELECT * FROM repository_prompts WHERE owner=? AND bot=? AND decision IS NULL
@@ -274,7 +285,9 @@ def applicable(queue, bot, update, message, identifier):
         row
         for row in rows
         if (
-            row["id"] == identifier and row["delivery"] == message["message_id"]
+            row["delivery"] == reply_to
+            if reply_to is not None
+            else row["id"] == identifier and row["delivery"] == message["message_id"]
             if identifier
             else row["delivery"] < message["message_id"]
         )
@@ -300,6 +313,7 @@ async def handle(execution, payload, session_key):
     bot = execution.identity()[0]
     uid, message = payload["update_id"], payload["message"]
     text = message["text"]
+    reply = queue.approval_reply(bot, uid)
     creation_enabled = os.environ.get("EMURU_REPOSITORY_CREATION") == "1"
     action, identifier = decision(text)
     command = text.split()[0].split("@")[0]
@@ -311,7 +325,19 @@ async def handle(execution, payload, session_key):
         if creation_enabled
         else None
     )
-    rows = applicable(queue, bot, uid, message, identifier) if action else []
+    if reply and not text.startswith(("/apply ", "/cancel ", "/revise ")):
+        action, identifier = decision(reply["response"])
+        if action and identifier is None:
+            rows = applicable(
+                queue, bot, uid, message, None, reply_to=reply["delivery"]
+            )
+            target = status = None
+        else:
+            reply = None
+    else:
+        reply = None
+    if reply is None:
+        rows = applicable(queue, bot, uid, message, identifier) if action else []
     changed_branch = (
         requested_branch(text)
         if execution.mutation_target is not None
@@ -319,13 +345,17 @@ async def handle(execution, payload, session_key):
         and re.match(r"(?i)^(?:please\s+)?(?:publish|push)\s+", text)
         else None
     )
-    if not (target or status or rows or changed_branch or command == "/accept"):
+    if reply:
+        changed_branch = None
+    if not (
+        target or status or rows or changed_branch or command == "/accept" or reply
+    ):
         return False
 
     with execution._turn_scope(uid, session_key, notice=True) as turn:
         send = execution._app.bot.send_message
         owner = queue.owner_id
-        if not queue.repository_receipt(bot, uid):
+        if not (reply or queue.repository_receipt(bot, uid)):
             result = "Repository actions require an original message or button from the private owner chat."
         elif target:
             await preview_creation(execution, bot, uid, target)
@@ -376,13 +406,25 @@ async def handle(execution, payload, session_key):
                 )
         elif not rows:
             result = "No applicable repository approval. Request a fresh preview."
-        elif len(rows) > 1 or (
-            not identifier
-            and execution.mutation_target is not None
-            and mutations.pending_previews(*execution.mutation_target, owner, bot)
-        ):
-            result = "Several approvals are pending. Use the button on the proposal you mean."
         else:
+            notes = (
+                mutations.pending_previews(*execution.mutation_target, owner, bot)
+                if not identifier
+                and not reply
+                and execution.mutation_target is not None
+                else []
+            )
+            if len(rows) + len(notes) > 1:
+                names = [note["path"] for note in notes]
+                names.extend(
+                    json.loads(row["payload"]).get("name", "reviewed code change")
+                    for row in rows
+                )
+                await send(
+                    chat_id=owner,
+                    text="Which proposal do you mean? " + ", ".join(names) + ".",
+                )
+                return True
             row = rows[0]
             if not consume(queue, row, action, uid):
                 result = "Repository approval expired or was already used."
@@ -400,7 +442,11 @@ async def handle(execution, payload, session_key):
                         if (
                             not turn.open
                             or queue.now() >= row["expires"]
-                            or not confirmed_repository_claim(db, bot, uid, owner)
+                            or not (
+                                approval_reply(db, bot, uid, owner)
+                                if reply
+                                else confirmed_repository_claim(db, bot, uid, owner)
+                            )
                         ):
                             raise ValueError("Repository approval is no longer active.")
 

@@ -99,6 +99,43 @@ def confirmed_repository_claim(db, bot, update, owner):
     ).fetchone()
 
 
+def approval_reply(db, bot, update, owner):
+    return db.execute(
+        "SELECT delivery,response FROM approval_replies JOIN updates USING(sequence) "
+        "WHERE bot_id=? AND update_id=? AND user_id=? AND chat_id=? AND state='started'",
+        (bot, update, owner, owner),
+    ).fetchone()
+
+
+def reply_delivery(message, owner, bot):
+    reply = message.get("reply_to_message")
+    if (
+        not isinstance(reply, dict)
+        or message.get("forward_origin")
+        or reply.get("forward_origin")
+    ):
+        return None
+    author, chat, delivery = (
+        reply.get("from"),
+        reply.get("chat"),
+        reply.get("message_id"),
+    )
+    if (
+        isinstance(author, dict)
+        and type(author.get("id")) is int
+        and author["id"] == bot
+        and author.get("is_bot") is True
+        and isinstance(chat, dict)
+        and type(chat.get("id")) is int
+        and chat["id"] == owner
+        and chat.get("type") == "private"
+        and type(delivery) is int
+        and delivery > 0
+    ):
+        return delivery
+    return None
+
+
 def project_control(text):
     fields = text.split()
     return (
@@ -496,7 +533,11 @@ def admit_update(update, owner_id, settings, now, bot_username="", bot_id=None):
             if len(text) > settings["max_input_chars"]:
                 return None
     if (
-        (reply is not None or msg.get("forward_origin"))
+        (
+            msg.get("forward_origin")
+            or reply is not None
+            and reply_delivery(msg, owner_id, bot_id) is None
+        )
         and not text.startswith("/")
         and proposal_response("", "", text).startswith(("/apply", "/cancel"))
     ):
@@ -651,6 +692,12 @@ class TelegramQueue:
                         UNIQUE (owner, bot, source), UNIQUE (owner, bot, decision_update)
                     )
                 """)
+                self.db.execute("""
+                    CREATE TABLE IF NOT EXISTS approval_replies (
+                        sequence INTEGER PRIMARY KEY, delivery INTEGER NOT NULL,
+                        response TEXT NOT NULL
+                    )
+                """)
                 self.db.execute(
                     "CREATE INDEX IF NOT EXISTS pending_updates ON updates(bot_id,state,sequence)"
                 )
@@ -701,6 +748,9 @@ class TelegramQueue:
         )
         self.db.execute(
             "DELETE FROM repository_origins WHERE sequence NOT IN (SELECT sequence FROM updates)"
+        )
+        self.db.execute(
+            "DELETE FROM approval_replies WHERE sequence NOT IN (SELECT sequence FROM updates)"
         )
 
     def stage(self, bot, updates, bot_username="", *, receive=False):
@@ -779,6 +829,12 @@ class TelegramQueue:
                     ),
                 ).lastrowid
                 fields = msg["text"].split(maxsplit=2)
+                source = raw.get("message", {})
+                if receive and (delivery := reply_delivery(source, self.owner_id, bot)):
+                    self.db.execute(
+                        "INSERT INTO approval_replies VALUES (?,?,?)",
+                        (sequence, delivery, source["text"]),
+                    )
                 confirms_repository = (
                     (project_control(msg["text"]) and fields[1] == REPOSITORY_CONFIRM)
                     or (
@@ -833,6 +889,9 @@ class TelegramQueue:
         return (
             confirmed_repository_claim(self.db, bot, update, self.owner_id) is not None
         )
+
+    def approval_reply(self, bot, update):
+        return approval_reply(self.db, bot, update, self.owner_id)
 
     def finish_receipt(self, sequence, *, delivered, proceed=True):
         if delivered and proceed:
