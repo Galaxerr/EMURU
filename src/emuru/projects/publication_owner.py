@@ -6,6 +6,7 @@ import re
 import time
 from pathlib import Path
 
+from emuru.projects import repository_setup
 from emuru.projects.coder import coder_authority as authority
 from emuru.projects.coder.coder_journal import (
     NATIVE_ENGINE,
@@ -132,10 +133,33 @@ def confirmed_request(home, vault, text, owner, bot):
     return request
 
 
+def destination(home, records, attempt, owner, bot):
+    grant = reservation(records, attempt)
+    if grant is None:
+        raise PublicationError(
+            "I need a completed reviewed change to prepare publication."
+        )
+    repository = grant["repository"]
+    managed = repository_setup.destination(home, repository, owner, bot)
+    if managed is None:
+        require(
+            repository == os.environ.get("EMURU_PUBLICATION_REPOSITORY"),
+            "GitHub App publication is disabled for this repository.",
+        )
+        return repository, {}
+    policy = authority._active(records, repository)
+    require(
+        policy is not None and policy["request"] == managed["approval"],
+        "The managed repository enrollment is no longer active.",
+    )
+    return repository, {
+        "created": {"name": managed["name"], "repository_id": managed["repository_id"]}
+    }
+
+
 def prepare_push(home, attempt, branch, owner, bot, request):
-    repository = os.environ.get("EMURU_PUBLICATION_REPOSITORY")
-    require(repository, "GitHub App publication is disabled.")
     with transaction(home) as (records, _):
+        repository, target = destination(home, records, attempt, owner, bot)
         binding, changes, patch = reviewed(
             home, records, attempt, owner, bot, repository, files=True
         )
@@ -147,16 +171,21 @@ def prepare_push(home, attempt, branch, owner, bot, request):
             "changes": changes,
             "request": request,
         }
+        | target
     ) | {"patch": patch}
 
 
 def approve_push(home, identifier, owner, bot, request, guard):
-    repository = os.environ.get("EMURU_PUBLICATION_REPOSITORY")
-    require(repository, "GitHub App publication is disabled.")
     preview = call(
         {"kind": "lookup", "identifier": identifier, "owner": owner, "bot": bot}
     )
     with transaction(home) as (records, _):
+        repository, target = destination(home, records, preview["attempt"], owner, bot)
+        if target:
+            require(
+                preview["repository_id"] == target["created"]["repository_id"],
+                "The approved repository identity changed.",
+            )
         binding, changes, _ = reviewed(
             home, records, preview["attempt"], owner, bot, repository, files=True
         )
@@ -178,9 +207,8 @@ def approve_push(home, identifier, owner, bot, request, guard):
 
 
 def revision_plan(home, attempt, owner, bot):
-    repository = os.environ.get("EMURU_PUBLICATION_REPOSITORY")
-    require(repository, "GitHub App publication is disabled.")
     with transaction(home) as (records, _):
+        repository, _ = destination(home, records, attempt, owner, bot)
         reviewed(home, records, attempt, owner, bot, repository)
         grant = reservation(records, attempt)
         original = next(
@@ -197,8 +225,6 @@ def revision_plan(home, attempt, owner, bot):
 
 
 def command(home, vault, text, owner, bot):
-    repository = os.environ.get("EMURU_PUBLICATION_REPOSITORY")
-    require(repository, "GitHub App publication is disabled.")
     request = confirmed_request(home, vault, text, owner, bot)
     first, _, rest = text.partition("\n")
     fields = first.split()

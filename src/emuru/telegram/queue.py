@@ -966,6 +966,20 @@ class TelegramQueue:
                 (int(self.now()),),
             )
             self.db.execute(
+                """UPDATE updates SET state='queued',error_code=NULL
+                WHERE state='started' AND EXISTS (
+                    SELECT 1 FROM repository_prompts p
+                    WHERE p.owner=updates.user_id AND p.owner=updates.chat_id
+                    AND p.bot=updates.bot_id AND p.decision_update=updates.update_id
+                    AND p.kind IN ('note','push') AND p.decision='revision_requested'
+                    AND p.expires>? AND json_type(p.payload,'$.handoff_started') IS NULL
+                ) AND EXISTS (
+                    SELECT 1 FROM turn_effects e WHERE e.sequence=updates.sequence
+                    AND e.tools_started=0
+                )""",
+                (int(self.now()),),
+            )
+            self.db.execute(
                 """UPDATE updates SET state='interrupted',text=NULL,
                 error_code='restart_interrupted',finished_at=? WHERE state='started'""",
                 (int(self.now()),),
@@ -1035,7 +1049,7 @@ class TelegramQueue:
                         (row["sequence"],),
                     )
                 self.db.execute(
-                    "INSERT INTO turn_effects(sequence,tools_started) VALUES(?,0)",
+                    "INSERT OR IGNORE INTO turn_effects(sequence,tools_started) VALUES(?,0)",
                     (row["sequence"],),
                 )
                 return {

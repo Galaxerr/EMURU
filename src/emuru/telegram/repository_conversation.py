@@ -1,12 +1,19 @@
 """Durable owner decisions for repository previews."""
 
 import asyncio
+import hashlib
 import json
 import os
 import re
+import time
 from uuid import uuid4
 
-from emuru.projects import github_app, publication_owner, publication_service
+from emuru.projects import (
+    github_app,
+    publication_owner,
+    publication_service,
+    repository_setup,
+)
 from emuru.projects.repository_publication import (
     requested_branch,
     requested_branches,
@@ -164,14 +171,34 @@ async def present(execution, row, text, *, patch=None):
 
 
 async def preview_creation(execution, bot, update, target):
+    if execution.mutation_target is not None:
+        setup = repository_setup.preset(execution.mutation_target[0])
+        if setup is not None:
+            repository_setup.local_name(target["name"])
+            target = target | {"setup": setup}
     row = prepare(execution.queue, bot, update, "create", target)
+    target = json.loads(row["payload"])
     visibility = "private" if target["private"] else "public"
+    setup_text = ""
+    if setup := target.get("setup"):
+        scope, task = setup["scope"], setup["per_task"]
+        setup_text = (
+            f"Working branch {setup['branch']}. Accepting also sets up reviewed edits.\n"
+            f"Files I may read: {', '.join(scope['read'])}. "
+            f"Files I may edit: {', '.join(scope['write']) or 'none'}. "
+            f"Files I may create: {', '.join(scope['create']) or 'none'}.\n"
+            f"The grant expires {setup['seconds']} seconds after approval. "
+            f"Each run gets {task['seconds']} seconds, {task['model_iterations']} model iterations "
+            f"and {task['checks']} checks, with {setup['total']['runs']} runs total. "
+            "Each later diff needs separate approval.\n"
+        )
     await present(
         execution,
         row,
         f"Create {github_app.OWNER}/{target['name']} on GitHub?\n"
         f"Visibility: {visibility}. GitHub will initialize a README.\n"
-        "Accept here, send /accept, or say “I approve” within five minutes.",
+        + setup_text
+        + "Accept here, send /accept, or say “I approve” within five minutes.",
     )
 
 
@@ -259,10 +286,110 @@ async def retry_creation_access(result):
             continue
         if (
             current.get("repository_id") == result["repository_id"]
+            and current.get("approval") == result.get("approval")
             and current["status"] == "created"
         ):
             return current
     return result
+
+
+def setup_record(queue, bot, name):
+    return queue.db.execute(
+        """SELECT * FROM repository_prompts
+        WHERE owner=? AND bot=? AND kind='create' AND decision='a'
+        AND json_extract(payload,'$.name')=? COLLATE NOCASE
+        AND json_type(payload,'$.setup')='object'
+        ORDER BY source_update LIMIT 1""",
+        (queue.owner_id, bot, name),
+    ).fetchone()
+
+
+async def finish_setup(execution, row, report):
+    async with execution._repository_setup:
+        return await complete_setup(execution, row, report)
+
+
+async def complete_setup(execution, row, report):
+    if (
+        row is None
+        or execution.mutation_target is None
+        or "repository_id" not in report
+    ):
+        return creation_report(await retry_creation_access(report))
+    if report.get("approval") != row["id"]:
+        raise ValueError("This setup approval does not match the confirmed creation.")
+    queue = execution.queue
+    with queue.transaction():
+        payload = json.loads(
+            queue.db.execute(
+                "SELECT payload FROM repository_prompts WHERE id=?", (row["id"],)
+            ).fetchone()[0]
+        )
+        if (
+            payload.get("repository_id", report["repository_id"])
+            != report["repository_id"]
+        ):
+            raise ValueError("The recorded GitHub repository identity changed.")
+        payload["repository_id"] = report["repository_id"]
+        queue.db.execute(
+            "UPDATE repository_prompts SET payload=? WHERE id=?",
+            (json.dumps(payload), row["id"]),
+        )
+    report = await retry_creation_access(report)
+    try:
+        await asyncio.to_thread(
+            repository_setup.complete,
+            execution.mutation_target[0],
+            report,
+            payload,
+            row["id"],
+            queue.owner_id,
+            row["bot"],
+        )
+    except (OSError, ValueError):
+        return creation_report(report | {"status": "selection_required"})
+    return f"{report['repository']} is ready for reviewed edits on {payload['setup']['branch']}, boss."
+
+
+async def resume_setup(execution, bot, name):
+    row = setup_record(execution.queue, bot, name)
+    if row is not None and json.loads(row["payload"]).get("setup_revoked"):
+        return "Edit authority was revoked. The previous setup is closed."
+    report = await asyncio.to_thread(
+        publication_service.call, {"kind": "creation-status", "name": name}
+    )
+    return await finish_setup(execution, row, report)
+
+
+def revoke_setup(execution, row, text, request):
+    from emuru.projects.coder import coder_authority as authority
+    from emuru.projects.supervisor_lifecycle import snapshot
+
+    queue = execution.queue
+    home, _ = execution.mutation_target
+    data = json.loads(row["payload"])
+    repository = repository_setup.local_name(data["name"])
+    policy = authority._active(snapshot(home), repository)
+    if policy is not None:
+        if policy["request"] != row["id"]:
+            raise ValueError("This setup belongs to a different enrollment.")
+        authority._commit(
+            home,
+            {
+                "kind": "repository-revoke",
+                "repository": repository,
+                "policy": policy["generation"],
+                "owner": queue.owner_id,
+                "bot": row["bot"],
+                "request": request,
+                "text_hash": hashlib.sha256(text.encode()).hexdigest(),
+            },
+        )
+    queue.db.execute(
+        "UPDATE repository_prompts SET payload=json_set(payload,'$.setup_revoked',1) WHERE id=?",
+        (row["id"],),
+    )
+    return f"I revoked edit authority for {data['name']}."
 
 
 def decision(text):
@@ -333,15 +460,19 @@ def applicable(queue, bot, update, message, identifier, *, reply_to=None):
 
 
 def consume(queue, row, action, update, *, condition=None):
+    payload = json.loads(row["payload"])
+    if condition is not None:
+        payload["condition"] = condition
+    if action == "a" and row["kind"] == "create" and (setup := payload.get("setup")):
+        payload["setup_expires"] = int(time.time()) + setup["seconds"]
     with queue.transaction():
         return (
             queue.db.execute(
                 """
-                UPDATE OR IGNORE repository_prompts SET decision=?, decision_update=?,
-                payload=CASE WHEN ? IS NULL THEN payload ELSE json_set(payload,'$.condition',?) END
+                UPDATE OR IGNORE repository_prompts SET decision=?, decision_update=?, payload=?
             WHERE id=? AND decision IS NULL AND expires>?
             """,
-                (action, update, condition, condition, row["id"], queue.now()),
+                (action, update, json.dumps(payload), row["id"], queue.now()),
             ).rowcount
             == 1
         )
@@ -423,6 +554,15 @@ async def handle(execution, payload, session_key):
         if creation_enabled
         else None
     )
+    revoke = (
+        re.fullmatch(
+            r"revoke (?:edit authority for|edits for) ([a-z0-9_-]+)[.!]?",
+            text,
+            re.IGNORECASE,
+        )
+        if creation_enabled and execution.mutation_target is not None
+        else None
+    )
     if reply and not text.startswith(("/apply ", "/cancel ", "/revise ")):
         action, identifier = decision(reply["response"])
         if action and identifier is None:
@@ -436,6 +576,24 @@ async def handle(execution, payload, session_key):
         reply = None
     if reply is None:
         rows = applicable(queue, bot, uid, message, identifier) if action else []
+    resumed = None
+    if action == "revision_requested":
+        resumed = queue.db.execute(
+            """SELECT * FROM repository_prompts
+            WHERE owner=? AND bot=? AND decision_update=? AND expires>?
+            AND kind IN ('note','push') AND decision='revision_requested'
+            AND json_type(payload,'$.handoff_started') IS NULL
+            AND json_extract(payload,'$.condition')=?""",
+            (
+                queue.owner_id,
+                bot,
+                uid,
+                queue.now(),
+                reply["response"] if reply else text,
+            ),
+        ).fetchone()
+        if resumed is not None:
+            rows = [resumed]
     if any(row["kind"] == "note" for row in rows):
         notes = {}
         if execution.mutation_target is not None:
@@ -463,6 +621,7 @@ async def handle(execution, payload, session_key):
     if not (
         target
         or status
+        or revoke
         or rows
         or changed_branch
         or command == "/accept"
@@ -480,6 +639,22 @@ async def handle(execution, payload, session_key):
         elif target:
             await preview_creation(execution, bot, uid, target)
             return True
+        elif revoke:
+            row = setup_record(queue, bot, revoke[1])
+            if row is None:
+                result = "Which managed repository should I revoke edits for?"
+            else:
+                home, vault = execution.mutation_target
+                request, _ = mutations.begin_request(
+                    home, vault, owner, bot, uid, text, fresh=True
+                )
+                try:
+                    async with execution._repository_setup:
+                        result = revoke_setup(execution, row, text, request)
+                except (OSError, ValueError) as error:
+                    result = str(error)
+                finally:
+                    mutations.finish_request(home, request)
         elif changed_branch:
             pending = [
                 row
@@ -512,14 +687,15 @@ async def handle(execution, payload, session_key):
                 result = "Specify the reviewed attempt with /project publish-push <attempt> <branch>."
         elif status:
             try:
-                result = creation_report(
-                    await retry_creation_access(
+                if command == "/project":
+                    result = creation_report(
                         await asyncio.to_thread(
                             publication_service.call,
                             {"kind": "creation-status", "name": status[1]},
                         )
                     )
-                )
+                else:
+                    result = await resume_setup(execution, bot, status[1])
             except (OSError, ValueError) as error:
                 result = (
                     str(error)
@@ -545,7 +721,20 @@ async def handle(execution, payload, session_key):
                 if action == "revision_requested"
                 else None
             )
-            if not consume(queue, row, action, uid, condition=condition):
+            consumed = resumed is not None or consume(
+                queue, row, action, uid, condition=condition
+            )
+            if consumed and condition is not None and row["kind"] in {"note", "push"}:
+                consumed = (
+                    queue.db.execute(
+                        """UPDATE repository_prompts SET payload=json_set(payload,'$.handoff_started',1)
+                    WHERE id=? AND decision='revision_requested' AND decision_update=?
+                    AND json_type(payload,'$.handoff_started') IS NULL""",
+                        (row["id"], uid),
+                    ).rowcount
+                    == 1
+                )
+            if not consumed:
                 result = "Repository approval expired or was already used."
             elif row["kind"] == "note":
                 note = json.loads(row["payload"])
@@ -606,15 +795,19 @@ async def handle(execution, payload, session_key):
                             )
                         )
                     else:
-                        result = creation_report(
-                            await retry_creation_access(
-                                await asyncio.to_thread(
-                                    publication_service.call,
-                                    {"kind": "create", "identifier": row["id"]}
-                                    | approved,
-                                    guard=still_confirmed,
-                                )
-                            )
+                        result = await finish_setup(
+                            execution,
+                            setup_record(queue, bot, approved["name"]),
+                            await asyncio.to_thread(
+                                publication_service.call,
+                                {
+                                    "kind": "create",
+                                    "identifier": row["id"],
+                                    "name": approved["name"],
+                                    "private": approved["private"],
+                                },
+                                guard=still_confirmed,
+                            ),
                         )
                 except (OSError, ValueError) as error:
                     result = (

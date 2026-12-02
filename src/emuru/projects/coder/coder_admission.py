@@ -8,7 +8,7 @@ from contextvars import ContextVar
 from threading import Lock
 
 from emuru.hermes.profile import REPOSITORY_TOOLSET
-from emuru.projects import supervisor
+from emuru.projects import repository_setup, supervisor
 from emuru.projects.coder import coder_authority as authority
 from emuru.projects.coder import coder_intent as repository_intent
 from emuru.projects.coder.coder_journal import transaction
@@ -165,17 +165,21 @@ class RepositoryAdmission:
             if self.provider not in scope["providers"]:
                 return {"status": "unavailable"}
             self.new_project = source == "new"
-            if (
-                not self.new_project
-                and os.environ.get("EMURU_PUBLICATION_REPOSITORY") == selected
+            destination = repository_setup.destination(home, selected, owner, bot)
+            if not self.new_project and (
+                destination
+                or os.environ.get("EMURU_PUBLICATION_REPOSITORY") == selected
             ):
                 branches = requested_branches(goal)
                 self.choice = "Which permitted working branch should I use?"
                 if len(branches) > 1:
                     return {"status": "needs_branch", "message": self.choice}
-                branch = next(iter(branches), None) or os.environ.get(
-                    "EMURU_PUBLICATION_WORKING_BRANCH", ""
+                default = (
+                    destination["setup"]["branch"]
+                    if destination
+                    else os.environ.get("EMURU_PUBLICATION_WORKING_BRANCH", "")
                 )
+                branch = next(iter(branches), None) or default
                 try:
                     self.branch = working_branch(branch)
                 except ValueError:

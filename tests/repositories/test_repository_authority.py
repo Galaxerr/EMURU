@@ -93,6 +93,79 @@ def enroll(queue, binding, *, tasks=1):
     return "/project repository-enroll " + json.dumps(policy)
 
 
+def test_managed_setup_binds_independent_checkouts_and_respects_revocation(
+    authority_profile,
+):
+    from emuru.projects import github_app, repository_setup
+
+    home, queue, _ = authority_profile
+    contracts = {
+        "unit": {
+            "path": "app.py",
+            "function": "total",
+            "cases": [{"args": [], "expected": 1}],
+        }
+    }
+    preset = {
+        "branch": "emuru/work",
+        "scope": SCOPE
+        | {"read": ["README.md", "app.py"], "write": [], "create": ["app.py"]},
+        "per_task": LIMITS,
+        "total": LIMITS,
+        "seconds": 300,
+    }
+    projects = home / "emuru-projects"
+    for name, value in [
+        ("repository-checks.json", contracts),
+        ("repository-setup.json", preset),
+    ]:
+        path = projects / name
+        path.write_text(json.dumps(value))
+        path.chmod(0o600)
+    approved = repository_setup.preset(home)
+    expires = int(time.time()) + 300
+
+    def complete(name, repository_id, approval):
+        return repository_setup.complete(
+            home,
+            {
+                "status": "created",
+                "repository": f"{github_app.OWNER}/{name}",
+                "repository_id": repository_id,
+            },
+            {
+                "name": name,
+                "repository_id": repository_id,
+                "setup": approved,
+                "setup_expires": expires,
+            },
+            approval,
+            42,
+            7,
+        )
+
+    for name, repository_id, approval in [
+        ("Lantern", 1024, "a" * 32),
+        ("Beacon", 2048, "b" * 32),
+    ]:
+        repository = name.casefold()
+        assert complete(name, repository_id, approval) == repository
+        assert complete(name, repository_id, approval) == repository
+        checkout = projects / "managed-repositories" / str(repository_id)
+        assert (checkout / "README.md").read_text() == f"# {repository}\n"
+        policy = authority._active(supervisor_lifecycle.snapshot(home), repository)
+        assert (
+            authority.repository_source(home, repository, policy["binding"]) == checkout
+        )
+
+    lantern = authority._active(supervisor_lifecycle.snapshot(home), "lantern")
+    revoke = f'/project repository-revoke {{"repository":"lantern","policy":{lantern["generation"]}}}'
+    assert "revoked" in control(home, queue, 1, update(queue, 1, revoke))
+    with pytest.raises(ValueError, match="revoked"):
+        complete("Lantern", 1024, "a" * 32)
+    assert complete("Beacon", 2048, "b" * 32) == "beacon"
+
+
 def test_only_direct_durable_owner_control_can_enroll(authority_profile):
     home, queue, binding = authority_profile
     text = enroll(queue, binding)

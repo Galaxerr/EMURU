@@ -59,7 +59,17 @@ def dispatch(publisher, message, confirm=None):
         require(confirm is not None, "Active owner approval required.")
         return publisher.create(**message, guard=confirm)
     if kind == "preview":
+        if created := message.pop("created", None):
+            publisher = publisher.for_creation(
+                created["name"], created["repository_id"]
+            )
         return publisher.preview(**message)
+    if kind in {"approve", "status", "lookup"}:
+        _, effect = publisher.row(message["identifier"])
+        if not publisher.matches_remote(effect):
+            publisher = publisher.for_creation(
+                effect["repository"].split("/")[-1], effect["repository_id"]
+            )
     if kind == "approve":
         return publisher.approve(**message, guard=confirm)
     if kind == "status":

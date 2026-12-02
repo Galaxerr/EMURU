@@ -357,9 +357,15 @@ def _response(kind, generation):
     return f"Repository policy revoked at generation {generation}."
 
 
-def _commit(home, value):
+def _commit(home, value, *, refuse_revoked=False):
     with supervisor._locked(home, write=True) as (parent, size, marker):
         records, size = supervisor._records(parent, size, marker)
+        if refuse_revoked and any(
+            row["kind"] == "repository-revoke"
+            and row["repository"] == value["repository"]
+            for row in records
+        ):
+            raise ValueError("Edit authority for this repository was revoked.")
         revoke = value["kind"] in {"repository-revoke", "repository-cancel"}
         if "request" in value:
             for record in records:
@@ -378,9 +384,13 @@ def _commit(home, value):
                     try:
                         contracts = checks_catalogue(home, value["scope"]["checks"])
                     except FileNotFoundError:
-                        pass
+                        if "checks_binding" in value:
+                            raise
                     else:
-                        value["checks_binding"] = digest(contracts)
+                        binding = digest(contracts)
+                        if value.get("checks_binding", binding) != binding:
+                            raise ValueError("The approved check catalogue changed.")
+                        value["checks_binding"] = binding
             else:
                 active = _active(records, value["repository"])
                 if active is None:

@@ -181,6 +181,7 @@ class NativeTelegram:
                 self.mutation_target = (home, vault)
         self._current = contextvars.ContextVar("emuru_native_turn", default=None)
         self._repository_delivery = asyncio.Lock()
+        self._repository_setup = asyncio.Lock()
         self._revision_context = contextvars.ContextVar(
             "emuru_proposal_context", default=None
         )
@@ -351,7 +352,10 @@ class NativeTelegram:
             offer_publication
             and outcome == "completed"
             and self.mutation_target is not None
-            and os.environ.get("EMURU_PUBLICATION_REPOSITORY")
+            and (
+                os.environ.get("EMURU_PUBLICATION_REPOSITORY")
+                or os.environ.get("EMURU_REPOSITORY_CREATION") == "1"
+            )
             and (branch := report.get("publication_branch"))
         ):
             from emuru.projects.publication_owner import prepare_push
@@ -557,7 +561,9 @@ class NativeTelegram:
 
     async def project_control(self, payload):
         """Commit owner restrictions without borrowing the active conversation claim."""
-        from emuru.projects.supervisor_controls import owner_control
+        from emuru.projects.scout import unique_fields
+        from emuru.projects.supervisor_controls import authenticate, owner_control
+        from emuru.telegram.repository_conversation import resume_setup, setup_record
         from emuru.vault import mutations
 
         bot, username = self.identity()
@@ -580,10 +586,36 @@ class NativeTelegram:
             )
             try:
                 self.queue.mark_tools_started(bot, uid)
-                result = owner_control(
-                    home, vault, self.root, text, owner, bot, request, uid
-                )
-            except ValueError as error:
+                fields = text.split(maxsplit=2)
+                setup = None
+                if (
+                    os.environ.get("EMURU_REPOSITORY_CREATION") == "1"
+                    and fields[1:2] == ["repository-enroll"]
+                    and len(fields) == 3
+                ):
+                    supplied = json.loads(fields[2], object_pairs_hook=unique_fields)
+                    if (
+                        type(supplied) is dict
+                        and set(supplied)
+                        == {
+                            "repository",
+                            "binding",
+                            "scope",
+                            "per_task",
+                            "total",
+                            "expires",
+                        }
+                        and type(supplied.get("repository")) is str
+                    ):
+                        setup = setup_record(self.queue, bot, supplied["repository"])
+                if setup is None:
+                    result = owner_control(
+                        home, vault, self.root, text, owner, bot, request, uid
+                    )
+                else:
+                    authenticate(home, vault, text, owner, bot, request, uid)
+                    result = await resume_setup(self, bot, supplied["repository"])
+            except (ValueError, RecursionError) as error:
                 result = str(error)
             except OSError:
                 committed = False

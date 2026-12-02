@@ -2178,6 +2178,109 @@ def test_conversational_repository_preview_requires_separate_clean_owner_approva
     asyncio.run(asyncio.wait_for(check(), 5))
 
 
+def test_creation_recovers_approved_setup_and_conversational_revocation(
+    boundary, tmp_path, monkeypatch
+):
+    from vault_helpers import create_vault
+
+    from emuru.projects import publication_service, supervisor
+
+    b = boundary
+    home = tmp_path / "profile"
+    home.mkdir(mode=0o700)
+    projects = home / "emuru-projects"
+    projects.mkdir(mode=0o700)
+    supervisor._initialize(home)
+    b.execution.mutation_target = (home, create_vault(tmp_path))
+    monkeypatch.setenv("EMURU_REPOSITORY_CREATION", "1")
+    limits = {
+        "runs": 1,
+        "seconds": 45,
+        "model_iterations": 2,
+        "checks": 1,
+        "output_bytes": 2048,
+    }
+    for name, value in {
+        "repository-setup.json": {
+            "branch": "emuru/work",
+            "scope": {
+                "operations": ["check", "edit"],
+                "read": ["README.md", "app.py"],
+                "write": [],
+                "create": ["app.py"],
+                "checks": ["unit"],
+                "providers": ["approved"],
+            },
+            "per_task": limits,
+            "total": limits,
+            "seconds": 300,
+        },
+        "repository-checks.json": {
+            "unit": {
+                "path": "app.py",
+                "function": "total",
+                "cases": [{"args": [], "expected": 1}],
+            },
+        },
+    }.items():
+        path = projects / name
+        path.write_text(json.dumps(value))
+        path.chmod(0o600)
+    calls = []
+    approval = None
+    selected = False
+
+    def publish(message, *, guard=None):
+        nonlocal approval
+        calls.append(message["kind"])
+        if message["kind"] == "create":
+            guard()
+            approval = message["identifier"]
+        return {
+            "status": "created" if selected else "selection_required",
+            "repository": "Galaxerr/Lantern",
+            "repository_id": 321,
+            "approval": approval,
+        }
+
+    monkeypatch.setattr(publication_service, "call", publish)
+
+    async def request(uid, text):
+        payload = raw(uid, text)
+        payload["message"]["message_id"] += 1000
+        b.bot.batch = [b.Update(payload)]
+        await b.bot.get_updates()
+        assert await b.bridge.once()
+        return b.network[-1][1]["text"]
+
+    async def check():
+        nonlocal selected
+        preview = await request(1, "Create a repository called Lantern.")
+        assert all(
+            word in preview
+            for word in ("emuru/work", "app.py", "300", "separate approval")
+        )
+        recovery = await request(2, "I approve")
+        assert recovery == (
+            "I created Galaxerr/Lantern, boss, but I couldn’t finish setting it up for edits. "
+            "Say ‘finish setting up Lantern’ to try again."
+        )
+        assert calls == ["create", "creation-status", "creation-status"]
+        selected = True
+        assert await request(3, "finish setting up Lantern") == (
+            "Galaxerr/Lantern is ready for reviewed edits on emuru/work, boss."
+        )
+        assert (projects / "managed-repositories/321/README.md").is_file()
+        assert (
+            await request(4, "revoke edits for Lantern")
+            == "I revoked edit authority for Lantern."
+        )
+        assert "revoked" in await request(5, "finish setting up Lantern")
+        assert calls.count("create") == 1
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("note", ["project", "decline", "ordinary", "edit", "failed"])
 def test_repository_offer_follows_only_a_saved_new_project_note(
     boundary, tmp_path, monkeypatch, note

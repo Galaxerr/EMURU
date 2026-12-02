@@ -101,6 +101,9 @@ class GitHub:
             app.APP_ID, self.name, self.repository_id, operation, **self.options
         )
 
+    def for_repository(self, name, repository_id):
+        return GitHub(name, repository_id, **self.options)
+
     def create(self, name, private, claim, record):
         app.create_repository(name, private, claim, record, **self.options)
 

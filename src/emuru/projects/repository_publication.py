@@ -149,6 +149,21 @@ class Publisher:
                 "SELECT * FROM creations WHERE name=?", (name,)
             ).fetchone()
 
+    def for_creation(self, name, repository_id):
+        row = self.creation_row(github_app.repository_name(name))
+        require(
+            row is not None
+            and not row["rejected"]
+            and type(repository_id) is int
+            and row["repository_id"] == repository_id,
+            "The publication repository does not match a confirmed creation.",
+        )
+        return Publisher(
+            self.path.parent,
+            self.remote.for_repository(row["name"], repository_id),
+            clock=self.clock,
+        )
+
     def creation_status(self, name):
         row = self.creation_row(github_app.repository_name(name))
         if row is None:
@@ -159,6 +174,7 @@ class Publisher:
         if row["repository_id"] is None:
             return report | {"status": "uncertain"}
         report["repository_id"] = row["repository_id"]
+        report["approval"] = row["approval"]
         try:
             self.remote_call(
                 self.remote.verify_created, row["name"], row["repository_id"]
