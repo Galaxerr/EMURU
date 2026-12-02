@@ -177,6 +177,25 @@ def approve_push(home, identifier, owner, bot, request, guard):
         )
 
 
+def revision_plan(home, attempt, owner, bot):
+    repository = os.environ.get("EMURU_PUBLICATION_REPOSITORY")
+    require(repository, "GitHub App publication is disabled.")
+    with transaction(home) as (records, _):
+        reviewed(home, records, attempt, owner, bot, repository)
+        grant = reservation(records, attempt)
+        original = next(
+            record
+            for record in records
+            if record["kind"] == "repository-intent" and record["attempt"] == attempt
+        )
+        return (
+            {"repository": repository, "scope": grant["scope"]},
+            grant["policy"],
+            original["native_session"],
+            grant["intent"]["goal"],
+        )
+
+
 def command(home, vault, text, owner, bot):
     repository = os.environ.get("EMURU_PUBLICATION_REPOSITORY")
     require(repository, "GitHub App publication is disabled.")

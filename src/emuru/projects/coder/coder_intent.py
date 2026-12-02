@@ -181,6 +181,10 @@ def intake(home, vault, text, owner, bot, request, update):
         raise ValueError("Repository planning requires the live owner turn.")
     with mutations._read_database(Path(home) / "emuru-telegram/queue.sqlite3") as db:
         receipt = confirmed_repository_claim(db, bot, update, owner)
+        if not receipt:
+            from emuru.telegram.queue import repository_revision_claim
+
+            receipt = repository_revision_claim(db, bot, update, owner, text)
     if not receipt or text.startswith("/"):
         raise ValueError("Repository planning requires a delivered owner receipt.")
     return {

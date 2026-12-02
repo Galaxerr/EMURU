@@ -4,6 +4,7 @@ import ctypes
 import difflib
 import fcntl
 import hashlib
+import io
 import json
 import os
 import re
@@ -1100,8 +1101,8 @@ def unified_diff(before, after, source, target):
     return "".join(
         line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
         for line in difflib.unified_diff(
-            before.splitlines(keepends=True),
-            after.splitlines(keepends=True),
+            io.StringIO(before, newline="\n").readlines(),
+            io.StringIO(after, newline="\n").readlines(),
             fromfile=source,
             tofile=target,
         )

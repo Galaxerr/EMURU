@@ -478,15 +478,32 @@ class NativeTelegram:
                 )
                 continue
             patch = mutations.preview_diff(home, vault, preview)
+            update = self._current.get().uid
+            note = {"proposal": identity, "digest": digest, "name": preview["path"]}
             row = prepare(
                 self.queue,
                 self.identity()[0],
-                self._current.get().uid,
+                update,
                 "note",
-                {"proposal": identity, "digest": digest, "name": preview["path"]},
+                note,
                 source=f"note:{identity}:{digest}",
                 ttl=86400,
             )
+            if (
+                row["decision"] is None
+                and row["delivery"] is None
+                and row["sent_at"] is not None
+                and row["source_update"] < update
+            ):
+                row = prepare(
+                    self.queue,
+                    self.identity()[0],
+                    update,
+                    "note",
+                    note,
+                    source=f"note:{identity}:{digest}:{update}",
+                    ttl=86400,
+                )
             if row["decision"] is not None or row["delivery"] is not None:
                 continue
             mutations.record_preview(home, identity, digest)
@@ -752,6 +769,19 @@ class NativeTelegram:
                                 command as publication_command,
                             )
 
+                            fields = text.split()
+                            if (
+                                len(fields) == 4
+                                and fields[1] == "publish-approve"
+                                and self.queue.db.execute(
+                                    """SELECT 1 FROM repository_prompts
+                                    WHERE owner=? AND bot=? AND kind='push'
+                                    AND json_extract(payload,'$.identifier')=?
+                                    AND decision IN ('r','revision_requested','superseded')""",
+                                    (owner, bot, fields[2]),
+                                ).fetchone()
+                            ):
+                                raise ValueError("This proposal needs a fresh preview.")
                             result = await asyncio.to_thread(
                                 publication_command, home, vault, text, owner, bot
                             )
@@ -806,9 +836,6 @@ class NativeTelegram:
                     parts = (
                         mutations.message_parts(result, label="Project")
                         if text.split()[1:2] in (["inspect"], ["bind"])
-                        or queue_module.REPOSITORY_PUBLICATION_COMMANDS.intersection(
-                            text.split()[1:2]
-                        )
                         else [
                             result[offset : offset + 3500]
                             for offset in range(0, len(result), 3500)
@@ -855,12 +882,15 @@ class NativeTelegram:
                                 )
                                 if self.queue.db.execute(
                                     """SELECT 1 FROM repository_prompts
-                                    WHERE owner=? AND bot=? AND source=?
-                                    AND decision IN ('r','revision_requested','superseded')""",
+                                    WHERE owner=? AND bot=? AND kind='note'
+                                    AND json_extract(payload,'$.proposal')=?
+                                    AND json_extract(payload,'$.digest')=?
+                                    AND decision IN ('r','revision_requested')""",
                                     (
                                         owner,
                                         bot,
-                                        f"note:{fields[1]}:{preview['approval_digest']}",
+                                        fields[1],
+                                        preview["approval_digest"],
                                     ),
                                 ).fetchone():
                                     raise ValueError(

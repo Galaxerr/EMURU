@@ -98,6 +98,8 @@ def boundary(tmp_path, policy, runtime, monkeypatch):
                 {"chat_id": chat_id, "text": text, **kwargs},
                 api_kwargs=api_kwargs,
             )
+            if text.startswith("On it, boss! I’ll revise the change"):
+                return NS(message_id=499)
             return self.proposal_receipt(kwargs.get("reply_markup"), result)
 
         async def send_document(self, chat_id, document, **kwargs):

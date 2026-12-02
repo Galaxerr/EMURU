@@ -1310,10 +1310,12 @@ def test_bound_stdio_proposals_preview_apply_and_repetition(
             assert model_calls == ["create project"]
             sent = [data for endpoint, data in b.network if endpoint == "sendDocument"]
             assert sent and all(
-                data["caption"].startswith("EMURU approval:") for data in sent
+                "Note: 10_Projects/new.md" in data["caption"] for data in sent
             )
             assert all(
-                data["document"].endswith(("😀" * 5000).encode()) for data in sent
+                ("+" + "😀" * 5000 + "\n\\ No newline at end of file\n").encode()
+                in data["document"]
+                for data in sent
             )
             assert all(
                 len(data["reply_markup"]["inline_keyboard"][0]) == 2 for data in sent
@@ -1417,11 +1419,13 @@ def test_bound_stdio_proposals_preview_apply_and_repetition(
             assert attempts == ["update QA", "update QA"]
             assert target.read_text() == original
             assert any(
-                replacement in data.get("text", "") and "Exact anchor:" in data["text"]
+                "+- [ ] Verify Telegram delivery ^task-telegram" in data.get("text", "")
+                and "+++ 10_Projects/qa.md" in data["text"]
                 for endpoint, data in b.network
                 if endpoint == "sendMessage"
             )
-            b.queue.stage(7, [raw(16, "/reject"), raw(17, "update QA")])
+            b.queue.stage(7, [raw(16, "/reject")], receive=True)
+            b.queue.stage(7, [raw(17, "update QA")])
             await b.bridge.once()
             await b.bridge.once()
             assert attempts == ["update QA", "update QA"]
@@ -1593,7 +1597,7 @@ def test_result_capture_owner_preview_apply_and_evidence_fence(
         assert len(rows) == 1
         identity = rows[0][0]
         assert any(
-            "EMURU approval:" in data.get("text", "")
+            "Apply these exact changes?" in data.get("text", "")
             for endpoint, data in b.network
             if endpoint == "sendMessage"
         )
@@ -2288,7 +2292,7 @@ def test_repository_offer_follows_only_a_saved_new_project_note(
 
 
 @pytest.mark.parametrize(
-    "acceptance", ["button", "/accept", "I approve", "mixed button"]
+    "acceptance", ["button", "/accept", "I approve", "mixed button", "conditional"]
 )
 def test_reviewed_working_branch_preview_and_exact_owner_approval(
     boundary, tmp_path, monkeypatch, acceptance
@@ -2399,6 +2403,43 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
         )
         await request(stale)
         assert approvals == []
+
+        if acceptance == "conditional":
+            condition = "Yes, but keep the original heading."
+            plan = {"repository": "lantern", "scope": {"write": ["README.md"]}}
+            prepared = []
+
+            def replan(home_arg, attempt_arg, owner, bot):
+                assert (home_arg, attempt_arg, owner, bot) == (home, attempt, 42, 7)
+                return plan, 8, "fixture-session", goal
+
+            def verify_intake(home_arg, vault_arg, text, owner, bot, request, update):
+                assert (home_arg, vault_arg, text, owner, bot, update) == (
+                    home,
+                    vault,
+                    condition,
+                    42,
+                    7,
+                    5,
+                )
+                return {"goal": text}
+
+            def admit(home_arg, vault_arg, root, intent, scope, **binding):
+                prepared.append((intent, scope, binding))
+
+            monkeypatch.setattr(publication_owner, "revision_plan", replan)
+            monkeypatch.setattr(repository_intent, "intake", verify_intake)
+            monkeypatch.setattr(repository_intent, "admit", admit)
+            await request(raw(5, condition))
+            await request(raw(5, condition))
+            [(intent, scope, binding)] = prepared
+            assert intent == {"goal": condition} and scope == plan
+            assert binding["context"] == goal and binding["branch"] == "docs/revised"
+            assert binding["delivery"] == 499
+            await request(raw(6, f"/project publish-approve {final} ci-disabled"))
+            assert b.network[-1][1]["text"] == "This proposal needs a fresh preview."
+            assert not approvals
+            return
 
         code_delivery = b.bot.proposal_message_id
         approval_update = 5

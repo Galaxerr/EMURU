@@ -7,7 +7,11 @@ import re
 from uuid import uuid4
 
 from emuru.projects import github_app, publication_owner, publication_service
-from emuru.projects.repository_publication import requested_branch
+from emuru.projects.repository_publication import (
+    requested_branch,
+    requested_branches,
+    working_branch,
+)
 from emuru.telegram.queue import approval_reply, confirmed_repository_claim
 from emuru.vault import mutations
 
@@ -187,6 +191,7 @@ async def preview_push(execution, bot, update, preview, *, source=None):
             "identifier": identifier,
             "attempt": attempt,
             "name": f"{preview['repository']} on {preview['branch']}",
+            "branch": preview["branch"],
         },
         source=source,
     )
@@ -342,6 +347,63 @@ def consume(queue, row, action, update, *, condition=None):
         )
 
 
+async def revise_push(execution, row, condition, bot, uid, deadline):
+    from emuru.projects.coder import coder_intent
+
+    if execution.mutation_target is None:
+        return "Repository work requires an active vault."
+    home, vault = execution.mutation_target
+    owner = execution.queue.owner_id
+    previous = json.loads(row["payload"])
+    branches = requested_branches(condition)
+    if len(branches) > 1:
+        return "Which permitted working branch should I use?"
+    try:
+        branch = working_branch(
+            next(iter(branches), None) or previous.get("branch", "")
+        )
+        plan, policy, session, context = publication_owner.revision_plan(
+            home, previous["attempt"], owner, bot
+        )
+    except (OSError, ValueError, StopIteration):
+        return "I need a fresh repository request with a permitted branch."
+    request, repeated = mutations.begin_request(
+        home, vault, owner, bot, uid, condition, fresh=True
+    )
+    if repeated:
+        return None
+    mutations.activate_request(home, request, execution.queue.path, bot, uid)
+    try:
+        intent = coder_intent.intake(home, vault, condition, owner, bot, request, uid)
+        message = await execution._app.bot.send_message(
+            chat_id=owner,
+            text=f"On it, boss! I’ll revise the change in {plan['repository']} on {branch}",
+            parse_mode=None,
+        )
+        delivery = getattr(message, "message_id", None)
+        coder_intent.admit(
+            home,
+            vault,
+            execution.root,
+            intent,
+            plan,
+            policy_generation=policy,
+            native_session=session,
+            deadline=deadline,
+            context=context,
+            branch=branch,
+            delivery=delivery,
+        )
+        mutations.finish_request(home, request)
+    except (OSError, ValueError):
+        return "I couldn’t prepare the revision within the current repository grant."
+    finally:
+        with mutations.journal(home) as db:
+            db.execute("DELETE FROM active_request WHERE request_id=?", (request,))
+            db.commit()
+    return None
+
+
 async def handle(execution, payload, session_key):
     queue = execution.queue
     bot = execution.identity()[0]
@@ -494,9 +556,14 @@ async def handle(execution, payload, session_key):
                     return f"/apply {note['proposal']} writers-paused {revision}"
                 return f"/cancel {note['proposal']} {revision}"
             elif condition is not None:
-                result = (
-                    "I’ve closed this revision. A fresh preview needs your approval."
-                )
+                if row["kind"] == "push":
+                    result = await revise_push(
+                        execution, row, condition, bot, uid, turn.deadline
+                    )
+                    if result is None:
+                        return True
+                else:
+                    result = "I’ve closed this revision. A fresh preview needs your approval."
             elif action == "r":
                 result = "Repository action declined."
             elif row["kind"] != "push" and not creation_enabled:

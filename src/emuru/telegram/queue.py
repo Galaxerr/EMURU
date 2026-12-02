@@ -107,6 +107,20 @@ def approval_reply(db, bot, update, owner):
     ).fetchone()
 
 
+def repository_revision_claim(db, bot, update, owner, text):
+    return db.execute(
+        """SELECT u.session_key FROM updates u JOIN repository_prompts p
+        ON p.owner=u.user_id AND p.bot=u.bot_id AND p.decision_update=u.update_id
+        LEFT JOIN approval_replies r ON r.sequence=u.sequence
+        LEFT JOIN repository_origins o ON o.sequence=u.sequence
+        WHERE u.bot_id=? AND u.update_id=? AND u.user_id=? AND u.chat_id=?
+        AND u.state='started' AND u.text=? AND p.kind='push'
+        AND p.decision='revision_requested' AND json_extract(p.payload,'$.condition')=?
+        AND (o.confirmed=1 OR (r.delivery=p.delivery AND r.response=u.text))""",
+        (bot, update, owner, owner, text, text),
+    ).fetchone()
+
+
 def reply_delivery(message, owner, bot):
     reply = message.get("reply_to_message")
     if (
