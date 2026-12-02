@@ -714,6 +714,11 @@ class TelegramQueue:
                         response TEXT NOT NULL
                     )
                 """)
+                self.db.execute("""
+                    CREATE TABLE IF NOT EXISTS publication_confirmations (
+                        preview TEXT PRIMARY KEY, owner INTEGER NOT NULL, bot INTEGER NOT NULL
+                    )
+                """)
                 self.db.execute(
                     "CREATE INDEX IF NOT EXISTS pending_updates ON updates(bot_id,state,sequence)"
                 )

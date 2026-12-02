@@ -2388,7 +2388,8 @@ def test_repository_offer_follows_only_a_saved_new_project_note(
 
 
 @pytest.mark.parametrize(
-    "acceptance", ["button", "/accept", "I approve", "mixed button", "conditional"]
+    "acceptance",
+    ["button", "/accept", "I approve", "mixed button", "conditional", "uncertain"],
 )
 def test_reviewed_working_branch_preview_and_exact_owner_approval(
     boundary, tmp_path, monkeypatch, acceptance
@@ -2453,6 +2454,10 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
         guard()
         assert identifier == final
         approvals.append(request)
+        if acceptance == "uncertain":
+            return prepare(home_arg, attempt, "docs/revised", owner, bot, request) | {
+                "status": "uncertain",
+            }
         return prepare(home_arg, attempt, "docs/revised", owner, bot, request) | {
             "status": "published",
             "receipt": {"commit": commit},
@@ -2564,7 +2569,10 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
                 "inline_keyboard"
             ][0][0]["callback_data"]
         else:
-            accepted = raw(approval_update, acceptance)
+            accepted = raw(
+                approval_update,
+                "I approve" if acceptance == "uncertain" else acceptance,
+            )
         await request(accepted)
         await request(accepted)
         assert approvals == [f"telegram-approval:7:{approval_update}"]
@@ -2572,6 +2580,26 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
             "I applied the accepted diff to the repository, boss! You can check out the changes here: "
             f"https://github.com/Galaxerr/lantern/commit/{commit}"
         )
+        if acceptance == "uncertain":
+            assert success not in [data.get("text") for _, data in b.network]
+            monkeypatch.setattr(
+                publication_owner, "confirmed_request", lambda *_: "fixture"
+            )
+            statuses = []
+
+            def reconcile(message):
+                assert message["kind"] == "status"
+                statuses.append(message["identifier"])
+                return prepare(home, attempt, "docs/revised", 42, 7, "fixture") | {
+                    "status": "published",
+                    "receipt": {"commit": commit},
+                }
+
+            monkeypatch.setattr(publication_owner, "call", reconcile)
+            await request(raw(7, f"/project publish-status {final}"))
+            await request(raw(8, f"/project publish-status {final}"))
+            assert statuses == [final, final]
+            assert approvals == ["telegram-approval:7:5"]
         assert [data.get("text") for _, data in b.network].count(success) == 1
 
     asyncio.run(asyncio.wait_for(check(), 10))

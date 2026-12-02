@@ -820,10 +820,14 @@ class NativeTelegram:
                             if isinstance(result, dict):
                                 from emuru.telegram.repository_conversation import (
                                     preview_push,
+                                    publication_result,
                                 )
 
-                                await preview_push(self, bot, uid, result)
-                                result = ""
+                                if fields[1] == "publish-push":
+                                    await preview_push(self, bot, uid, result)
+                                    result = ""
+                                else:
+                                    result = publication_result(self.queue, bot, result)
                         elif repository_capture_command:
                             from emuru.projects.results import repository_capture
 

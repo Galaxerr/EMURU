@@ -250,10 +250,7 @@ def command(home, vault, text, owner, bot):
     action = fields[1]
     lookup = {"owner": owner, "bot": bot}
     if action == "publish-status" and len(fields) == 3 and not rest:
-        return render(
-            call({"kind": "status", "identifier": fields[2]} | lookup),
-            confirmation=False,
-        )
+        return call({"kind": "status", "identifier": fields[2]} | lookup)
     if action == "publish-approve" and len(fields) == 4 and not rest:
         require(
             fields[3] == "ci-disabled",
@@ -266,9 +263,7 @@ def command(home, vault, text, owner, bot):
                 "Publication approval is no longer active.",
             )
 
-        return render(
-            approve_push(home, fields[2], owner, bot, request, still_confirmed)
-        )
+        return approve_push(home, fields[2], owner, bot, request, still_confirmed)
     if action == "publish-push" and len(fields) == 4 and not rest:
         return prepare_push(home, fields[2], fields[3], owner, bot, request)
     raise PublicationError(

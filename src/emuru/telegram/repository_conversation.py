@@ -205,7 +205,8 @@ async def preview_creation(execution, bot, update, target):
 async def preview_push(execution, bot, update, preview, *, source=None):
     if preview["status"] != "preview":
         await execution._app.bot.send_message(
-            chat_id=execution.queue.owner_id, text=publication_owner.render(preview)
+            chat_id=execution.queue.owner_id,
+            text=publication_result(execution.queue, bot, preview),
         )
         return
     identifier, attempt = preview["id"], preview["attempt"]
@@ -229,6 +230,19 @@ async def preview_push(execution, bot, update, preview, *, source=None):
         "Verify privileged CI is disabled before accepting.",
         patch=preview["patch"],
     )
+
+
+def publication_result(queue, bot, result):
+    confirmation = False
+    if result["status"] == "published" and result.get("receipt"):
+        confirmation = (
+            queue.db.execute(
+                "INSERT OR IGNORE INTO publication_confirmations VALUES (?,?,?)",
+                (result["id"], queue.owner_id, bot),
+            ).rowcount
+            == 1
+        )
+    return publication_owner.render(result, confirmation=confirmation)
 
 
 async def offer_saved_project(execution, home, vault, owner, bot, update):
@@ -792,7 +806,9 @@ async def handle(execution, payload, session_key):
                             raise ValueError(
                                 "Repository publication requires an active vault binding."
                             )
-                        result = publication_owner.render(
+                        result = publication_result(
+                            queue,
+                            bot,
                             await asyncio.to_thread(
                                 publication_owner.approve_push,
                                 execution.mutation_target[0],
@@ -801,7 +817,7 @@ async def handle(execution, payload, session_key):
                                 bot,
                                 f"telegram-approval:{bot}:{uid}",
                                 still_confirmed,
-                            )
+                            ),
                         )
                     else:
                         result = await finish_setup(
