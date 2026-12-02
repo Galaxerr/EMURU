@@ -2524,6 +2524,7 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
                 prepared.append((intent, scope, binding))
 
             monkeypatch.setattr(publication_owner, "revision_plan", replan)
+            monkeypatch.setattr(publication_owner, "check_branch", lambda *_: None)
             monkeypatch.setattr(repository_intent, "intake", verify_intake)
             monkeypatch.setattr(repository_intent, "admit", admit)
             await request(raw(5, condition))

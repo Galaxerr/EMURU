@@ -1144,11 +1144,32 @@ class NativeTelegram:
             )
 
     async def notice(self, uid, status=None):
-        text = (
-            ("EMURU Telegram: " + json.dumps(status, sort_keys=True))
-            if status is not None
-            else self.queue.terminal_notice(self.identity()[0], uid)
-        )
+        if status is None:
+            text = self.queue.terminal_notice(self.identity()[0], uid)
+        elif "stop" in status:
+            text = (
+                "I stopped the active request."
+                if status["stop"] == "interrupted"
+                else "There’s no active request."
+            )
+            if status["gateway_restart_required"]:
+                text += " Restart the gateway before starting more work."
+            if status["effects"].startswith("Repository stop requested"):
+                text += " I’m waiting for repository work to stop."
+        else:
+            counts = status["queue"]
+            if isinstance(counts, dict):
+                readiness = (
+                    "I’m ready."
+                    if "consumer_running" in status["health"]
+                    else "The Telegram worker isn’t ready."
+                )
+                text = (
+                    f"{readiness} {counts.get('queued', 0)} waiting, "
+                    f"{counts.get('started', 0)} active, {counts.get('failed', 0)} failed."
+                )
+            else:
+                text = "The Telegram queue hasn’t started."
         if status is None and self.mutation_target is not None:
             from emuru.projects.supervisor_controls import outcome
             from emuru.vault.mutations import application_outcomes

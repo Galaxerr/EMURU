@@ -3,12 +3,12 @@
 import json
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, nullcontext
 from unittest.mock import Mock
 
 import pytest
 
-from emuru.projects import github_app
+from emuru.projects import github_app, github_transport
 from emuru.projects.github_app import QualificationError
 from emuru.projects.github_transport import ZERO
 from emuru.projects.repository_publication import Publisher
@@ -75,6 +75,25 @@ def approve(publisher, preview, request="request-2"):
         request,
         ci_disabled=True,
     )
+
+
+def test_branch_preflight_refuses_rules_before_preparation(monkeypatch):
+    remote = github_transport.GitHub("project", 72)
+    monkeypatch.setattr(remote, "token", lambda operation: nullcontext("fixture"))
+    monkeypatch.setattr(
+        github_transport, "isolated_git", lambda token: nullcontext(None)
+    )
+    monkeypatch.setattr(remote, "default_branch", lambda *args: "main")
+    head = Mock(return_value=ZERO)
+    monkeypatch.setattr(remote, "head", head)
+    rules = Mock(return_value=[{"type": "update"}])
+    monkeypatch.setattr(remote, "call", rules)
+    with pytest.raises(QualificationError, match="protected ruleset"):
+        remote.check_working_branch("publication/fixture")
+    head.assert_not_called()
+    rules.return_value = []
+    remote.check_working_branch("publication/fixture")
+    head.assert_called_once_with(None, "publication/fixture")
 
 
 def test_pr_preview_is_refused_before_remote_access(setup):

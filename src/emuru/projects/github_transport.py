@@ -246,6 +246,29 @@ class GitHub:
             "Updating an existing branch requires a verified default-branch ruleset without bypass actors."
         )
 
+    def check_working_branch(self, branch):
+        effect = {
+            "branch": branch,
+            "repository": f"{app.OWNER}/{self.name}",
+            "repository_id": self.repository_id,
+        }
+        with self.token("read") as token, isolated_git(token) as git:
+            default = self.default_branch(token, git, effect)
+            path = quote(branch, safe="")
+            app.require(
+                not self.call(token, f"/rules/branches/{path}"),
+                "The requested branch has a protected ruleset.",
+            )
+            head = self.head(git, branch)
+            if head != ZERO:
+                metadata = self.call(token, f"/branches/{path}")
+                app.require(
+                    metadata["protected"] is False
+                    and metadata["commit"]["sha"] == head,
+                    "The requested branch is protected or changed.",
+                )
+                self.require_default_lock(token, default)
+
     def prepare_push(self, effect, changes):
         with self.token("read") as token, isolated_git(token) as git:
             default = self.default_branch(token, git, effect)

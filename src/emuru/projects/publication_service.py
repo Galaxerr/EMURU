@@ -58,11 +58,17 @@ def dispatch(publisher, message, confirm=None):
             return publisher.creation_status(**message)
         require(confirm is not None, "Active owner approval required.")
         return publisher.create(**message, guard=confirm)
-    if kind == "preview":
+    if kind in {"preview", "check-branch"}:
         if created := message.pop("created", None):
             publisher = publisher.for_creation(
                 created["name"], created["repository_id"]
             )
+        if kind == "check-branch":
+            publisher.require_creation_identity()
+            publisher.remote_call(
+                publisher.remote.check_working_branch, message["branch"]
+            )
+            return {"status": "permitted"}
         return publisher.preview(**message)
     if kind in {"approve", "status", "lookup"}:
         _, effect = publisher.row(message["identifier"])

@@ -496,6 +496,15 @@ async def revise_push(execution, row, condition, bot, uid, deadline):
         plan, policy, session, context = publication_owner.revision_plan(
             home, previous["attempt"], owner, bot
         )
+        async with asyncio.timeout_at(deadline):
+            await asyncio.to_thread(
+                publication_owner.check_branch,
+                home,
+                plan["repository"],
+                owner,
+                bot,
+                branch,
+            )
     except (OSError, ValueError, StopIteration):
         return "I need a fresh repository request with a permitted branch."
     request, repeated = mutations.begin_request(

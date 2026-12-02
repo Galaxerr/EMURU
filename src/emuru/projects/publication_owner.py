@@ -157,6 +157,25 @@ def destination(home, records, attempt, owner, bot):
     }
 
 
+def check_branch(home, repository, owner, bot, branch):
+    managed = repository_setup.destination(home, repository, owner, bot)
+    target = {"kind": "check-branch", "branch": branch}
+    if managed:
+        target["created"] = {
+            "name": managed["name"],
+            "repository_id": managed["repository_id"],
+        }
+    else:
+        require(
+            repository == os.environ.get("EMURU_PUBLICATION_REPOSITORY"),
+            "Publication is unavailable for this repository.",
+        )
+    require(
+        call(target) == {"status": "permitted"},
+        "The working branch could not be verified.",
+    )
+
+
 def prepare_push(home, attempt, branch, owner, bot, request):
     with transaction(home) as (records, _):
         repository, target = destination(home, records, attempt, owner, bot)
