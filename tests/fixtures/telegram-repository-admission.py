@@ -259,13 +259,14 @@ async def qualify(home):
                 )
             else:
                 call = None
-                assert [result["status"] for result in tool_results] == (
-                    ["resolved", "refused" if active == 11 else "prepared"]
+                statuses = [result["status"] for result in tool_results]
+                assert statuses == (
+                    ["resolved", "refused" if active in PROPOSED else "prepared"]
                     if expected == "resolved"
                     else [expected]
                     if expected
                     else []
-                )
+                ), statuses
             if call:
                 message["content"] = None
                 message["tool_calls"] = [
@@ -529,7 +530,8 @@ async def qualify(home):
                 expected = repository_intent.status(home, attempt, 42, 7)["patch"]
                 delivered = len(patch_messages)
 
-                async def lost_before_send(*_):
+                async def lost_before_send(*_, offer_publication):
+                    assert offer_publication
                     raise OSError("Synthetic interruption before Telegram egress.")
 
                 def lost_after_send(*_):

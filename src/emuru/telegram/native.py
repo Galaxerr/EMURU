@@ -777,6 +777,8 @@ class NativeTelegram:
                         self.queue.mark_tools_started(bot, uid)
                         if text.split()[1:2] == ["repository-status"]:
                             from emuru.projects.coder.coder_intent import (
+                                delivery_folder,
+                                finish_notice,
                                 notice_state,
                                 status,
                             )
@@ -793,6 +795,10 @@ class NativeTelegram:
                                 await self._present_repository_report(
                                     self._app.bot, report
                                 )
+                                if report.get("delivery_uncertain"):
+                                    finish_notice(
+                                        delivery_folder(home), report["attempt"]
+                                    )
                             result = ""
                         elif queue_module.REPOSITORY_PUBLICATION_COMMANDS.intersection(
                             text.split()[1:2]
@@ -1769,12 +1775,14 @@ class NativeTelegram:
 
         async def drain():
             updater = getattr(self._app, "updater", None)
-            try:
-                if updater is not None and updater.running:
-                    async with asyncio.timeout(10):
-                        await updater.stop()
-            except Exception:  # noqa: BLE001
-                logger.warning("EMURU polling shutdown did not complete")
+            if updater is not None and updater.running:
+                (result,) = await asyncio.gather(
+                    asyncio.wait_for(updater.stop(), timeout=10), return_exceptions=True
+                )
+                if isinstance(result, asyncio.CancelledError):
+                    raise result
+                if isinstance(result, Exception):
+                    logger.warning("EMURU polling shutdown did not complete")
             await self.worker.stop(grace=self.turn_timeout)
             if self._receipt_task is not None:
                 self._receipt_task.cancel()

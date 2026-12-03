@@ -1964,8 +1964,9 @@ def test_later_receipt_does_not_block_acknowledged_turn(boundary, monkeypatch):
     ["small", "😀 & <x>", "```", "😀" * 3000],
     ids=["small", "unicode", "fence", "oversized"],
 )
+@pytest.mark.parametrize("uncertain", [False, True])
 def test_repository_status_delivers_exact_patch_privately(
-    boundary, tmp_path, monkeypatch, added
+    boundary, tmp_path, monkeypatch, added, uncertain
 ):
     from emuru.projects.coder import coder_intent as repository_intent
 
@@ -1976,6 +1977,9 @@ def test_repository_status_delivers_exact_patch_privately(
     b.execution.mutation_target = (home, vault)
     patch = f"--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+{added}\n"
     attempt = "a" * 32
+    if uncertain:
+        folder = repository_intent.delivery_folder(home)
+        assert repository_intent.start_notice(folder, attempt, 42, 7, 1)
 
     def status(home, identity, owner, bot):
         assert (identity, owner, bot) == (attempt, 42, 7)
@@ -1993,7 +1997,9 @@ def test_repository_status_delivers_exact_patch_privately(
     b.queue.stage(7, [raw(1, command, owner_id=99), raw(2, command)], "emuru")
     asyncio.run(b.bridge.once())
     assert b.queue.stage(7, [raw(2, command)], "emuru") == ["completed"]
-    assert repository_intent.notice_state(home, attempt) == "pending"
+    assert repository_intent.notice_state(home, attempt) == (
+        "delivered" if uncertain else "pending"
+    )
     messages = [data for endpoint, data in b.network if endpoint == "sendMessage"]
     documents = [data for endpoint, data in b.network if endpoint == "sendDocument"]
     assert all(data["chat_id"] == 42 for data in messages + documents)
