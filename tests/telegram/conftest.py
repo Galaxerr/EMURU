@@ -37,7 +37,12 @@ def boundary(tmp_path, policy, runtime, monkeypatch):
     delivery_attempts = []
     release, started = asyncio.Event(), asyncio.Event()
     monkeypatch.setattr(runtime.os, "kill", lambda *args: fatal.append(args))
-    queue = TelegramQueue(tmp_path / "queue.sqlite3", policy, 42, clock=lambda: 100000)
+    queue = TelegramQueue(
+        tmp_path / "boundary-profile" / "emuru-telegram" / "queue.sqlite3",
+        policy,
+        42,
+        clock=lambda: 100000,
+    )
 
     class Kind(Enum):
         TEXT = "text"

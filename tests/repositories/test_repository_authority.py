@@ -1,5 +1,6 @@
 """Offline owner admission, journal replay, narrowing, and revocation."""
 
+import hashlib
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -194,7 +195,8 @@ def test_only_direct_durable_owner_control_can_enroll(authority_profile):
     supervisor_lifecycle.check_compatible(home, ROOT)
 
 
-def test_standing_repository_admission(authority_profile, monkeypatch):
+@pytest.mark.parametrize("source", ["current", "conversation"])
+def test_standing_repository_admission(authority_profile, monkeypatch, source):
     home, queue, binding = authority_profile
     assert "enrolled" in control(
         home, queue, 1, update(queue, 1, enroll(queue, binding))
@@ -210,10 +212,15 @@ def test_standing_repository_admission(authority_profile, monkeypatch):
     monkeypatch.setattr(board, "repository_card", lambda *_: "t_abcd")
     monkeypatch.setattr(board, "require_repository_card", lambda *_: None)
 
+    final_goal = (
+        "Fix total in repo"
+        if source == "current"
+        else "Fix total on branch docs/named."
+    )
     for uid, goal, scope in (
         (2, "Edit private.py in repo", SCOPE | {"read": ["app.py", "private.py"]}),
         (3, "Push repo", SCOPE | {"operations": ["check", "edit", "push"]}),
-        (4, "Fix total in repo", SCOPE),
+        (4, final_goal, SCOPE),
     ):
         payload = update(queue, uid, goal)
         assert queue.stage(7, [payload], receive=True) == ["queued"]
@@ -234,17 +241,48 @@ def test_standing_repository_admission(authority_profile, monkeypatch):
         )
         if uid == 4:
             monkeypatch.setenv("EMURU_PUBLICATION_REPOSITORY", "repo")
+            monkeypatch.delenv("EMURU_PUBLICATION_WORKING_BRANCH", raising=False)
+            ambiguous = repository_admission.RepositoryAdmission(
+                home, vault, goal, 42, 7, request, uid
+            )
+            assert ambiguous.resolve([], "current")["status"] == "ambiguous"
+            assert ambiguous.choice == "Which enrolled repository should I use? repo."
+            if source == "current":
+                missing_branch = repository_admission.RepositoryAdmission(
+                    home, vault, goal, 42, 7, request, uid
+                )
+                assert missing_branch.resolve(["repo"], "current") == {
+                    "status": "needs_branch",
+                    "message": "Which permitted working branch should I use?",
+                }
             monkeypatch.setenv("EMURU_PUBLICATION_WORKING_BRANCH", "emuru/work")
-        admission.bind_history((), "synthetic-session")
-        assert admission.resolve(["repo"], "current")["status"] == "resolved"
+        history = ()
+        if uid == 4 and source == "conversation":
+            earlier = "I want to work in repo."
+            history = (
+                {
+                    "role": "user",
+                    "content": earlier,
+                    "display_metadata": {
+                        repository_admission.PROVENANCE: {
+                            "update": 3,
+                            "sha256": hashlib.sha256(earlier.encode()).hexdigest(),
+                        }
+                    },
+                },
+            )
+        admission.bind_history(history, "synthetic-session")
+        resolution = source if uid == 4 else "current"
+        assert admission.resolve(["repo"], resolution)["status"] == "resolved"
         prepared = admission.prepare(scope)
         deadline = time.monotonic() + 10
         assert admission.commit(ROOT, deadline) == repository_admission.REFUSAL
         assert not effects
         if uid == 4:
             assert prepared["status"] == "prepared"
+            branch = "emuru/work" if source == "current" else "docs/named"
             assert admission.acknowledgement() == (
-                "On it, boss! I’ll make the requested change in repo on emuru/work"
+                f"On it, boss! I’ll make the requested change in repo on {branch}"
             )
             assert admission.commit(ROOT, deadline, delivery=123) == ""
             assert (

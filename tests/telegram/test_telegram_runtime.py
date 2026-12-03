@@ -2177,16 +2177,17 @@ def test_conversational_repository_preview_requires_separate_clean_owner_approva
     asyncio.run(asyncio.wait_for(check(), 5))
 
 
+@pytest.mark.parametrize("recovery_entry", ["conversation", "command"])
 def test_creation_recovers_approved_setup_and_conversational_revocation(
-    boundary, tmp_path, monkeypatch
+    boundary, tmp_path, monkeypatch, recovery_entry
 ):
     from vault_helpers import create_vault
 
     from emuru.projects import publication_service, supervisor
 
     b = boundary
-    home = tmp_path / "profile"
-    home.mkdir(mode=0o700)
+    home = b.queue.path.parent.parent
+    home.chmod(0o700)
     projects = home / "emuru-projects"
     projects.mkdir(mode=0o700)
     supervisor._initialize(home)
@@ -2249,7 +2250,13 @@ def test_creation_recovers_approved_setup_and_conversational_revocation(
         payload["message"]["message_id"] += 1000
         b.bot.batch = [b.Update(payload)]
         await b.bot.get_updates()
-        assert await b.bridge.once()
+        await b.bridge.once()
+        assert (
+            b.queue.db.execute(
+                "SELECT state FROM updates WHERE update_id=?", (uid,)
+            ).fetchone()[0]
+            == "completed"
+        )
         return b.network[-1][1]["text"]
 
     async def check():
@@ -2266,7 +2273,15 @@ def test_creation_recovers_approved_setup_and_conversational_revocation(
         )
         assert calls == ["create", "creation-status", "creation-status"]
         selected = True
-        assert await request(3, "finish setting up Lantern") == (
+        retry = "finish setting up Lantern"
+        if recovery_entry == "command":
+            retry = "/project repository-enroll " + json.dumps(
+                dict.fromkeys(
+                    ("repository", "binding", "scope", "per_task", "total", "expires")
+                )
+                | {"repository": "Lantern"}
+            )
+        assert await request(3, retry) == (
             "Galaxerr/Lantern is ready for reviewed edits on emuru/work, boss."
         )
         assert (projects / "managed-repositories/321/README.md").is_file()
@@ -2274,7 +2289,7 @@ def test_creation_recovers_approved_setup_and_conversational_revocation(
             await request(4, "revoke edits for Lantern")
             == "I revoked edit authority for Lantern."
         )
-        assert "revoked" in await request(5, "finish setting up Lantern")
+        assert "revoked" in await request(5, retry)
         assert calls.count("create") == 1
 
     asyncio.run(check())
@@ -2395,7 +2410,15 @@ def test_repository_offer_follows_only_a_saved_new_project_note(
 
 @pytest.mark.parametrize(
     "acceptance",
-    ["button", "/accept", "I approve", "mixed button", "conditional", "uncertain"],
+    [
+        "button",
+        "/accept",
+        "I approve",
+        "mixed button",
+        "mixed reply",
+        "conditional",
+        "uncertain",
+    ],
 )
 def test_reviewed_working_branch_preview_and_exact_owner_approval(
     boundary, tmp_path, monkeypatch, acceptance
@@ -2417,8 +2440,9 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
     policy = home / "mutation-policy.json"
     policy.write_text('{"enabled":false,"roots":["10_Projects"]}')
     policy.chmod(0o600)
-    attempt, evidence, commit = "a" * 32, "b" * 64, "c" * 40
+    attempt, revised_attempt, evidence, commit = "a" * 32, "b" * 32, "b" * 64, "c" * 40
     first, final = "d" * 64, "e" * 64
+    revised = "f" * 64
     goal = "Improve the help text in Lantern on working branch docs/first."
     branch = requested_branch(goal)
     assert branch == "docs/first"
@@ -2435,10 +2459,12 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
         return report
 
     def prepare(home_arg, attempt_arg, branch_arg, owner, bot, request):
-        assert (home_arg, attempt_arg, owner, bot) == (home, attempt, 42, 7)
+        assert (home_arg, owner, bot) == (home, 42, 7)
+        assert attempt_arg == report["attempt"]
         assert branch_arg in {"docs/first", "docs/revised"}
+        identifier = first if branch_arg == "docs/first" else final
         return {
-            "attempt": attempt,
+            "attempt": attempt_arg,
             "status": "preview",
             "repository": "Galaxerr/lantern",
             "repository_id": 1234,
@@ -2448,7 +2474,7 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
             "files": ["README.md"],
             "evidence": evidence,
             "operation": "push",
-            "id": first if branch_arg == "docs/first" else final,
+            "id": revised if attempt_arg == revised_attempt else identifier,
             "actor": "fixture",
             "receipt": None,
             "patch": report["patch"],
@@ -2458,13 +2484,15 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
 
     def approve(home_arg, identifier, owner, bot, request, guard):
         guard()
-        assert identifier == final
+        assert identifier == (revised if acceptance == "conditional" else final)
         approvals.append(request)
         if acceptance == "uncertain":
             return prepare(home_arg, attempt, "docs/revised", owner, bot, request) | {
                 "status": "uncertain",
             }
-        return prepare(home_arg, attempt, "docs/revised", owner, bot, request) | {
+        return prepare(
+            home_arg, report["attempt"], "docs/revised", owner, bot, request
+        ) | {
             "status": "published",
             "receipt": {"commit": commit},
         }
@@ -2547,11 +2575,23 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
             await request(raw(6, f"/project publish-approve {final} ci-disabled"))
             assert b.network[-1][1]["text"] == "This proposal needs a fresh preview."
             assert not approvals
-            return
+            revised_patch = "--- a/README.md\n+++ b/README.md\n-old body\n+new body\n"
+            report.update(
+                attempt=revised_attempt,
+                request=5,
+                patch=revised_patch,
+                publication_branch="docs/revised",
+            )
+            with b.execution._turn_scope(5, notice=True):
+                await b.execution._present_repository_report(
+                    b.bot, report, offer_publication=True
+                )
+            preview = b.network[-1][1]
+            assert revised_patch in preview["text"]
 
         code_delivery = b.bot.proposal_message_id
-        approval_update = 5
-        if acceptance == "mixed button":
+        approval_update = 7 if acceptance == "conditional" else 5
+        if acceptance.startswith("mixed "):
             identity, _ = mutations.begin_request(home, vault, 42, 7, 4, "write note")
             note = mutations.propose_note(
                 home,
@@ -2565,15 +2605,25 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
             await request(raw(5, "I approve"))
             question = b.network[-1][1]["text"]
             assert "10_Projects/release.md" in question and "docs/revised" in question
+            await request(raw(6, "No"))
+            assert b.network[-1][1]["text"] == question
             assert not approvals
             assert not (vault / note["path"]).exists()
-            approval_update = 6
-        if acceptance.endswith("button"):
+            approval_update = 7
+        if acceptance.endswith("button") or acceptance == "conditional":
             accepted = callback_update(approval_update, "", "")
             accepted["callback_query"]["message"]["message_id"] = code_delivery
             accepted["callback_query"]["data"] = preview["reply_markup"][
                 "inline_keyboard"
             ][0][0]["callback_data"]
+        elif acceptance == "mixed reply":
+            accepted = raw(approval_update, "I approve")
+            accepted["message"]["reply_to_message"] = {
+                "message_id": code_delivery,
+                "chat": {"id": 42, "type": "private"},
+                "from": {"id": 7, "is_bot": True},
+                "text": preview["text"],
+            }
         else:
             accepted = raw(
                 approval_update,
