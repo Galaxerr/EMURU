@@ -1111,7 +1111,11 @@ class NativeTelegram:
                         except (OSError, ValueError):
                             await app.bot.send_message(
                                 chat_id=self.queue.owner_id,
-                                text="Which permitted working branch should I use?",
+                                text=(
+                                    f"I couldn’t verify that {admission.branch} is safe "
+                                    "for this edit. No draft was started."
+                                ),
+                                parse_mode=None,
                             )
                             return TurnResult(True)
                         try:

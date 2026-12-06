@@ -1034,6 +1034,44 @@ def test_terminal_notices_use_durable_tool_dispatch_facts(boundary):
     assert b.queue.terminal_notice(7, 999).startswith("I couldn’t finish")
 
 
+@pytest.mark.parametrize("error", [ValueError("ruleset proof missing"), OSError()])
+def test_named_branch_preflight_refusal_starts_no_draft(boundary, monkeypatch, error):
+    from emuru.projects import publication_owner
+
+    b = boundary
+    branch = "emuru/qualification"
+    goal = f"Edit README on branch {branch}."
+    b.queue.stage(7, [raw(1, goal)])
+    b.queue.claim(7)
+
+    def refuse(home, repo, owner, bot, name):
+        assert (repo, owner, bot, name) == ("repo", 42, 7, branch)
+        raise error
+
+    def commit(*_, **__):
+        pytest.fail("A refused branch must never admit a draft")
+
+    async def complete(_):
+        b.execution._current.get().completed = True
+
+    monkeypatch.setattr(publication_owner, "check_branch", refuse)
+    monkeypatch.setattr(b.app, "process_update", complete)
+    admission = NS(
+        acknowledgement=lambda: "Starting the edit",
+        owner_turn=(None, None, goal, 42, 7, 1, 1),
+        selected=("repo", 1),
+        branch=branch,
+        commit=commit,
+    )
+    result = asyncio.run(
+        b.execution._execute_native(raw(1, goal), "owner", admission=admission)
+    )
+    assert result.success
+    assert [data["text"] for _, data in b.network] == [
+        f"I couldn’t verify that {branch} is safe for this edit. No draft was started."
+    ]
+
+
 def test_tool_guard_blocks_late_calls_and_records_before_effect(boundary):
     b = boundary
     calls = []
