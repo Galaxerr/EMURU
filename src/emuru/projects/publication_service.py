@@ -18,11 +18,11 @@ from emuru.projects import github_app
 from emuru.projects.github_transport import GitHub
 from emuru.projects.repository_channel import RepositoryChannel
 from emuru.projects.repository_publication import PublicationError, Publisher, require
+from emuru.projects.ruleset_verifier import PUBLISHER_UID, VERIFIER_UID
 from emuru.vault.mutations import directory, private_directory
 
 SOCKET = Path("/run/emuru-publication/publisher.sock")
 STATE = Path("/var/lib/emuru-publication")
-PUBLISHER_UID = 20002
 DEADLINE = 135
 
 
@@ -113,8 +113,8 @@ def serve():
     group = int(os.environ["EMURU_PUBLICATION_OWNER_GID"])
     require(
         (os.getuid(), os.getgid()) == (PUBLISHER_UID, PUBLISHER_UID)
-        and owner not in {0, PUBLISHER_UID, 20001}
-        and group not in {0, PUBLISHER_UID, 20001}
+        and owner not in {0, PUBLISHER_UID, VERIFIER_UID, 20001}
+        and group not in {0, PUBLISHER_UID, VERIFIER_UID, 20001}
         and set(os.getgroups()) <= {group, PUBLISHER_UID},
         "Publisher and owner must have separate service identities.",
     )

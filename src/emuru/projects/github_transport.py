@@ -5,12 +5,14 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from emuru.projects import github_app as app
+from emuru.projects import ruleset_verifier
 from emuru.projects.process_limits import bounded_process
 from emuru.projects.repository_publication import (
     MAX_RECONCILIATION_PACK,
@@ -21,6 +23,7 @@ from emuru.projects.repository_publication import (
 from emuru.projects.scout import digest
 
 BOT_EMAIL = f"{app.BOT_ID}+{app.BOT}@users.noreply.github.com"
+DEFAULT_LOCK_PUSH_WINDOW = 5
 
 
 @contextmanager
@@ -242,25 +245,30 @@ class GitHub:
 
     def require_default_lock(self, token, default):
         rules = self.call(token, f"/rules/branches/{quote(default, safe='')}")
+        repository = f"{app.OWNER}/{self.name}"
         for rule in rules:
             rule_id = rule.get("ruleset_id")
             if rule.get("type") != "update" or type(rule_id) is not int or rule_id <= 0:
                 continue
             ruleset = self.call(token, f"/rulesets/{rule_id}?includes_parents=false")
-            if (
-                ruleset.get("id") == rule_id
-                and ruleset.get("target") == "branch"
-                and ruleset.get("source_type") == "Repository"
-                and ruleset.get("source") == f"{app.OWNER}/{self.name}"
-                and ruleset.get("enforcement") == "active"
-                and ruleset.get("bypass_actors") == []
-                and ruleset.get("conditions")
-                == {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}}
-                and any(
-                    item.get("type") == "update" for item in ruleset.get("rules", ())
-                )
-            ):
-                return
+            version = ruleset_verifier.ruleset_version(ruleset, repository, rule_id)
+            if version is None:
+                continue
+            proof = {
+                "repository": repository,
+                "repository_id": self.repository_id,
+                "default": default,
+                "ruleset_id": rule_id,
+                "version": version,
+            }
+            if ruleset.get("bypass_actors") == []:
+                return digest(proof)
+            if "bypass_actors" not in ruleset:
+                try:
+                    if ruleset_verifier.verify(proof):
+                        return digest(proof)
+                except (OSError, ValueError):
+                    pass
         raise app.QualificationError(
             "Updating an existing branch requires a verified default-branch ruleset without bypass actors."
         )
@@ -325,10 +333,11 @@ class GitHub:
                 expected in {ZERO, effect["baseline"]},
                 "Publication branch head differs from the reviewed baseline.",
             )
-            if expected != ZERO:
-                self.require_default_lock(token, default)
             commit = self.build(git, effect, changes)
-        return {"expected": expected, "commit": commit, "default": default}
+            prepared = {"expected": expected, "commit": commit, "default": default}
+            if expected != ZERO:
+                prepared["default_lock"] = self.require_default_lock(token, default)
+        return prepared
 
     def push(self, effect, changes, claim):
         working_branch(effect["branch"])
@@ -341,6 +350,15 @@ class GitHub:
             app.require(
                 current == effect["expected"], "Publication branch head is stale."
             )
+            commit = self.build(git, effect, changes)
+            app.require(commit == effect["commit"], "Reviewed commit has changed.")
+            ref = f"refs/heads/{effect['branch']}"
+            expected = "" if current == ZERO else current
+            app.require(
+                current in {ZERO, effect["baseline"]},
+                "Non-fast-forward publication refused.",
+            )
+
             branch = quote(effect["branch"], safe="")
             app.require(
                 not self.call(token, f"/rules/branches/{branch}"),
@@ -353,22 +371,24 @@ class GitHub:
                     and metadata["commit"]["sha"] == current,
                     "Publication branch is protected or stale.",
                 )
-            commit = self.build(git, effect, changes)
-            app.require(commit == effect["commit"], "Reviewed commit has changed.")
             default = self.default_branch(token, git, effect)
             app.require(
                 default == effect.get("default"),
                 "Remote default branch changed since review.",
             )
             if current != ZERO:
-                self.require_default_lock(token, default)
-            ref = f"refs/heads/{effect['branch']}"
-            expected = "" if current == ZERO else current
-            app.require(
-                current in {ZERO, effect["baseline"]},
-                "Non-fast-forward publication refused.",
-            )
-            claim()
+                app.require(
+                    self.require_default_lock(token, default)
+                    == effect.get("default_lock"),
+                    "Default-branch ruleset changed since review.",
+                )
+                deadline = time.monotonic() + DEFAULT_LOCK_PUSH_WINDOW
+                claim(deadline)
+                app.require(
+                    time.monotonic() < deadline, "Publication ruleset check expired."
+                )
+            else:
+                claim()
             git(
                 "push",
                 "--porcelain",

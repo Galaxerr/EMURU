@@ -137,7 +137,8 @@ directory read-only. Preserve the private publication state across restart.
    checks GitHub metadata against Git's remote HEAD and uses a lease on the
    exact approved ref. Existing branches require visible proof of an active
    default-branch update ruleset without bypass actors. If GitHub conceals
-   bypass information from the App, the publisher refuses the update.
+   bypass information from the App, configure the separate verifier below.
+   Existing-branch previews created before verifier support need a fresh preview.
 3. If a push response is lost, use `/project publish-status <preview-digest>`
    to reconcile the exact activity. An uncertain push fences further writes to
    its branch. Status checks never repeat the write.
@@ -145,6 +146,48 @@ directory read-only. Preserve the private publication state across restart.
    readable through publication status. Before live qualification, remove the
    Pull requests permission from the GitHub App and its installation, and
    revoke or wait out any previously issued tokens with that permission.
+
+### Optional verifier for a redacted ruleset
+
+Separately authorize a short-lived fine-grained GitHub token limited to the
+single selected repository, with Administration write and implicit Metadata
+read. GitHub requires ruleset write access to return bypass actors. The token
+can administer that repository if compromised. Only the verifier receives it.
+Its code makes fixed GET requests to GitHub over TLS. Use the same trusted
+candidate image as the publisher and reserve host UID/GID 20003 for this
+verifier. The verifier and publisher must see each other's distinct Unix
+credentials. The owner and coder must have neither identity.
+
+Create a `ruleset-verifier` directory under the publisher's existing
+`EMURU_PUBLICATION_KEY_PARENT`, owned by UID 20003 and GID 20002, mode `2750`.
+Use a separate credential directory with UID/GID 20003 and mode `0700`,
+outside the publisher, owner, coder, source and vault mounts. Store the token
+as a regular, single-link `token` file owned by UID 20003, mode `0400`. Run
+the following in a disposable environment using the selected repository's
+exact name and numeric ID.
+
+```bash
+docker run --rm --user 20003:20003 --read-only --cap-drop=ALL \
+  --security-opt=no-new-privileges:true \
+  --mount "type=bind,src=${EMURU_PUBLICATION_KEY_PARENT}/ruleset-verifier,dst=/run/verifier" \
+  --mount "type=bind,src=${VERIFIER_CREDENTIAL_DIR},dst=/run/verifier-credentials,readonly" \
+  --entrypoint /opt/emuru/.venv/bin/python "${EMURU_IMAGE}" \
+  -I -B -m emuru.projects.ruleset_verifier /run/verifier \
+  "${REPOSITORY_NAME}" "${REPOSITORY_ID}" /run/verifier-credentials/token
+```
+
+The publisher verifies the peer and requests a fresh observation at branch
+admission, preview and push. The verifier rereads the token on each request.
+Stop the verifier and revoke its token to disable the path. After stopping it,
+remove the stale socket before a restart. Missing, revoked, mismatched and
+expired evidence all refuse an existing-branch update. A changed ruleset
+requires a fresh preview and review approval.
+
+Keep the default branch and ruleset configuration stable during publication.
+GitHub enforces the active ruleset when it receives the push, and the Git lease
+checks the reviewed working ref. GitHub provides no transaction that locks
+the ruleset across the verification request and the push. Concurrent
+administrative changes after the last read can change what GitHub enforces.
 
 For a separately authorized rotation window, pause publication, install the
 replacement key atomically, and verify it under the publisher identity using

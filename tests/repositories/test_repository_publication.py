@@ -234,7 +234,7 @@ def test_disposable_git_ref_and_bot_attribution(tmp_path, monkeypatch, scenario)
     import subprocess
     from contextlib import nullcontext
 
-    from emuru.projects import github_app, publication_owner
+    from emuru.projects import github_app, publication_owner, ruleset_verifier
     from emuru.projects.coder.coder_intent import selected_head
     from emuru.projects.coder.coder_journal import BaselineChanged, Journal
     from emuru.projects.github_transport import BOT_EMAIL, GitHub
@@ -333,6 +333,11 @@ test "$ref" != "$(git symbolic-ref HEAD)"
     protected = False
     default_locked = True
     activity_head = baseline
+    admin_bypass = []
+    app_bypass = {}
+    admin_available = True
+    version = "2026-12-06T17:03:34Z"
+    admin_reads = []
 
     def isolated(args, **kwargs):
         if "pass_fds" not in kwargs:
@@ -342,15 +347,23 @@ test "$ref" != "$(git symbolic-ref HEAD)"
         assert app_secret not in repr(env) + repr(args)
         with open(f"/proc/self/fd/{kwargs['pass_fds'][0]}", "rb") as config:
             assert b"extraHeader = Authorization: Basic" in config.read()
+        if "push" in args and scenario in {"race", "guarded-head-race"}:
+            if scenario == "race":
+                git("update-ref", ref, baseline, cwd=remote)
+            git("symbolic-ref", "HEAD", ref, cwd=remote)
         traces.append(args)
         return run(args, **(kwargs | {"env": env}))
 
     monkeypatch.setattr(subprocess, "run", isolated)
 
-    def endpoint(method, path, *, bearer, body, status):
-        assert (
-            method == "GET" and bearer == app_secret and body is None and status == 200
-        )
+    def endpoint(method, path, *, bearer, body=None, status=200):
+        assert method == "GET" and body is None and status == 200
+        administrative = bearer == "fixture_admin_token"
+        assert bearer == app_secret or (managed and administrative)
+        if administrative:
+            admin_reads.append(path)
+            if not admin_available:
+                raise github_app.APIStatusError(method, path, 401)
         if path == "/repos/Galaxerr/project":
             return {
                 "id": 72,
@@ -381,7 +394,14 @@ test "$ref" != "$(git symbolic-ref HEAD)"
                     "ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}
                 },
                 "rules": [{"type": "update"}],
-                **({"bypass_actors": []} if scenario != "working-head" else {}),
+                "updated_at": version,
+                **(
+                    {"bypass_actors": admin_bypass}
+                    if administrative
+                    else {"bypass_actors": []}
+                    if scenario not in {"working-head", "managed"}
+                    else app_bypass
+                ),
             }
         if "/branches/" in path:
             return {
@@ -418,11 +438,23 @@ test "$ref" != "$(git symbolic-ref HEAD)"
 
     transport = GitHub("project", 72, request=endpoint)
     transport.url = remote.as_uri()
+    monkeypatch.setattr(github_app, "KEY_PARENT", str(tmp_path / "no-verifier"))
     monkeypatch.setattr(transport, "token", lambda operation: nullcontext(app_secret))
     publisher = Publisher(state, transport)
     binding = BINDING | {"baseline": baseline, "seed": seed}
 
     if managed:
+
+        def verify(request):
+            try:
+                ruleset_verifier.check(
+                    request, "project", 72, "fixture_admin_token", api=endpoint
+                )
+            except QualificationError:
+                return False
+            return True
+
+        monkeypatch.setattr(ruleset_verifier, "verify", verify)
         with closing(publisher.connect()) as db:
             db.execute(
                 "INSERT INTO creations (name, approval, private, repository_id) VALUES ('project', 'setup', 1, 72)"
@@ -463,6 +495,7 @@ test "$ref" != "$(git symbolic-ref HEAD)"
         with pytest.raises(QualificationError, match="branch moved"):
             preflight()
         git("update-ref", "-d", ref, cwd=remote)
+        admin_reads.clear()
         preflight()
         assert selected_head(tmp_path, policy, branch) == baseline
         preview = publisher.preview(
@@ -487,6 +520,18 @@ test "$ref" != "$(git symbolic-ref HEAD)"
         published = publisher.status(preview["id"], 12, 34)
         assert published["status"] == "published"
         first = published["commit"]
+        assert not admin_reads
+
+        admin_available = False
+        with pytest.raises(QualificationError, match="without bypass actors"):
+            preflight()
+        admin_available = True
+        app_bypass = {"bypass_actors": [{"actor_type": "Integration", "actor_id": 123}]}
+        calls = len(admin_reads)
+        with pytest.raises(QualificationError, match="without bypass actors"):
+            preflight()
+        assert len(admin_reads) == calls
+        app_bypass = {}
 
         default_locked = False
         with pytest.raises(QualificationError, match="default-branch ruleset"):
@@ -548,8 +593,52 @@ test "$ref" != "$(git symbolic-ref HEAD)"
                 second["id"], second_binding, "approve-2", ci_disabled=True
             )
         git("update-ref", ref, first, cwd=remote)
+
+        admin_available = False
+        with pytest.raises(QualificationError, match="without bypass actors"):
+            publisher.approve(
+                second["id"], second_binding, "approve-2", ci_disabled=True
+            )
+        admin_available = True
+
+        with monkeypatch.context() as patch:
+
+            def delay_owner_confirmation(_):
+                patch.setattr(time, "monotonic", lambda: float("inf"))
+
+            with pytest.raises(ValueError, match="ruleset check expired"):
+                publisher.approve(
+                    second["id"],
+                    second_binding,
+                    "approve-2",
+                    ci_disabled=True,
+                    guard=delay_owner_confirmation,
+                )
+        admin_bypass = [{"actor_type": "Integration", "actor_id": 123}]
+        with pytest.raises(QualificationError, match="without bypass actors"):
+            publisher.approve(
+                second["id"], second_binding, "approve-2", ci_disabled=True
+            )
+        admin_bypass = []
+        version = "2026-12-06T17:03:35Z"
+        with pytest.raises(QualificationError, match="ruleset changed since review"):
+            publisher.approve(
+                second["id"], second_binding, "approve-2", ci_disabled=True
+            )
+        assert publisher.row(second["id"])[0]["state"] == "preview"
+        assert git("rev-parse", ref, cwd=remote) == first
+        second = publisher.preview(
+            second_binding,
+            {"operation": "push", "branch": branch},
+            {"README.md": "second\n"},
+            "preview-3",
+        )
+        with pytest.raises(ValueError, match="separate owner approval"):
+            publisher.approve(
+                second["id"], second_binding, "preview-3", ci_disabled=True
+            )
         published = publisher.approve(
-            second["id"], second_binding, "approve-2", ci_disabled=True
+            second["id"], second_binding, "approve-3", ci_disabled=True
         )
         assert published["status"] == "published"
         assert selected_head(tmp_path, policy, branch) == first
@@ -595,12 +684,6 @@ test "$ref" != "$(git symbolic-ref HEAD)"
     assert preview["default"] == "main"
     assert preview["expected"] == (baseline if existing_head else ZERO)
 
-    def race(_):
-        if scenario == "race":
-            git("update-ref", "refs/heads/publication/fixture", baseline, cwd=remote)
-        if scenario in {"race", "guarded-head-race"}:
-            git("symbolic-ref", "HEAD", "refs/heads/publication/fixture", cwd=remote)
-
     if scenario == "default-changed":
         git("update-ref", "refs/heads/trunk", baseline, cwd=remote)
         git("symbolic-ref", "HEAD", "refs/heads/trunk", cwd=remote)
@@ -615,7 +698,6 @@ test "$ref" != "$(git symbolic-ref HEAD)"
                 binding,
                 "request-2",
                 ci_disabled=True,
-                guard=race,
             )
         assert not any("push" in args for args in traces)
         return
@@ -624,7 +706,6 @@ test "$ref" != "$(git symbolic-ref HEAD)"
         binding,
         "request-2",
         ci_disabled=True,
-        guard=race,
     )
     if scenario in {"race", "guarded-head-race"}:
         assert result["status"] == "uncertain"

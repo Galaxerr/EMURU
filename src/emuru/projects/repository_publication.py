@@ -474,7 +474,7 @@ class Publisher:
             "Stored publication changes differ from the preview.",
         )
 
-        def claim():
+        def claim(deadline=None):
             if guard is not None:
                 guard(identifier)
             now = self.clock()
@@ -486,6 +486,10 @@ class Publisher:
             )
             with closing(self.connect()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
+                require(
+                    deadline is None or time.monotonic() < deadline,
+                    "Publication ruleset check expired.",
+                )
                 claimed = db.execute(
                     """
                     UPDATE previews SET approval_request=?, state='uncertain', changes='{}'
