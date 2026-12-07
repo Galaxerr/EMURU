@@ -416,7 +416,7 @@ def test_registry_adapter_starts_consumer_and_drains_ingress(
         assert b.queue.status() == {"completed": 1}
         assert b.execution.identity()[0] == b.bot.id == 7
         assert b.network == [
-            ("sendMessage", {"chat_id": 42, "text": "Got your message."}),
+            ("sendMessage", {"chat_id": 42, "text": "On it, Boss!."}),
             ("sendMessage", {"chat_id": 42, "text": "native reply"}),
         ]
         await adapter.disconnect()
@@ -1858,9 +1858,7 @@ def test_owner_text_receipt_precedes_native_model_call(boundary, text):
         ]
         await b.bot.get_updates()
         assert b.effects == []
-        assert b.network == [
-            ("sendMessage", {"chat_id": 42, "text": "Got your message."})
-        ]
+        assert b.network == [("sendMessage", {"chat_id": 42, "text": "On it, Boss!."})]
         await b.bot.get_updates()
         assert len(b.network) == 1
         assert await b.bridge.once()
@@ -1935,7 +1933,7 @@ def test_slow_receipt_keeps_poll_and_local_stop_available(boundary, monkeypatch)
     send = b.bot.send_message
 
     async def slow_send(*args, **kwargs):
-        if kwargs["text"] == "Got your message.":
+        if kwargs["text"] == "On it, Boss!.":
             waiting.set()
             await release.wait()
         return await send(*args, **kwargs)
@@ -1970,7 +1968,7 @@ def test_later_receipt_does_not_block_acknowledged_turn(boundary, monkeypatch):
     send = b.bot.send_message
 
     async def slow_send(*args, **kwargs):
-        if kwargs["text"] == "Got your message.":
+        if kwargs["text"] == "On it, Boss!.":
             waiting.set()
             await release.wait()
         return await send(*args, **kwargs)

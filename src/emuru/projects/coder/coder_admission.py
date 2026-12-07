@@ -241,7 +241,7 @@ class RepositoryAdmission:
     def acknowledgement(self):
         if self.plan is None or self.branch is None:
             return None
-        return f"On it, boss! I’ll make the requested change in {self.selected[0]} on {self.branch}"
+        return f"I’ll make the requested change in {self.selected[0]} on {self.branch}"
 
     def commit(self, root, deadline, *, delivery=None):
         if self.plan is None:

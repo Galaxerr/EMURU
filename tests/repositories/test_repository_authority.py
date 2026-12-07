@@ -282,7 +282,7 @@ def test_standing_repository_admission(authority_profile, monkeypatch, source):
             assert prepared["status"] == "prepared"
             branch = "emuru/work" if source == "current" else "docs/named"
             assert admission.acknowledgement() == (
-                f"On it, boss! I’ll make the requested change in repo on {branch}"
+                f"I’ll make the requested change in repo on {branch}"
             )
             assert admission.commit(ROOT, deadline, delivery=123) == ""
             assert (

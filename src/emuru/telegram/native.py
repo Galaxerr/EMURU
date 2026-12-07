@@ -210,7 +210,7 @@ class NativeTelegram:
 
         while not self.worker._stopping and (row := self.queue.claim_receipt(bot.id)):
             note = note_request(row["text"]) if row["original"] else None
-            text, proceed = note or ("Got your message.", True)
+            text, proceed = note or ("On it, Boss!.", True)
             try:
                 async with asyncio.timeout(self.turn_timeout):
                     with self._turn_scope(row["update_id"], notice=True):

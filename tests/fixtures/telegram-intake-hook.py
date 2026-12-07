@@ -51,7 +51,7 @@ class TelegramTransport(BaseRequest):
             result = True
         elif command == "sendMessage":
             assert request_data.parameters["chat_id"] == 42
-            assert request_data.parameters["text"] == "Got your message."
+            assert request_data.parameters["text"] == "On it, Boss!."
             self.record("sent")
             result = {**UPDATE["message"], "from": BOT}
         else:
