@@ -215,7 +215,7 @@ async def qualify(home):
                     DISCUSS in str(message["content"])
                     for message in messages[:turn_start]
                 )
-            assert ("send", active, "On it, Boss!.") in events
+            assert ("send", active, "On it, boss!") in events
             events.append(("model", active))
             assert {
                 item["function"]["name"] for item in payload["tools"]
@@ -443,7 +443,7 @@ async def qualify(home):
             assert "confirmation" not in intent
             sent = [event[2] for event in events if event[:2] == ("send", uid)]
             assert sent == [
-                "On it, Boss!.",
+                "On it, boss!",
                 f"Planning repository attempt {intent['attempt']}.",
             ]
         assert len({row["native_session"] for row in intents}) == 1

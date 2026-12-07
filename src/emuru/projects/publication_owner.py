@@ -155,10 +155,7 @@ def destination(home, records, attempt, owner, bot):
         )
         return repository, {}
     policy = authority._active(records, repository)
-    require(
-        policy is not None and policy["request"] == managed["approval"],
-        "The managed repository enrollment is no longer active.",
-    )
+    repository_setup.require_managed_policy(managed, policy, owner, bot)
     return repository, {
         "created": {"name": managed["name"], "repository_id": managed["repository_id"]}
     }
@@ -185,7 +182,9 @@ def check_branch(home, repository, owner, bot, branch):
     )
 
 
-def reconcile_managed_branch(home, repository, managed, target, owner, bot):
+def reconcile_managed_branch(
+    home, repository, managed, target, owner, bot, *, renew_generation=None
+):
     branch = target["branch"]
     expected_path = (
         Path(home)
@@ -196,13 +195,22 @@ def reconcile_managed_branch(home, repository, managed, target, owner, bot):
     def selection(records):
         require_admission(records)
         policy = authority._active(records, repository)
-        require(
-            policy is not None
-            and policy["request"] == managed["approval"]
-            and (policy["owner"], policy["bot"]) == (owner, bot)
-            and policy["issued"] <= time.time() < policy["expires"],
-            "The managed repository enrollment is no longer active.",
+        repository_setup.require_managed_policy(
+            managed, policy, owner, bot, expired=renew_generation is not None
         )
+        require(
+            policy.get("branch", branch) == branch,
+            "The requested branch is outside the approved managed grant.",
+        )
+        if renew_generation is not None:
+            require(
+                policy["generation"] == renew_generation
+                and policy["expires"] <= time.time()
+                and managed["setup"]["branch"] == branch
+                and repository_setup.destination(home, repository, owner, bot)
+                == managed,
+                "The approved repository, branch, or edit grant changed.",
+            )
         repo = authority.repository_source(home, repository, policy["binding"])
         choice = read_choice(home, repository)
         require(
@@ -219,9 +227,19 @@ def reconcile_managed_branch(home, repository, managed, target, owner, bot):
     try:
         with transaction(home) as (records, _):
             ref, baseline = selection(records)
-        result = call(target | {"baseline": baseline, "owner": owner, "bot": bot})
+        result = call(
+            target
+            | {"baseline": baseline, "owner": owner, "bot": bot}
+            | ({"verify_write": True} if renew_generation is not None else {})
+        )
         if result == {"status": "permitted"}:
-            return
+            if renew_generation is not None:
+                with transaction(home) as (records, _):
+                    require(
+                        selection(records) == (ref, baseline),
+                        "The managed checkout changed during reconciliation.",
+                    )
+            return baseline
         commit, payload = result.get("commit"), result.get("pack")
         require(
             result.get("status") == "permitted"
@@ -260,6 +278,7 @@ def reconcile_managed_branch(home, repository, managed, target, owner, bot):
                 commit,
                 ZERO if ref == "HEAD" else baseline,
             )
+        return commit
     except SubprocessError as error:
         raise PublicationError(
             "The managed checkout could not be reconciled."

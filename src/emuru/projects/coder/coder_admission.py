@@ -29,6 +29,7 @@ GUIDANCE = (
 PROVENANCE = "emuru_repository_owner_text"
 _active = ContextVar("emuru_repository_admission", default=None)
 REFUSAL = "What would you like me to change within the repository’s approved scope?"
+UNAVAILABLE = "No current repository edit grant is available."
 
 
 def mentions(text, reference):
@@ -62,6 +63,8 @@ class RepositoryAdmission:
         self.allowed_scope = None
         self.context = None
         self.resolution_started = False
+        self.renewal = None
+        self.verified_baseline = None
         self.choice = None
         self.plan = None
         self.history = ()
@@ -128,25 +131,65 @@ class RepositoryAdmission:
         self.resolution_started = True
         references = tuple(dict.fromkeys(ref.casefold() for ref in references))
         if not supervisor.enabled(home) or not self.provider:
-            return {"status": "unavailable"}
+            return self.refuse("Repository edit admission is unavailable.")
         repository_intent.intake(*self.owner_turn)
         if len(goal.encode()) > authority.MAX_GOAL_BYTES:
-            return {
-                "status": "refused",
-                "message": f"Keep the repository request within {authority.MAX_GOAL_BYTES} UTF-8 bytes.",
-            }
+            return self.refuse(
+                f"Keep the repository request within {authority.MAX_GOAL_BYTES} UTF-8 bytes.",
+                status="refused",
+            )
         with transaction(home) as (records, _):
             require_admission(records)
             eligible = repository_intent.policies(records, owner, bot)
-            if not eligible:
-                return {"status": "unavailable"}
+            expired = {}
+            if source != "new" and (references or not eligible):
+                for policy in records:
+                    if (
+                        policy["kind"] != "repository-policy"
+                        or (policy["owner"], policy["bot"]) != (owner, bot)
+                        or policy["expires"] > time.time()
+                    ):
+                        continue
+                    repository = policy["repository"]
+                    if (
+                        policy is authority._active(records, repository)
+                        and (not references or repository in references)
+                        and (
+                            managed := repository_setup.destination(
+                                home, repository, owner, bot
+                            )
+                        )
+                        and not managed.get("setup_revoked")
+                    ):
+                        eligible[repository] = policy["scope"]
+                        expired[repository] = managed
             if len(references) == 1:
                 selected = references[0]
                 evidence = self.history if source == "conversation" else (goal,)
-                if selected not in eligible or not any(
-                    mentions(message, selected) for message in evidence
-                ):
-                    return self.choose("unknown", eligible)
+                if not any(mentions(message, selected) for message in evidence):
+                    return (
+                        self.choose("unknown", eligible)
+                        if eligible
+                        else self.refuse(UNAVAILABLE)
+                    )
+                if selected not in eligible:
+                    managed = repository_setup.destination(home, selected, owner, bot)
+                    if managed and (
+                        managed.get("setup_revoked")
+                        or any(
+                            row["kind"] == "repository-revoke"
+                            and row["repository"] == selected
+                            for row in records
+                        )
+                    ):
+                        return self.refuse(
+                            "Edit authority for this repository was revoked."
+                        )
+                    return (
+                        self.choose("unknown", eligible)
+                        if eligible
+                        else self.refuse(UNAVAILABLE)
+                    )
                 if source == "conversation":
                     self.context = next(
                         (
@@ -157,15 +200,31 @@ class RepositoryAdmission:
                         ),
                         None,
                     )
+            elif not eligible:
+                return self.refuse(UNAVAILABLE)
             elif source == "implicit" and len(eligible) == 1:
                 selected = next(iter(eligible))
             else:
                 return self.choose("ambiguous", eligible)
             scope = eligible[selected]
             if self.provider not in scope["providers"]:
-                return {"status": "unavailable"}
+                return self.refuse(
+                    "The current edit provider is outside the approved scope."
+                )
             self.new_project = source == "new"
-            destination = repository_setup.destination(home, selected, owner, bot)
+            policy = authority._active(records, selected)
+            destination = expired.get(selected) or repository_setup.destination(
+                home, selected, owner, bot
+            )
+            if destination:
+                if self.new_project:
+                    return self.refuse(
+                        "This repository already has a managed checkout.",
+                        status="refused",
+                    )
+                repository_setup.require_managed_policy(
+                    destination, policy, owner, bot, expired=selected in expired
+                )
             if not self.new_project and (
                 destination
                 or os.environ.get("EMURU_PUBLICATION_REPOSITORY") == selected
@@ -184,12 +243,19 @@ class RepositoryAdmission:
                     self.branch = working_branch(branch)
                 except ValueError:
                     return {"status": "needs_branch", "message": self.choice}
+                approved_branch = (
+                    default if selected in expired else policy.get("branch")
+                )
+                if approved_branch is not None and self.branch != approved_branch:
+                    return self.refuse(
+                        "The requested branch is outside the approved managed grant.",
+                        status="refused",
+                    )
+                if selected in expired:
+                    self.renewal = (destination, policy)
                 self.choice = None
             self.allowed_scope = scope
-            self.selected = (
-                selected,
-                authority._active(records, selected)["generation"],
-            )
+            self.selected = (selected, policy["generation"])
             return {
                 "status": "resolved",
                 "repository": selected,
@@ -199,6 +265,10 @@ class RepositoryAdmission:
                     "Include every write and create path in read, plus an allowed baseline file."
                 ),
             }
+
+    def refuse(self, message, *, status="unavailable"):
+        self.choice = f"{message} No draft was started."
+        return {"status": status, "message": self.choice}
 
     def choose(self, status, eligible):
         choices = sorted(eligible)
@@ -232,6 +302,17 @@ class RepositoryAdmission:
         ):
             self.choice = REFUSAL
             return {"status": "refused", "message": REFUSAL}
+        if self.renewal is not None:
+            limits = self.renewal[1]["per_task"]
+            if (
+                not 0 < len(scope["checks"]) <= limits["checks"]
+                or limits["model_iterations"] < 2
+                or not (scope["write"] or scope["create"])
+            ):
+                return self.refuse(
+                    "The requested edit and checks do not fit the approved grant.",
+                    status="refused",
+                )
         self.plan = {"repository": self.selected[0], "scope": scope}
         return {
             "status": "prepared",
@@ -243,9 +324,50 @@ class RepositoryAdmission:
             return None
         return f"I’ll make the requested change in {self.selected[0]} on {self.branch}"
 
+    def verify_renewal(self):
+        from emuru.projects.publication_owner import reconcile_managed_branch
+
+        managed, policy = self.renewal
+        home, _, _, owner, bot, _, _ = self.owner_turn
+        repository = self.selected[0]
+        repository_intent.intake(*self.owner_turn)
+        repository_setup.require_renewable_setup(home, managed, policy)
+        target = {
+            "kind": "check-branch",
+            "branch": self.branch,
+            "created": {
+                "name": managed["name"],
+                "repository_id": managed["repository_id"],
+            },
+        }
+        return reconcile_managed_branch(
+            home,
+            repository,
+            managed,
+            target,
+            owner,
+            bot,
+            renew_generation=policy["generation"],
+        )
+
+    def renew(self, deadline, baseline):
+        managed, policy = self.renewal
+        home = self.owner_turn[0]
+        repository = self.selected[0]
+        intent = repository_intent.intake(*self.owner_turn)
+        renewed = repository_setup.renew(
+            home, repository, managed, policy, intent, deadline, baseline
+        )
+        self.selected = (repository, renewed["generation"])
+        self.verified_baseline = baseline
+
     def commit(self, root, deadline, *, delivery=None):
         if self.plan is None:
-            return self.choice if not self.other_tool else None
+            if self.choice:
+                return self.choice
+            if self.resolution_started and not self.other_tool:
+                return "The repository edit was not prepared. No draft was started."
+            return None
         if time.monotonic() >= deadline:
             return REFUSAL
         home, vault, *_ = self.owner_turn
@@ -264,8 +386,11 @@ class RepositoryAdmission:
                 new_project=self.new_project,
                 branch=self.branch,
                 delivery=delivery,
+                **({"baseline": self.verified_baseline} if self.renewal else {}),
             )
-        except ValueError:
+        except ValueError as error:
+            if self.renewal:
+                return f"{error} No draft was started."
             return REFUSAL
         except OSError:
             return "Repository admission outcome is uncertain. Inspect status before retrying."
@@ -284,15 +409,18 @@ def resolve_tool(args, **_):
         or len(references) > 16
         or any(type(ref) is not str or not 0 < len(ref) <= 512 for ref in references)
     ):
-        result = {
-            "status": "refused",
-            "message": "Supply the repository references only.",
-        }
+        result = admission.refuse(
+            "Supply the repository references only.", status="refused"
+        )
     else:
         try:
             result = admission.resolve(references, source)
-        except (ValueError, OSError):
-            result = {"status": "refused", "message": REFUSAL}
+        except ValueError as error:
+            result = admission.refuse(str(error), status="refused")
+        except OSError:
+            result = admission.refuse(
+                "Repository edit authority could not be checked.", status="refused"
+            )
     return json.dumps(result)
 
 

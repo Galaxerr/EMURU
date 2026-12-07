@@ -385,7 +385,7 @@ def revoke_setup(execution, row, text, request):
     repository = repository_setup.local_name(data["name"])
     policy = authority._active(snapshot(home), repository)
     if policy is not None:
-        if policy["request"] != row["id"]:
+        if policy.get("setup", policy["request"]) != row["id"]:
             raise ValueError("This setup belongs to a different enrollment.")
         authority._commit(
             home,

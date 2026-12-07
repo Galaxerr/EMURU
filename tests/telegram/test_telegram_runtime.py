@@ -416,7 +416,7 @@ def test_registry_adapter_starts_consumer_and_drains_ingress(
         assert b.queue.status() == {"completed": 1}
         assert b.execution.identity()[0] == b.bot.id == 7
         assert b.network == [
-            ("sendMessage", {"chat_id": 42, "text": "On it, Boss!."}),
+            ("sendMessage", {"chat_id": 42, "text": "On it, boss!"}),
             ("sendMessage", {"chat_id": 42, "text": "native reply"}),
         ]
         await adapter.disconnect()
@@ -1034,6 +1034,150 @@ def test_terminal_notices_use_durable_tool_dispatch_facts(boundary):
     assert b.queue.terminal_notice(7, 999).startswith("I couldn’t finish")
 
 
+def test_expired_enrollment_reply(boundary, monkeypatch, tmp_path):
+    from contextlib import nullcontext
+
+    from emuru.projects.coder import coder_admission
+    from emuru.vault import mutations
+
+    b = boundary
+    b.execution.mutation_target = (None, None)
+    monkeypatch.setattr(mutations, "authenticated_request", lambda *_: "request")
+    monkeypatch.setattr(mutations, "request_previews", lambda *_: [])
+    goal = "Edit README in repo"
+    payload = raw(1, goal)
+    b.queue.stage(7, [payload])
+    b.queue.claim(7)
+    monkeypatch.setenv("EMURU_REPOSITORY_PROVIDER", "approved")
+    monkeypatch.setattr(coder_admission.supervisor, "enabled", lambda _: True)
+    monkeypatch.setattr(coder_admission.repository_intent, "intake", lambda *_: None)
+    monkeypatch.setattr(coder_admission, "require_admission", lambda _: None)
+
+    def admit(*_, **__):
+        pytest.fail("A refused request must never admit a draft")
+
+    monkeypatch.setattr(coder_admission.repository_intent, "admit", admit)
+    records = [
+        {
+            "kind": "repository-policy",
+            "repository": "repo",
+            "owner": 42,
+            "bot": 7,
+            "expires": 1,
+            "scope": {},
+        }
+    ]
+    monkeypatch.setattr(
+        coder_admission, "transaction", lambda _: nullcontext((records, None))
+    )
+    admission = coder_admission.RepositoryAdmission(
+        tmp_path, None, goal, 42, 7, "request", 1
+    )
+
+    async def complete(_):
+        assert (
+            json.loads(
+                admission.dispatch(
+                    coder_admission.RESOLVE,
+                    coder_admission.resolve_tool,
+                    {"references": ["repo"], "source": "current"},
+                )
+            )["status"]
+            == "unavailable"
+        )
+        await b.app.bot.send_message(chat_id=42, text="Done.")
+        b.execution._current.get().completed = True
+
+    monkeypatch.setattr(b.app, "process_update", complete)
+    assert asyncio.run(
+        b.execution._execute_native(payload, "owner", admission=admission)
+    ).success
+    messages = [
+        data["text"] for endpoint, data in b.network if endpoint == "sendMessage"
+    ]
+    assert (
+        messages and "Done." not in messages and "No draft was started." in messages[-1]
+    )
+
+
+@pytest.mark.parametrize("outcome", ["success", "refused", "timeout", "receipt_failed"])
+def test_managed_renewal_continues_the_native_edit_turn(boundary, monkeypatch, outcome):
+    from emuru.vault import mutations
+
+    b = boundary
+    goal = "Edit README in repo"
+    payload = raw(1, goal)
+    b.queue.stage(7, [payload])
+    b.queue.claim(7)
+    b.execution.mutation_target = (None, None)
+    monkeypatch.setattr(mutations, "authenticated_request", lambda *_: "request")
+    monkeypatch.setattr(mutations, "request_previews", lambda *_: [])
+    branch = "emuru/work"
+    steps = []
+    baseline = "a" * 40
+
+    async def complete(_):
+        steps.append("model")
+        await b.app.bot.send_message(chat_id=42, text="Done.")
+        b.execution._current.get().completed = True
+
+    def verify():
+        steps.append("verified")
+        if outcome == "refused":
+            raise ValueError("The managed branch moved.")
+        if outcome == "timeout":
+            raise TimeoutError
+        return baseline
+
+    def renew(deadline, head):
+        assert head == baseline
+        steps.append("renewed")
+
+    def commit(root, deadline, *, delivery):
+        assert delivery == 501
+        steps.append("admitted")
+        return ""
+
+    send = b.bot.send_message
+
+    async def deliver(**kwargs):
+        if outcome == "receipt_failed" and kwargs["text"] == "Starting the edit":
+            raise OSError
+        await send(**kwargs)
+        return NS(message_id=501)
+
+    monkeypatch.setattr(b.app, "process_update", complete)
+    monkeypatch.setattr(b.bot, "send_message", deliver)
+    admission = NS(
+        acknowledgement=lambda: "Starting the edit",
+        renewal=True,
+        verify_renewal=verify,
+        renew=renew,
+        commit=commit,
+        branch=branch,
+        owner_turn=(None, None, goal, 42, 7, "request", 1),
+    )
+    result = asyncio.run(
+        b.execution._execute_native(payload, "owner", admission=admission)
+    )
+    messages = [data["text"] for _, data in b.network]
+    if outcome == "receipt_failed":
+        assert not result.success and result.error_code == "receipt_failed"
+        assert not messages
+        assert steps == ["model", "verified", "renewed"]
+    else:
+        assert result.success
+        expected = {
+            "refused": "The managed branch moved. No draft was started.",
+            "timeout": "Managed repository grant verification timed out. No draft was started.",
+            "success": "Starting the edit",
+        }
+        assert messages == [expected[outcome]]
+        assert steps == ["model", "verified"] + (
+            ["renewed", "admitted"] if outcome == "success" else []
+        )
+
+
 @pytest.mark.parametrize("error", [ValueError("ruleset proof missing"), OSError()])
 def test_named_branch_preflight_refusal_starts_no_draft(boundary, monkeypatch, error):
     from emuru.projects import publication_owner
@@ -1058,6 +1202,7 @@ def test_named_branch_preflight_refusal_starts_no_draft(boundary, monkeypatch, e
     monkeypatch.setattr(b.app, "process_update", complete)
     admission = NS(
         acknowledgement=lambda: "Starting the edit",
+        renewal=None,
         owner_turn=(None, None, goal, 42, 7, 1, 1),
         selected=("repo", 1),
         branch=branch,
@@ -1858,7 +2003,7 @@ def test_owner_text_receipt_precedes_native_model_call(boundary, text):
         ]
         await b.bot.get_updates()
         assert b.effects == []
-        assert b.network == [("sendMessage", {"chat_id": 42, "text": "On it, Boss!."})]
+        assert b.network == [("sendMessage", {"chat_id": 42, "text": "On it, boss!"})]
         await b.bot.get_updates()
         assert len(b.network) == 1
         assert await b.bridge.once()
@@ -1933,7 +2078,7 @@ def test_slow_receipt_keeps_poll_and_local_stop_available(boundary, monkeypatch)
     send = b.bot.send_message
 
     async def slow_send(*args, **kwargs):
-        if kwargs["text"] == "On it, Boss!.":
+        if kwargs["text"] == "On it, boss!":
             waiting.set()
             await release.wait()
         return await send(*args, **kwargs)
@@ -1968,7 +2113,7 @@ def test_later_receipt_does_not_block_acknowledged_turn(boundary, monkeypatch):
     send = b.bot.send_message
 
     async def slow_send(*args, **kwargs):
-        if kwargs["text"] == "On it, Boss!.":
+        if kwargs["text"] == "On it, boss!":
             waiting.set()
             await release.wait()
         return await send(*args, **kwargs)

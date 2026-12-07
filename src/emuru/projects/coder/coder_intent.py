@@ -140,6 +140,7 @@ def validate_record(value, records, *, before_card=False):
         policy is None
         or type(value["policy"]) is not int
         or value["policy"] != policy["generation"]
+        or ("branch" in policy and value.get("branch") != policy["branch"])
         or any(intent[k] != policy[k] for k in ("owner", "bot"))
         or type(intent["update"]) is not int
         or intent["update"] < 0
@@ -268,6 +269,7 @@ def admit(
     new_project=False,
     branch=None,
     delivery=None,
+    baseline=None,
 ):
     verified = intake(
         home,
@@ -300,6 +302,7 @@ def admit(
         "policy": policy_generation,
         **({"context": context} if context is not None else {}),
         **({"branch": branch, "delivery": delivery} if branch is not None else {}),
+        **({"baseline": baseline} if baseline is not None else {}),
     }
     with supervisor._locked(home, write=True) as (parent, size, marker):
         records, size = supervisor._records(parent, size, marker)
@@ -477,7 +480,9 @@ def _admit(home, root, records, size, value):
         raise ValueError("Repository enrollment expired.")
     require_unused_repository_card(home, value["attempt"])
     head = selected_head(home, policy, value.get("branch"))
-    value.setdefault("baseline", head)
+    if value.get("baseline", head) != head:
+        raise ValueError("The managed baseline changed after verification.")
+    value["baseline"] = head
     if time.time() >= policy["expires"]:
         raise ValueError("Repository authority expired before admission.")
     prepared, size = supervisor._append(

@@ -213,16 +213,42 @@ def validate_record(value, records):
         ):
             raise ValueError("Invalid or repeated repository control receipt.")
         if kind == "repository-policy":
+            renewal = "setup" in value
+            if renewal:
+                from emuru.projects.repository_publication import working_branch
+
+                working_branch(value.get("branch"))
+            if renewal and (
+                active is None
+                or not _positive(value.get("issued"))
+                or active["expires"] > value["issued"]
+                or active.get("setup", active["request"]) != value["setup"]
+                or active.get("branch", value["branch"]) != value["branch"]
+                or any(
+                    value.get(key) != active.get(key)
+                    for key in (
+                        "owner",
+                        "bot",
+                        "binding",
+                        "scope",
+                        "per_task",
+                        "total",
+                        "checks_binding",
+                    )
+                )
+            ):
+                raise ValueError("The expired managed repository grant changed.")
             if (
                 fields
                 != CONTROL
                 | {"binding", "scope", "per_task", "total", "expires", "issued"}
                 | ({"checks_binding"} if "checks_binding" in value else set())
+                | ({"setup", "branch"} if renewal else set())
                 or (
                     "checks_binding" in value
                     and not _token(value["checks_binding"], "[0-9a-f]{64}")
                 )
-                or active is not None
+                or (active is not None and not renewal)
                 or not _token(value["binding"], "[0-9a-f]{64}")
                 or not _scope(value["scope"])
                 or not _limits(value["per_task"])
@@ -371,7 +397,7 @@ def _response(kind, generation):
     return f"Repository policy revoked at generation {generation}."
 
 
-def _commit(home, value, *, refuse_revoked=False):
+def _commit(home, value, *, refuse_revoked=False, guard=None):
     with supervisor._locked(home, write=True) as (parent, size, marker):
         records, size = supervisor._records(parent, size, marker)
         if refuse_revoked and any(
@@ -418,6 +444,8 @@ def _commit(home, value, *, refuse_revoked=False):
                     + value["expires"] * 1_000_000_000
                     - time.time_ns()
                 )
+        if guard is not None:
+            guard(records)
         return supervisor._append(
             Path(home) / "emuru-projects/supervisor",
             records,

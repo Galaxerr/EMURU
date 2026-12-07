@@ -94,12 +94,11 @@ def enroll(queue, binding, *, tasks=1):
     return "/project repository-enroll " + json.dumps(policy)
 
 
-def test_managed_setup_binds_independent_checkouts_and_respects_revocation(
-    authority_profile,
-):
-    from emuru.projects import github_app, repository_setup
+@pytest.fixture
+def managed_preset(authority_profile):
+    from emuru.projects import repository_setup
 
-    home, queue, _ = authority_profile
+    home, _, _ = authority_profile
     contracts = {
         "unit": {
             "path": "app.py",
@@ -123,7 +122,17 @@ def test_managed_setup_binds_independent_checkouts_and_respects_revocation(
         path = projects / name
         path.write_text(json.dumps(value))
         path.chmod(0o600)
-    approved = repository_setup.preset(home)
+    return repository_setup.preset(home)
+
+
+def test_managed_setup_binds_independent_checkouts_and_respects_revocation(
+    authority_profile, managed_preset
+):
+    from emuru.projects import github_app, repository_setup
+
+    home, queue, _ = authority_profile
+    projects = home / "emuru-projects"
+    approved = managed_preset
     expires = int(time.time()) + 300
 
     def complete(name, repository_id, approval):
@@ -165,6 +174,212 @@ def test_managed_setup_binds_independent_checkouts_and_respects_revocation(
     with pytest.raises(ValueError, match="revoked"):
         complete("Lantern", 1024, "a" * 32)
     assert complete("Beacon", 2048, "b" * 32) == "beacon"
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        (None, None),
+        ("branch", "outside the approved managed grant"),
+        ("scope", "approved scope"),
+        ("checks", "scope, limits, or checks changed"),
+        ("revoked", "was revoked"),
+        ("remote", "The managed branch moved"),
+        ("baseline", "The managed baseline changed after verification"),
+        ("checkout", "checkout could not be reconciled"),
+        ("owner", "admitted owner"),
+        ("revoked-during-verification", "no longer active"),
+    ],
+)
+def test_expired_managed_grant_continues_same_edit(
+    authority_profile, managed_preset, monkeypatch, failure, reason
+):
+    from emuru.projects import github_app, publication_owner, repository_setup
+    from emuru.projects.repository_publication import PublicationError
+    from emuru.projects.scout import git
+
+    home, queue, _ = authority_profile
+    now = int(time.time())
+    expires = now + managed_preset["seconds"]
+    approval = "a" * 32
+    payload = {
+        "name": "Lantern",
+        "repository_id": 1024,
+        "setup": managed_preset,
+        "setup_expires": expires,
+    }
+    queue.db.execute(
+        """INSERT INTO repository_prompts
+           (id, owner, bot, source, source_update, kind, payload, expires, decision)
+           VALUES (?, 42, 7, 'creation', 1, 'create', ?, ?, 'a')""",
+        (approval, json.dumps(payload), expires),
+    )
+    repository_setup.complete(
+        home,
+        {
+            "status": "created",
+            "repository": f"{github_app.OWNER}/Lantern",
+            "repository_id": 1024,
+        },
+        payload,
+        approval,
+        42,
+        7,
+    )
+    previous = authority._active(supervisor_lifecycle.snapshot(home), "lantern")
+    checkout = authority.repository_source(home, "lantern", previous["binding"])
+    baseline = git(checkout, "rev-parse", "HEAD").decode().strip()
+    revoke = f'/project repository-revoke {{"repository":"lantern","policy":{previous["generation"]}}}'
+    monkeypatch.setattr(time, "time", lambda: expires + 1)
+    if failure == "revoked":
+        assert "revoked" in control(home, queue, 2, update(queue, 2, revoke))
+    if failure == "checks":
+        path = home / "emuru-projects/repository-checks.json"
+        checks = json.loads(path.read_text())
+        checks["unit"]["cases"][0]["expected"] = 2
+        path.write_text(json.dumps(checks))
+    if failure == "checkout":
+        git(checkout, "symbolic-ref", "HEAD", "refs/heads/changed")
+
+    monkeypatch.setenv("EMURU_REPOSITORY_PROVIDER", "approved")
+    calls = []
+
+    def remote(message):
+        calls.append(message)
+        if failure == "remote":
+            raise PublicationError(
+                "The managed branch moved since its last confirmed publication."
+            )
+        if failure == "revoked-during-verification":
+            authority._commit(
+                home,
+                {
+                    "kind": "repository-revoke",
+                    "repository": "lantern",
+                    "owner": 42,
+                    "bot": 7,
+                    "request": "b" * 32,
+                    "text_hash": "0" * 64,
+                    "policy": previous["generation"],
+                },
+            )
+        return {"status": "permitted"}
+
+    monkeypatch.setattr(publication_owner, "call", remote)
+    monkeypatch.setattr(board, "repository_card", lambda *_: "t_abcd")
+    monkeypatch.setattr(board, "require_repository_card", lambda *_: None)
+    uid = 3
+    goal = "Create app.py in lantern."
+    if failure == "branch":
+        goal = "Create app.py in lantern on branch emuru/other."
+    assert queue.stage(7, [update(queue, uid, goal)], receive=True) == ["queued"]
+    receipt = queue.claim_receipt(7)
+    queue.finish_receipt(receipt["sequence"], delivered=True)
+    assert queue.claim(7)
+    vault = home / "vault"
+    request, _ = begin_request(home, vault, 42, 7, uid, goal, fresh=True)
+    with journal(home) as db:
+        db.execute(
+            "INSERT INTO active_request VALUES (1,?,?,?,?)",
+            (request, str(queue.path), 7, uid),
+        )
+        db.commit()
+    admission = repository_admission.RepositoryAdmission(
+        home, vault, goal, 43 if failure == "owner" else 42, 7, request, uid
+    )
+    admission.bind_history((), "synthetic-session")
+    args = {"references": ["lantern"], "source": "current"}
+    deadline = time.monotonic() + 8
+    resolution = json.loads(
+        admission.dispatch(
+            repository_admission.RESOLVE, repository_admission.resolve_tool, args
+        )
+    )
+    if failure in {"branch", "revoked", "owner"}:
+        assert reason in resolution["message"]
+        assert reason in admission.commit(ROOT, deadline)
+    else:
+        assert resolution["status"] == "resolved"
+        scope = managed_preset["scope"]
+        if failure == "scope":
+            scope = scope | {
+                "write": ["private.py"],
+                "read": ["README.md", "app.py", "private.py"],
+            }
+        prepared = admission.prepare(scope)
+        if failure == "scope":
+            assert prepared["status"] == "refused"
+            assert reason in admission.commit(ROOT, deadline)
+        elif failure == "baseline":
+            assert prepared["status"] == "prepared"
+            verified = admission.verify_renewal()
+            monkeypatch.setattr(repository_intent, "selected_head", lambda *_: "b" * 40)
+            with pytest.raises(ValueError, match=reason):
+                admission.renew(deadline, verified)
+        elif failure:
+            assert prepared["status"] == "prepared"
+            with pytest.raises(ValueError, match=reason):
+                admission.verify_renewal()
+        else:
+            assert prepared["status"] == "prepared"
+            verified = admission.verify_renewal()
+            admission.renew(deadline, verified)
+            assert admission.commit(ROOT, deadline, delivery=123) == ""
+
+    records = supervisor_lifecycle.snapshot(home)
+    assert previous in records
+    assert (
+        json.loads(
+            queue.db.execute(
+                "SELECT payload FROM repository_prompts WHERE id=?", (approval,)
+            ).fetchone()[0]
+        )
+        == payload
+    )
+    if failure:
+        assert not any(row["kind"] == repository_intent.KIND for row in records)
+        assert not any(row.get("setup") == approval for row in records)
+    else:
+        assert calls == [
+            {
+                "kind": "check-branch",
+                "branch": "emuru/work",
+                "created": {"name": "Lantern", "repository_id": 1024},
+                "baseline": baseline,
+                "owner": 42,
+                "bot": 7,
+                "verify_write": True,
+            }
+        ]
+        renewed = authority._active(records, "lantern")
+        assert renewed["request"] == request and renewed["setup"] == approval
+        assert renewed["expires"] == expires + 1 + managed_preset["seconds"]
+        assert all(
+            renewed[key] == previous[key]
+            for key in ("binding", "scope", "per_task", "total")
+        )
+        intent = next(row for row in records if row["kind"] == repository_intent.KIND)
+        assert (intent["policy"], intent["branch"], intent["baseline"]) == (
+            renewed["generation"],
+            "emuru/work",
+            baseline,
+        )
+        assert intent["intent"]["request"] == request
+        assert (
+            repository_setup.complete(
+                home,
+                {
+                    "status": "created",
+                    "repository": f"{github_app.OWNER}/Lantern",
+                    "repository_id": 1024,
+                },
+                payload,
+                approval,
+                42,
+                7,
+            )
+            == "lantern"
+        )
 
 
 def test_only_direct_durable_owner_control_can_enroll(authority_profile):

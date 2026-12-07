@@ -482,7 +482,12 @@ test "$ref" != "$(git symbolic-ref HEAD)"
         monkeypatch.setattr(
             publication_owner.repository_setup,
             "destination",
-            lambda *_: {"name": "project", "repository_id": 72, "approval": "setup"},
+            lambda *_: {
+                "name": "project",
+                "repository_id": 72,
+                "approval": "setup",
+                "setup_expires": binding["policy_expires"],
+            },
         )
         monkeypatch.setattr(
             publication_owner, "call", lambda message: dispatch(publisher, message)

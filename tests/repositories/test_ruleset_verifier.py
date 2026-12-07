@@ -31,6 +31,17 @@ PROOF = {
 }
 
 
+def test_equivalent_offsets_share_the_utc_fingerprint():
+    utc = RULESET | {"updated_at": "2026-12-06T17:03:34.971Z"}
+    offset = utc | {"updated_at": "2026-12-06T18:03:34.971+01:00"}
+    version = verifier.ruleset_version(utc, REPOSITORY, 123)
+    assert version and verifier.ruleset_version(offset, REPOSITORY, 123) == version
+    assert (
+        verifier.ruleset_version(utc | {"updated_at": "invalid"}, REPOSITORY, 123)
+        is None
+    )
+
+
 @pytest.mark.parametrize(
     ("request_change", "repo_change", "ruleset_change"),
     [

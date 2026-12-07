@@ -8,7 +8,7 @@ import resource
 import socket
 import stat
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from emuru.projects import github_app as app
@@ -41,9 +41,10 @@ def ruleset_version(ruleset, repository, rule_id):
         return None
     try:
         version = datetime.fromisoformat(updated)
-    except ValueError:
-        return None
-    if version.tzinfo is None:
+        if version.tzinfo is None:
+            return None
+        version = version.astimezone(UTC)
+    except (ValueError, OverflowError):
         return None
     return digest([version.isoformat(), ruleset["rules"]])
 

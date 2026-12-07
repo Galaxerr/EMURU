@@ -210,7 +210,7 @@ class NativeTelegram:
 
         while not self.worker._stopping and (row := self.queue.claim_receipt(bot.id)):
             note = note_request(row["text"]) if row["original"] else None
-            text, proceed = note or ("On it, Boss!.", True)
+            text, proceed = note or ("On it, boss!", True)
             try:
                 async with asyncio.timeout(self.turn_timeout):
                     with self._turn_scope(row["update_id"], notice=True):
@@ -1100,21 +1100,34 @@ class NativeTelegram:
                         home, _, _, owner, bot, _, _ = admission.owner_turn
                         try:
                             async with asyncio.timeout_at(turn.deadline):
-                                await asyncio.to_thread(
-                                    check_branch,
-                                    home,
-                                    admission.selected[0],
-                                    owner,
-                                    bot,
-                                    admission.branch,
-                                )
-                        except (OSError, ValueError):
+                                if admission.renewal is not None:
+                                    baseline = await asyncio.to_thread(
+                                        admission.verify_renewal
+                                    )
+                                    admission.renew(turn.deadline, baseline)
+                                else:
+                                    await asyncio.to_thread(
+                                        check_branch,
+                                        home,
+                                        admission.selected[0],
+                                        owner,
+                                        bot,
+                                        admission.branch,
+                                    )
+                        except (OSError, ValueError) as error:
+                            if time.monotonic() >= turn.deadline:
+                                raise TimeoutError from None
+                            reason = f"I couldn’t verify that {admission.branch} is safe for this edit."
+                            if admission.renewal is not None:
+                                if isinstance(error, TimeoutError):
+                                    reason = "Managed repository grant verification timed out."
+                                elif isinstance(error, ValueError):
+                                    reason = str(error)
+                                else:
+                                    reason = "Managed repository grant verification was unavailable."
                             await app.bot.send_message(
                                 chat_id=self.queue.owner_id,
-                                text=(
-                                    f"I couldn’t verify that {admission.branch} is safe "
-                                    "for this edit. No draft was started."
-                                ),
+                                text=f"{reason} No draft was started.",
                                 parse_mode=None,
                             )
                             return TurnResult(True)

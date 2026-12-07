@@ -72,10 +72,73 @@ def destination(home, repository, owner, bot):
     except FileNotFoundError:
         return None
     if row is not None:
-        payload = json.loads(row[0])
-        if not payload.get("setup_revoked") and payload["setup_expires"] > time.time():
-            return payload | {"approval": row[1]}
+        return json.loads(row[0]) | {"approval": row[1]}
     return None
+
+
+def require_managed_policy(managed, policy, owner, bot, *, expired=False):
+    if managed.get("setup_revoked"):
+        raise ValueError("Edit authority for this repository was revoked.")
+    if (
+        policy is None
+        or policy.get("setup", policy["request"]) != managed["approval"]
+        or (policy["owner"], policy["bot"]) != (owner, bot)
+        or ("setup" not in policy and policy["expires"] != managed["setup_expires"])
+        or policy["issued"] > time.time()
+        or not expired
+        and policy["expires"] <= time.time()
+    ):
+        raise ValueError("The managed repository enrollment is no longer active.")
+
+
+def require_renewable_setup(home, managed, policy):
+    setup = managed["setup"]
+    if preset(home) != setup or any(
+        policy[key] != setup[key]
+        for key in ("scope", "per_task", "total", "checks_binding")
+    ):
+        raise ValueError("The approved repository scope, limits, or checks changed.")
+
+
+def renew(home, repository, managed, policy, intent, deadline, baseline):
+    from emuru.projects.coder.coder_intent import selected_head
+
+    owner, bot = intent["owner"], intent["bot"]
+    branch = managed["setup"]["branch"]
+
+    def guard(records):
+        if authority._active(records, repository) != policy:
+            raise ValueError("The expired managed repository grant changed.")
+        if destination(home, repository, owner, bot) != managed:
+            raise ValueError("The approved managed setup changed.")
+        require_managed_policy(managed, policy, owner, bot, expired=True)
+        require_renewable_setup(home, managed, policy)
+        if selected_head(home, policy, branch) != baseline:
+            raise ValueError("The managed baseline changed after verification.")
+        if time.monotonic() >= deadline:
+            raise ValueError("The edit request expired during grant renewal.")
+
+    return authority._commit(
+        home,
+        {
+            "kind": "repository-policy",
+            "repository": repository,
+            "owner": owner,
+            "bot": bot,
+            "request": intent["request"],
+            "text_hash": hashlib.sha256(intent["goal"].encode()).hexdigest(),
+            "setup": managed["approval"],
+            "branch": branch,
+            "binding": policy["binding"],
+            "scope": policy["scope"],
+            "per_task": policy["per_task"],
+            "total": policy["total"],
+            "checks_binding": policy["checks_binding"],
+            "expires": int(time.time()) + managed["setup"]["seconds"],
+        },
+        refuse_revoked=True,
+        guard=guard,
+    )
 
 
 def policy_state(home, repository, approval):
@@ -87,7 +150,8 @@ def policy_state(home, repository, approval):
         raise ValueError("Edit authority for this repository was revoked.")
     active = authority._active(records, repository)
     if active is not None and (
-        active["request"] != approval or active["expires"] <= time.time()
+        active.get("setup", active["request"]) != approval
+        or active["expires"] <= time.time()
     ):
         raise ValueError("The repository has a different or expired enrollment.")
     return active
@@ -109,14 +173,24 @@ def complete(home, report, payload, approval, owner, bot):
     repository = local_name(name)
     setup = payload["setup"]
     expires = payload["setup_expires"]
-    if expires <= time.time() or payload.get("setup_revoked"):
+    if payload.get("setup_revoked"):
+        raise ValueError("The approved edit setup is no longer active.")
+    active = policy_state(home, repository, approval)
+    if active and "setup" in active:
+        require_managed_policy(payload | {"approval": approval}, active, owner, bot)
+        require_renewable_setup(home, payload, active)
+        if authority.repository_source(home, repository, active["binding"]) != (
+            Path(home) / "emuru-projects/managed-repositories" / str(repository_id)
+        ):
+            raise ValueError("The managed checkout identity changed.")
+        return repository
+    if expires <= time.time():
         raise ValueError("The approved edit setup is no longer active.")
     if (
         digest(authority.checks_catalogue(home, setup["scope"]["checks"]))
         != setup["checks_binding"]
     ):
         raise ValueError("The approved check catalogue changed.")
-    active = policy_state(home, repository, approval)
     project_dir = Path(home) / "emuru-projects"
     managed = project_dir / "managed-repositories"
     managed.mkdir(mode=0o700, exist_ok=True)

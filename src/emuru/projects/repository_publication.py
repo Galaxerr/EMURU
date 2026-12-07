@@ -335,7 +335,7 @@ class Publisher:
         )
         return effect
 
-    def reconcile_branch(self, branch, baseline, owner, bot):
+    def reconcile_branch(self, branch, baseline, owner, bot, *, verify_write=False):
         working_branch(branch)
         require(
             isinstance(baseline, str) and re.fullmatch(r"[a-f0-9]{40}", baseline),
@@ -347,6 +347,10 @@ class Publisher:
                 (tip["owner"], tip["bot"]) == (owner, bot)
                 and baseline in (tip["baseline"], tip["commit"]),
                 "The managed checkout does not match the confirmed publication.",
+            )
+        if verify_write:
+            self.remote_call(
+                self.remote.verify_created, self.remote.name, self.remote.repository_id
             )
         return self.remote_call(
             self.remote.reconcile_branch,
