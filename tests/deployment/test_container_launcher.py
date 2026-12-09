@@ -193,6 +193,10 @@ def test_wake_gates_worker_on_checks_and_fresh_ready(tmp_path, monkeypatch):
 
     monkeypatch.setattr(module["subprocess"], "run", run)
     module["wake"](home)
+    infrastructure = next(
+        command for command in commands if command[-2:] == ["ollama", "litellm"]
+    )
+    assert infrastructure[infrastructure.index("--pull") + 1] == "missing"
     assert any(
         command[-3:] == ["python", "-m", "emuru.models.startup"] for command in commands
     )
@@ -311,7 +315,10 @@ def test_uncertain_systemd_state_blocks_docker(tmp_path, monkeypatch, code, outp
     assert len(calls) == 1 and calls[0][0] == "systemctl"
 
 
-def test_wake_reuses_running_worker_without_restarting(tmp_path, monkeypatch):
+@pytest.mark.parametrize("readiness", ["READY", "UNAVAILABLE"])
+def test_wake_reuses_running_worker_without_restarting(
+    tmp_path, monkeypatch, readiness
+):
     module = runpy.run_path(str(ROOT / "scripts/hermes/container.py"))
     globals_ = module["wake"].__globals__
     monkeypatch.setitem(globals_, "prepare_update", lambda *args: {})
@@ -333,7 +340,16 @@ def test_wake_reuses_running_worker_without_restarting(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(module["subprocess"], "run", run)
-    module["wake"]()
+    monkeypatch.setitem(
+        globals_,
+        "status",
+        lambda home: {"state": readiness, "services": {"ollama": "running"}},
+    )
+    if readiness == "READY":
+        module["wake"]()
+    else:
+        with pytest.raises(ValueError, match=readiness):
+            module["wake"]()
     assert len(calls) == 2
     assert calls[-1][-5:] == ["ps", "--status", "running", "--services", "emuru"]
 
@@ -641,3 +657,77 @@ def test_shared_preparation_rejects_symlinks_before_mutation(tmp_path, linked):
     assert home.stat().st_mode == before
     assert target.read_text() == "unchanged"
     assert not (home / "runtime").exists()
+
+
+def test_saved_sidecars_and_credential_preflight(tmp_path, monkeypatch):
+    module = runpy.run_path(str(ROOT / "scripts/hermes/container.py"))
+    scope = module["configure_lifecycle"].__globals__
+    settings = {
+        "EMURU_PROFILE": str(tmp_path),
+        "EMURU_REPOSITORY_PROVIDER": "approved",
+        "EMURU_REPOSITORY_SOCKET_DIR": str(tmp_path),
+    }
+    monkeypatch.setitem(scope, "deployment_metadata", lambda _: settings)
+    monkeypatch.setattr(os, "environ", {})
+    with pytest.raises(ValueError, match="Provision TELEGRAM_BOT_TOKEN"):
+        module["configure_lifecycle"](None, "wake")
+    assert module["sidecar_services"]() == ["restricted-coder"]
+    monkeypatch.setenv("EMURU_REPOSITORY_PROVIDER", "other")
+    with pytest.raises(ValueError, match="conflicts with saved"):
+        module["configure_lifecycle"](None, "wake")
+
+
+def test_first_wake_resumes_interrupted_profile_setup(tmp_path, monkeypatch):
+    module = runpy.run_path(str(ROOT / "scripts/hermes/container.py"))
+    scope = module["main"].__globals__
+    tmp_path.chmod(0o700)
+    vault = tmp_path / "vault"
+    (vault / ".git").mkdir(parents=True)
+    (vault / "00_Inbox").mkdir()
+    home = tmp_path / "container"
+    guidance = tmp_path / "agents/emuru/SOUL.md"
+    guidance.parent.mkdir(parents=True)
+    guidance.write_text("Reviewed fixture guidance")
+    metadata = tmp_path / "deployment.env"
+    monkeypatch.setitem(scope, "ROOT", tmp_path)
+    monkeypatch.setitem(scope, "DEFAULT_HOME", home)
+    monkeypatch.setitem(scope, "DEPLOYMENT_ENV", metadata)
+    monkeypatch.setattr(os, "environ", {})
+    monkeypatch.setattr(sys, "argv", ["container.py", "wake"])
+    monkeypatch.setitem(scope, "require_systemd_idle", lambda: None)
+    monkeypatch.setattr(
+        module["subprocess"], "run", lambda *a, **kw: SimpleNamespace(stdout="")
+    )
+    route = {
+        "schema_version": 1,
+        "primary": {"provider": "ollama", "model": "fixture"},
+        "fallback": {
+            "provider": "ollama",
+            "model": "local",
+            "digest": "a" * 64,
+            "context_tokens": 65536,
+            "output_reserve_tokens": 4096,
+            "qualification": None,
+        },
+    }
+    gateway.write_private(tmp_path / "route.json", json.dumps(route))
+    gateway.write_private(
+        tmp_path / ".env",
+        f"EMURU_VAULT_PATH={vault}\nEMURU_TELEGRAM_OWNER_ID=42\nOLLAMA_API_KEY=fixture\nTELEGRAM_BOT_TOKEN=42:fixture\n",
+    )
+
+    def unavailable(*args):
+        raise OSError("fixture daemon unavailable")
+
+    monkeypatch.setitem(scope, "compose", unavailable)
+    with pytest.raises(SystemExit, match="fixture daemon unavailable"):
+        module["main"]()
+    saved = metadata.read_bytes()
+    monkeypatch.setitem(scope, "compose", lambda *args: 0)
+    calls = []
+    monkeypatch.setitem(scope, "wake", lambda *args, **kwargs: calls.append(args))
+    module["main"]()
+    assert calls == [(None,)]
+    assert metadata.read_bytes() == saved
+    assert (home / "profiles/emuru/SOUL.md").read_text() == guidance.read_text()
+    assert not metadata.with_suffix(".initializing").exists()

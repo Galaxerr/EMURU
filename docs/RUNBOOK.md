@@ -89,8 +89,11 @@ Publication is disabled by default. Local coding and review require neither a
 GitHub installation nor its credentials. In an authorized deployment, set
 `EMURU_REPOSITORY_PROVIDER` and `EMURU_REPOSITORY_SOCKET_DIR` to select the
 restricted coder overlays. Set `EMURU_PUBLICATION_REPOSITORY` to select the
-publisher overlay. Supply the same settings to `wake`, `sleep`, `status`, and
-`rollback` so they manage the same Compose services.
+publisher overlay. Save these non-secret settings in the owner-owned mode-0600
+`infra/docker/deployment.env` during provisioning. For existing deployments,
+copy previously exported sidecar bindings into this file once, while stopped.
+Wake, sleep, status and rollback read the saved selection. Keep keys and
+tokens in their dedicated credential stores.
 Configure one enrolled local repository identifier, short GitHub repository
 name and numeric repository ID with `EMURU_PUBLICATION_REPOSITORY`,
 `EMURU_PUBLICATION_GITHUB_REPOSITORY` and
@@ -162,24 +165,15 @@ Create a `ruleset-verifier` directory under the publisher's existing
 `EMURU_PUBLICATION_KEY_PARENT`, owned by UID 20003 and GID 20002, mode `2750`.
 Use a separate credential directory with UID/GID 20003 and mode `0700`,
 outside the publisher, owner, coder, source and vault mounts. Store the token
-as a regular, single-link `token` file owned by UID 20003, mode `0400`. Run
-the following in a disposable environment using the selected repository's
-exact name and numeric ID.
-
-```bash
-docker run --rm --user 20003:20003 --read-only --cap-drop=ALL \
-  --security-opt=no-new-privileges:true \
-  --mount "type=bind,src=${EMURU_PUBLICATION_KEY_PARENT}/ruleset-verifier,dst=/run/verifier" \
-  --mount "type=bind,src=${VERIFIER_CREDENTIAL_DIR},dst=/run/verifier-credentials,readonly" \
-  --entrypoint /opt/emuru/.venv/bin/python "${EMURU_IMAGE}" \
-  -I -B -m emuru.projects.ruleset_verifier /run/verifier \
-  "${REPOSITORY_NAME}" "${REPOSITORY_ID}" /run/verifier-credentials/token
-```
+as a regular, single-link `token` file owned by UID 20003, mode `0400`. Save the absolute credential directory path as
+`VERIFIER_CREDENTIAL_DIR` in the deployment bindings only after separate
+authorization. Wake selects the verifier profile from the publication Compose
+file and waits for its socket before starting the worker. Sleep stops it.
+The existing repository name and numeric ID select the verification target.
 
 The publisher verifies the peer and requests a fresh observation at branch
 admission, preview and push. The verifier rereads the token on each request.
-Stop the verifier and revoke its token to disable the path. After stopping it,
-remove the stale socket before a restart. Missing, revoked, mismatched and
+Stop the verifier and revoke its token to disable the path. Wake recovers a stale verifier socket under its exclusive lock. Missing, revoked, mismatched and
 expired evidence all refuse an existing-branch update. A changed ruleset
 requires a fresh preview and review approval.
 
@@ -236,29 +230,16 @@ histories, vault bindings and deployment metadata. If state already exists, use
    not a release claim or permission to activate an existing deployment. Confirm
    global ZDR and the Free plan for the actual key's organization before use.
    An existing reviewed route can be supplied instead of running the picker.
-3. Initialize the deployment. This writes private files, copies credentials, fetches
-   pinned infrastructure images and builds the application; it does not start polling.
-
-   ```bash
-   uv run --frozen python scripts/hermes/container.py \
-     --route-source "$HOME/.local/state/emuru/route.json" init
-   uv run --frozen python scripts/hermes/container.py config
-   ```
-
-4. On this new profile only, install the reviewed conversational guidance:
-
-   ```bash
-   install -m 600 agents/emuru/SOUL.md \
-     "$HOME/.local/state/emuru/container/profiles/emuru/SOUL.md"
-   ```
-
-   Preserve existing customized guidance during migration; do not overwrite it.
-5. Review the selected vault and allowed content, then use the lifecycle below.
+3. Review the selected vault and approved features. On an empty installation,
+   `./scripts/service/wake.sh` uses the selected route and provisioned workspace
+   credentials to prepare private bindings, the profile, guidance and pinned
+   services. On a configured installation the same command uses the saved
+   deployment. Restore the bindings from backup if existing state has lost them.
    Production activation requires separate operator approval.
 
-Private state defaults to `$HOME/.local/state/emuru/container/`. Pass
-`--home /absolute/private/home` before `init` for another location; install guidance
-in that home's `profiles/emuru/SOUL.md`. Pass the same `--home` to service scripts.
+Private state defaults to `$HOME/.local/state/emuru/container/`. Explicit
+`container.py --home /absolute/private/home --route-source /absolute/route.json init`
+remains available for custom provisioning. Subsequent wake uses the saved home.
 Generated bindings remain in ignored `infra/docker/deployment.env` in this checkout.
 Root `.env` changes do not rotate existing runtime credential copies. Process
 environment values take precedence during initialization; never print secret values.
@@ -276,7 +257,8 @@ scripts/service/sleep.sh
   missing, stale or inconclusive; `STOPPED` confirms stopped services.
 - **Wake** validates bindings, image/profile compatibility, cloud routing and poller
   exclusion. A new worker must reach `EMURU READY`. A running worker is left alone;
-  repeating wake is not a fresh readiness check. A stopped wake may build a missing
+  repeating wake checks service state, the worker checkpoint and inference observations.
+  Missing, stale or degraded evidence returns a nonzero exit. A stopped wake may build a missing
   application image and synchronize reviewed guidance/managed tool registration.
 - **Sleep** closes intake and drains the active turn, allowing up to 600 seconds
   plus cleanup within a 660-second stop window. It confirms worker exit before
@@ -677,7 +659,8 @@ Production changes require explicit approval. Pause owner intake and external va
 writers, drain with `sleep.sh`, and take a complete stopped backup before changing
 code or bindings. Back up the vault, whole profile/history, queues/receipts, mutation
 journal and SQLite sidecars, credentials, state/runtime/cache, sources and release
-metadata together. Verify an isolated restore before permanent-host cutover.
+metadata together, including `infra/docker/deployment.env`, the publisher database
+where configured, and the separately protected credential stores. Verify an isolated restore before permanent-host cutover.
 
 Normal wake updates a stopped deployment from the current checkout. It does not
 fetch Git changes, enable mutation policy or migrate queue/journal databases.

@@ -345,8 +345,18 @@ def test_wake_checks_actual_release_image_before_clearing(
         return SimpleNamespace(returncode=0, stdout=output)
 
     monkeypatch.setattr(module["subprocess"], "run", run)
-    module["wake"]()
-    output = capsys.readouterr().out
+    monkeypatch.setitem(
+        scope,
+        "status",
+        lambda home: {"state": "READY", "services": {"ollama": "running"}},
+    )
+    if image_matches:
+        module["wake"]()
+        output = capsys.readouterr().out
+    else:
+        with pytest.raises(ValueError, match="EMURU degraded") as failure:
+            module["wake"]()
+        output = str(failure.value)
     assert lifecycle.fenced(lifecycle.snapshot(home)) is not image_matches
     assert ("fence retained" in output) is not image_matches
     assert not any("scout.py" in str(call) or "coder.py" in str(call) for call in calls)

@@ -57,5 +57,33 @@ services:
       interval: 2s
       timeout: 1s
       retries: 5
+  ruleset-verifier:
+    profiles: [ruleset-verifier]
+    image: ${EMURU_IMAGE:-emuru:latest}
+    user: "20003:20003"
+    init: true
+    entrypoint: [/opt/emuru/.venv/bin/python, -I, -B, -m, emuru.projects.ruleset_verifier]
+    command: [/run/verifier, "${EMURU_PUBLICATION_GITHUB_REPOSITORY:?}", "${EMURU_PUBLICATION_GITHUB_REPOSITORY_ID:?}", /run/verifier-credentials/token]
+    volumes:
+      - type: bind
+        source: ${EMURU_PUBLICATION_KEY_PARENT:?}/ruleset-verifier
+        target: /run/verifier
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${VERIFIER_CREDENTIAL_DIR:-/dev/null}
+        target: /run/verifier-credentials
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [publication-egress]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging: {driver: none}
+    healthcheck:
+      test: [CMD, test, -S, /run/verifier/verify.sock]
+      interval: 2s
+      timeout: 1s
+      retries: 5
+    restart: "no"
 networks:
   publication-egress: {}

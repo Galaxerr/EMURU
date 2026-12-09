@@ -1,6 +1,8 @@
 """Read one repository's default-branch ruleset under a separate identity."""
 
 import argparse
+import errno
+import fcntl
 import http.client
 import os
 import re
@@ -123,9 +125,26 @@ def serve(folder, name, repository_id, token_path):
         and repository_id > 0,
         "Unexpected ruleset verifier identity or socket directory permissions.",
     )
+    read_token(token_path)
     os.umask(0o117)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-        listener.bind(str(folder / SOCKET_NAME))
+    with (
+        (folder / "verifier.lock").open("a") as lock,
+        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener,
+    ):
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        path = folder / SOCKET_NAME
+        if path.exists():
+            app.require(
+                stat.S_ISSOCK(path.lstat().st_mode), "Unexpected verifier socket path."
+            )
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                probe.settimeout(1)
+                app.require(
+                    probe.connect_ex(str(path)) == errno.ECONNREFUSED,
+                    "Verifier socket is in use.",
+                )
+            path.unlink()
+        listener.bind(str(path))
         listener.listen(2)
         while True:
             connection, _ = listener.accept()

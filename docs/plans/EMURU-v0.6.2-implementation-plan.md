@@ -48,3 +48,14 @@ Both the conversational retry and the fallback `/project repository-enroll` resu
 | Note creation and edit acceptance | Each shows the full diff once and returns one confirmation after application. |
 | Push succeeds, branch head moves, enrollment is revoked, or the remote result is uncertain | Only confirmed success produces the exact commit-link message. A stale or uncertain result cannot trigger a blind push. |
 | Two bot-created repositories, delayed permissions, interrupted setup, and both recovery entry points | Each identity is created once. Setup resumes independently, write access and enrollment precede readiness, and revoke stops future work. |
+
+## Ticket 07 — Single-command startup
+
+Every supported version must retain `./scripts/service/wake.sh` as the
+zero-argument startup command. The operator provisions credentials, the route,
+the vault and explicitly authorized feature bindings once. Wake starts the
+configured services, checks their prerequisites and returns failure for partial
+readiness. Repeated startup must preserve work and independent approvals.
+Acceptance exercises the operator script in a stopped disposable deployment,
+missing prerequisites, dependency failures, repeated wake, sleep, updates and
+rollback with the newest state.
