@@ -134,7 +134,7 @@ def check():
 if __name__ == "__main__":
     try:
         check()
-    except Exception as error:  # noqa: BLE001 -- provider errors may contain credentials
+    except Exception as error:  # noqa: BLE001
         if os.environ.get("EMURU_GATEWAY_TEST_FIXTURE"):
             frames = traceback.extract_tb(error.__traceback__)
             print(

@@ -4,6 +4,7 @@ import ctypes
 import difflib
 import fcntl
 import hashlib
+import io
 import json
 import os
 import re
@@ -360,7 +361,6 @@ def journal(home: Path, *, capture_upgrade=False):
                     regular(sidecar, private=True)
                 finally:
                     os.close(sidecar)
-            # Private parent is owner-only; keep it pinned for SQLite and sidecars.
             connection = sqlite3.connect(f"/proc/self/fd/{parent}/mutations.sqlite")
             try:
                 connection.execute("PRAGMA synchronous=FULL")
@@ -448,8 +448,10 @@ def journal(home: Path, *, capture_upgrade=False):
                         request_id TEXT PRIMARY KEY REFERENCES owner_requests(id),
                         proposal_id TEXT NOT NULL REFERENCES proposals(id),
                         approval_digest TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS revision_conditions (
+                        request_id TEXT PRIMARY KEY REFERENCES revision_requests(request_id),
+                        condition TEXT NOT NULL);
                 """)
-                # Existing proposals have no trusted creation time; start their grace period at migration.
                 connection.execute(
                     "INSERT OR IGNORE INTO proposal_lifecycle(proposal_id,created_at) SELECT id,? FROM proposals",
                     (time.time(),),
@@ -954,7 +956,11 @@ def pending_previews(home, vault_root, owner, bot):
             """SELECT p.id FROM proposals p JOIN proposal_bindings b ON b.proposal_id=p.id
             JOIN owner_requests r ON r.id=b.request_id
             WHERE r.owner=? AND r.bot=? AND r.vault=? AND p.outcome='proposed'
-            AND NOT EXISTS(SELECT 1 FROM receipts x WHERE x.proposal_id=p.id)""",
+            AND NOT EXISTS(SELECT 1 FROM receipts x WHERE x.proposal_id=p.id)
+            AND NOT EXISTS(
+                SELECT 1 FROM revision_requests x JOIN revision_conditions c USING(request_id)
+                JOIN validated_proposals v ON v.proposal_id=x.proposal_id
+                WHERE x.proposal_id=p.id AND x.approval_digest=v.approval_digest)""",
             (str(owner), str(bot), os.path.abspath(vault_root)),
         ).fetchall()
         return [_preview(db, row[0]) for row in identities]
@@ -979,7 +985,9 @@ def note_owner_activity(home, vault_root, owner, bot, update_id):
         db.commit()
 
 
-def begin_revision(home, vault_root, request_id, preview, owner, bot):
+def begin_revision(
+    home, vault_root, request_id, preview, owner, bot, *, condition=None
+):
     with journal(home) as db:
         db.execute("BEGIN IMMEDIATE")
         identity = preview["proposal_id"]
@@ -1010,6 +1018,13 @@ def begin_revision(home, vault_root, request_id, preview, owner, bot):
             "INSERT INTO revision_requests VALUES(?,?,?)",
             (request_id, identity, current["approval_digest"]),
         )
+        if condition is not None:
+            db.execute(
+                "INSERT INTO revision_conditions VALUES(?,?)", (request_id, condition)
+            )
+            db.execute(
+                "DELETE FROM preview_deliveries WHERE proposal_id=?", (identity,)
+            )
         db.execute(
             "UPDATE proposal_lifecycle SET interacted=1 WHERE proposal_id=?",
             (identity,),
@@ -1029,8 +1044,15 @@ def _check_owner(db, identity, vault_root, owner, bot):
 
 def record_preview(home, identity, digest, *, complete=False):
     with journal(home) as db:
+        db.execute("BEGIN IMMEDIATE")
         if _preview(db, identity)["approval_digest"] != digest:
             raise ValueError("Preview approval digest changed.")
+        if db.execute(
+            """SELECT 1 FROM revision_requests JOIN revision_conditions USING(request_id)
+            WHERE proposal_id=? AND approval_digest=?""",
+            (identity, digest),
+        ).fetchone():
+            raise ValueError("This draft needs revision before it can be approved.")
         db.execute(
             "INSERT OR REPLACE INTO preview_deliveries VALUES(?,?,?)",
             (identity, digest, int(complete)),
@@ -1056,24 +1078,47 @@ def preview_parts(preview, limit=3500):
     return message_parts(preview_text(preview), limit, label="Preview")
 
 
+def preview_diff(home, vault_root, preview):
+    path = preview["path"]
+    before = None
+    if preview["before_revision"] is not None:
+        with mutation_parent(vault_root, path, roots=load_policy(home)["roots"]) as (
+            parent,
+            name,
+        ):
+            before = read_note(parent, name)
+        if _hash(before) != preview["before_revision"]:
+            raise ValueError("The note changed. Request a fresh preview.")
+    return unified_diff(
+        (before or b"").decode("utf-8"),
+        preview["content"],
+        path if before is not None else "/dev/null",
+        path,
+    )
+
+
+def unified_diff(before, after, source, target):
+    return "".join(
+        line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+        for line in difflib.unified_diff(
+            io.StringIO(before, newline="\n").readlines(),
+            io.StringIO(after, newline="\n").readlines(),
+            fromfile=source,
+            tofile=target,
+        )
+    )
+
+
 def applied_diff_parts(preview, receipt):
     """Report only the approved change; edit line numbers refer to its exact fragment."""
     changes = preview.get("changes")
     before = changes["anchor"] if changes else ""
     after = changes["replacement"] if changes else preview["content"]
-    lines = list(
-        difflib.unified_diff(
-            before.splitlines(keepends=True),
-            after.splitlines(keepends=True),
-            fromfile=preview["path"] + " (approved fragment)"
-            if changes
-            else "/dev/null",
-            tofile=preview["path"],
-        )
-    )
-    diff = "".join(
-        line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
-        for line in lines
+    diff = unified_diff(
+        before,
+        after,
+        preview["path"] + " (approved fragment)" if changes else "/dev/null",
+        preview["path"],
     )
     label = (
         "Previously applied proposal; no mutation replayed"
@@ -1088,7 +1133,6 @@ def applied_diff_parts(preview, receipt):
 
 
 def message_parts(text, limit=3500, *, label):
-    # UTF-16 bounds also keep astral characters within Telegram's message limit.
     chunks, chunk, size = [], [], 0
     for char in text:
         width = len(char.encode("utf-16-le")) // 2
@@ -1495,7 +1539,6 @@ def _record_receipt(db, proposal, outcome):
 
 def _publish_note(parent, staging, name, *, create):
     if create:
-        # Linux renameat2 avoids both overwrites and a crash-visible hard-link pair.
         libc = ctypes.CDLL(None, use_errno=True)
         if (
             libc.renameat2(parent, os.fsencode(staging), parent, os.fsencode(name), 1)
@@ -1561,7 +1604,6 @@ def _recover_one(db, proposal, parent, name):
                 os.fsync(parent)
         except (OSError, ValueError):
             pass
-    # Incomplete staging files remain for inspection; they are never replayed.
     if current == proposal["after_hash"]:
         os.fsync(parent)
         return _record_receipt(db, proposal, "index_pending")

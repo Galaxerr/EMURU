@@ -7,6 +7,7 @@ import runpy
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -87,7 +88,12 @@ def joined_compose(home, image, daemon_path, run):
                 "chown 20001 /fixture/coder-socket; chmod 0755 /fixture/coder-socket; "
                 f"chown 20002:{group} /fixture/publisher-socket; chmod 0750 /fixture/publisher-socket; "
                 "chown 20002:20002 /fixture/publisher-state; chmod 0700 /fixture/publisher-state; "
-                "chmod 0755 /fixture/empty-key-parent"
+                "chown 0:0 /fixture/empty-key-parent; chmod 0755 /fixture/empty-key-parent; "
+                "install -d -o 0 -g 20002 -m 0750 /fixture/empty-key-parent/github-app; "
+                "openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 "
+                "-out /fixture/empty-key-parent/github-app/private-key.pem 2>/dev/null; "
+                "chgrp 20002 /fixture/empty-key-parent/github-app/private-key.pem; "
+                "chmod 0440 /fixture/empty-key-parent/github-app/private-key.pem"
             ),
         ],
         check=True,
@@ -238,7 +244,6 @@ def verify(*, native_checked=False, joined=False, rollback_from=None):
         home = Path(temporary)
         module = runpy.run_path(str(ROOT / "scripts/hermes/container.py"))
         scope = module["wake"].__globals__
-        # Never resolve production metadata, workspace credentials, or the owner's vault.
         env_file, compose_file = home / "deployment.env", home / "compose.yaml"
         scope.update(
             DEPLOYMENT_ENV=env_file, COMPOSE_FILE=compose_file, PROJECT_NAME=home.name
@@ -247,7 +252,6 @@ def verify(*, native_checked=False, joined=False, rollback_from=None):
         (vault / "00_Inbox").mkdir(parents=True, mode=0o700)
         (vault / ".git").mkdir(mode=0o700)
         values = module["prepare_deployment"](home, vault, 42)
-        # Docker otherwise creates root-owned parents for the nested profile bind.
         (Path(values["EMURU_STATE"]) / "profiles/emuru").mkdir(parents=True, mode=0o700)
         for key in (
             "EMURU_GATEWAY_KEY_FILE",
@@ -282,8 +286,6 @@ def verify(*, native_checked=False, joined=False, rollback_from=None):
             ),
         )
         identity = module["source_identity"](ROOT)
-        # Reuse the existing acceptance image for seed/HTTP fixtures. Wake itself
-        # must build/select the content-addressed release, rather than this runner.
         image = original_run(
             [
                 "docker",
@@ -301,7 +303,6 @@ def verify(*, native_checked=False, joined=False, rollback_from=None):
         config["name"] = home.name
         checks["fixture_secrets"](config)
         config["services"]["litellm"]["healthcheck"].update(interval="1s", retries=120)
-        # Resolve relative source binds without changing any production file.
         for service in config["services"].values():
             for volume in service.get("volumes", []):
                 if volume["source"].startswith("${EMURU_SOURCE_ROOT"):
@@ -318,7 +319,6 @@ def verify(*, native_checked=False, joined=False, rollback_from=None):
             "bind": {"create_host_path": False},
         }
         config["services"]["emuru"]["volumes"].append(mount)
-        # Native acceptance runs once; lifecycle cycles exercise a synthetic poller.
         worker = "exec /opt/emuru/.venv/bin/python -u -c " + shlex.quote(
             f"import signal,time,sys; signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); print({READY_CHECKPOINT!r}, flush=True); time.sleep(3600)"
         )
@@ -370,7 +370,6 @@ def verify(*, native_checked=False, joined=False, rollback_from=None):
             if args[:3] == ["systemctl", "--user", "is-active"]:
                 return SimpleNamespace(returncode=3, stdout="inactive\n")
             if args[-2:] == ["scripts/hermes/telegram.sh", "--check"]:
-                # Check each target profile without repeating native tests or calling Telegram.
                 args = [
                     *args[:-2],
                     "/opt/emuru/.venv/bin/python",
@@ -395,7 +394,6 @@ def verify(*, native_checked=False, joined=False, rollback_from=None):
                 [*command, *args], check=True, capture_output=True, text=True
             ).stdout.strip()
 
-        # Missing runtime and profile are created only in this disposable home.
         try:
             compose(
                 "run",
@@ -441,7 +439,30 @@ def verify(*, native_checked=False, joined=False, rollback_from=None):
                 if p.is_file() and p.name not in {"config.yaml", "SOUL.md"}
             }
             subprocess.run = run
-            module["wake"](home)
+            entry = home / "checkout"
+            (entry / "scripts/service").mkdir(parents=True)
+            (entry / "scripts/hermes").mkdir()
+            (entry / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+            script = entry / "scripts/service/wake.sh"
+            shutil.copy2(ROOT / "scripts/service/wake.sh", script)
+            (entry / "scripts/hermes/container.py").write_text(
+                "import runpy, subprocess\nfrom pathlib import Path\n"
+                f"scope = runpy.run_path({str(ROOT / 'scripts/hermes/container.py')!r})['main'].__globals__\n"
+                f"scope.update(DEPLOYMENT_ENV=Path({str(env_file)!r}), COMPOSE_FILE=Path({str(compose_file)!r}), PROJECT_NAME={home.name!r})\n"
+                "original = subprocess.run\n"
+                "def run(args, **kw):\n"
+                "    if args[:3] == ['systemctl','--user','is-active']:\n"
+                "        return subprocess.CompletedProcess(args, 3, 'inactive\\n')\n"
+                "    if args[-2:] == ['scripts/hermes/telegram.sh','--check']:\n"
+                "        args = [*args[:-2], '/opt/emuru/.venv/bin/python','-m','emuru.deployment','profile-check']\n"
+                "    return original(args, **kw)\n"
+                "subprocess.run = run\nscope['main']()\n"
+            )
+            write_private(profile / ".env", "TELEGRAM_BOT_TOKEN=42:disposable\n")
+            if daemon_root == ROOT:
+                original_run([str(script)], cwd=entry, check=True)
+            else:
+                module["wake"](home)
             print("First disposable wake: PASS", flush=True)
             first = json.loads((home / "release.json").read_text())
             release_image = original_run(
@@ -489,7 +510,6 @@ def verify(*, native_checked=False, joined=False, rollback_from=None):
             )
             assert json.loads((home / "release.json").read_text()) == first
             module["sleep"](home)
-            # Reuse the verified runtime; only the rollback fixture's source bytes differ.
             newer = home / "newer-source"
             shutil.copytree(home / "sources" / identity, newer)
             with (newer / "src/emuru/__init__.py").open("a") as stream:

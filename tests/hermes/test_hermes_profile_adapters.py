@@ -129,7 +129,6 @@ def test_native_adapter_reads_config_and_returns_only_safe_codes(monkeypatch):
 
 
 def test_profile_core_runs_without_site_packages_or_cli_entry_points(tmp_path):
-    # -S blocks third-party packages; temporary root contains no executable scripts.
     directory = tmp_path / "infra/hermes"
     directory.mkdir(parents=True)
     for name in (
@@ -168,7 +167,6 @@ def test_shared_profile_home_precedence_and_symlink_rejection(
     monkeypatch.setenv(source, str(home))
     assert profile_home is profile.profile_home
     assert profile_home() == home
-    # Keep the required final names while symlinking an ancestor.
     parent = tmp_path / "linked"
     parent.symlink_to(tmp_path, target_is_directory=True)
     monkeypatch.setenv(source, str(parent / "profiles/emuru"))

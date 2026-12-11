@@ -38,7 +38,7 @@ def install_guard(agent_class, permitted=None, *, extra_tools=(), text_only=None
             or agent.model != "emuru"
             or agent.base_url.rstrip("/") != endpoint
             or agent.api_mode != "chat_completions"
-            or agent._api_max_retries != 1  # Native counts attempts, not retries.
+            or agent._api_max_retries != 1
             or agent._auto_recovery_cycles != 0
         ):
             raise HealthError("inference_gateway_policy_mismatch")
@@ -141,7 +141,6 @@ def install_guard(agent_class, permitted=None, *, extra_tools=(), text_only=None
 
     for name in ("_interruptible_api_call", "_interruptible_streaming_api_call"):
         setattr(agent_class, name, guarded_call(getattr(agent_class, name)))
-    # A recovered transport would issue another inference after gateway exhaustion.
     agent_class._try_recover_primary_transport = lambda *args, **kwargs: False
     agent_class._try_activate_fallback = lambda *args, **kwargs: False
     if hasattr(agent_class, "run_conversation"):
@@ -155,7 +154,6 @@ def install_guard(agent_class, permitted=None, *, extra_tools=(), text_only=None
             if agent is None:
                 raise HealthError("inference_stale_owner_refused")
             check(agent)
-            # Recursive native fallback shares the original dispatch budget.
             state = compression_scope.get()
             outermost = state is None
             if outermost:
@@ -186,7 +184,6 @@ def install_guard(agent_class, permitted=None, *, extra_tools=(), text_only=None
                 raise HealthError("inference_gateway_policy_mismatch")
             if route_info is not None:
                 route_info.update(provider="custom:emuru", model="emuru")
-            # Bypass auxiliary retry/fallback and interrupt shielding, retaining native summary validation.
             result = agent.client.chat.completions.create(
                 model="emuru", messages=messages
             )

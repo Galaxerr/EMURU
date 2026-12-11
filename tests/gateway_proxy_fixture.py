@@ -447,7 +447,6 @@ def main():
                     else:
                         error = {
                             "reasoning-length": "Unsafe or incomplete inference response",
-                            # Pinned Router hides the real finish marker on terminal content.
                             "terminal-text": "Incomplete upstream stream",
                         }.get(mode, "Empty inference response")
                         assert error in body, (status, body)

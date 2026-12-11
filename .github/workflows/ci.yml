@@ -13,14 +13,10 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
-  # Pinned infrastructure images, defined once. Inherited by the composite actions.
   LITELLM_IMAGE: ghcr.io/berriai/litellm@sha256:625981c83410a3ea68eb0697590a57ec1d764d634514d54fa5db0591077ee839
   OLLAMA_IMAGE: ollama/ollama@sha256:1bef639749741b375e9a1eb2c1346fb57ce52f5432de1f74846e44ccc18e1687
 
 jobs:
-  # ---------------------------------------------------------------------------
-  # Fast checks
-  # ---------------------------------------------------------------------------
   quality:
     name: Tests
     runs-on: ubuntu-latest
@@ -36,12 +32,21 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/setup-python-env
       - run: uv run --frozen ruff format --check .
       - run: uv run --frozen ruff check .
+      - name: Reject new code comments
+        env:
+          COMMENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ -z "$COMMENT_BASE" || "$COMMENT_BASE" == 0000000000000000000000000000000000000000 ]]; then
+            COMMENT_BASE=$(git merge-base HEAD "origin/$DEFAULT_BRANCH")
+          fi
+          uv run --frozen python scripts/ci/check-comments.py --base "$COMMENT_BASE"
 
-  # Merges the former hermes-baseline, hermes-offline, qualification and
-  # container-config jobs: each was seconds of work behind a full runner startup.
   contracts:
     name: Static and offline contracts
     runs-on: ubuntu-latest
@@ -95,9 +100,6 @@ jobs:
       - name: Compose validation with disposable secrets
         run: uv run --frozen python scripts/hermes/container-check.py --config-only
 
-  # ---------------------------------------------------------------------------
-  # Shared acceptance image (built once, consumed by the jobs below)
-  # ---------------------------------------------------------------------------
   container-build:
     name: Build shared acceptance image
     runs-on: ubuntu-latest
@@ -117,11 +119,9 @@ jobs:
               output.write(f"EMURU_IMAGE_TAG=emuru:local-{source}\n")
           PYTHON
 
-      # zstd is much faster than gzip for both save and load.
       - name: Export verified image
         run: docker save "$EMURU_IMAGE_TAG" | zstd -T0 -3 -o "$RUNNER_TEMP/emuru-image.tar.zst"
 
-      # act 0.2.89 supports the v4 artifact protocol.
       - uses: actions/upload-artifact@v4
         with:
           name: emuru-acceptance-image
@@ -130,9 +130,6 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # ---------------------------------------------------------------------------
-  # Acceptance jobs (all run in parallel once the image exists)
-  # ---------------------------------------------------------------------------
   container-native:
     name: Native container contracts
     needs: container-build

@@ -145,7 +145,6 @@ def chat(
         body["tool_choice"] = tool_choice
     started = time.monotonic()
     if getattr(client, "context_tokens", None) is not None:
-        # Match production's native Ollama transport and configured context.
         native = copy.deepcopy(messages)
         names = {}
         for item in native:
@@ -282,7 +281,6 @@ def tool_arguments(message, definition):
         kinds = parameters["properties"][key]["type"]
         if not isinstance(value, str) and not (value is None and "null" in kinds):
             raise ValueError(f"Invalid {name} argument type: {key}")
-    # Apply only schema defaults, just as the registered MCP function does.
     return {
         **{
             key: schema["default"]
@@ -629,7 +627,6 @@ def workflow_review(client, model, vault):
                 )
         if any(not isinstance(item, str) or not item.strip() for item in suggestions):
             raise ValueError("Suggestions must be nonempty strings")
-        # This fixture records no dates or scheduling evidence.
         if re.search(
             r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/:]\d{1,2}|today|tomorrow|tonight|"
             r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend|"
@@ -675,7 +672,7 @@ def context_trials(client, model, context_tokens, output_reserve_tokens):
                     "temperature": 0,
                 },
             },
-            timeout=1800,  # Full-context benchmarking has separate latency gates.
+            timeout=1800,
         )
         answer = result.get("message") or {}
         prompt_tokens = result.get("prompt_eval_count")
@@ -803,7 +800,6 @@ def live_qualification(route, base_url):
     vram = running.get("size_vram", 0)
     if type(vram) is not int or vram < 0 or (present and vram <= 0):
         raise RuntimeError("GPU VRAM telemetry unavailable")
-    # Allocated VRAM is residency, not spare capacity; hybrid execution is valid.
     if ram < model_size:
         raise RuntimeError("Model lacks RAM headroom")
     evidence = {
@@ -881,7 +877,6 @@ def main():
     ) as error:
         failure = {"status": "LOCAL_UNQUALIFIED", "error": str(error)}
         if isinstance(error, ProposalCallError):
-            # Synthetic model output stays in owner-only evidence, never the redacted report.
             failure["diagnostics"] = error.diagnostics
         write_private(evidence_path, json.dumps(failure, indent=2) + "\n")
         write_private(

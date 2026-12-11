@@ -20,7 +20,6 @@ def test_live_hermes_ollama_vault_retrieval(tmp_path):
     selection = json.loads((root / "infra/hermes/model-selection.json").read_text())
     assert selection["provider"] == "ollama"
     config = {}
-    # Use only the reviewed local route and vault tools, with no real credentials.
     for key, value in profile.expected_settings(root).items():
         cursor = config
         parts = key.split(".")

@@ -118,7 +118,6 @@ class VaultProfileTests(ProfileCase):
 
 class NativeProfileTests(ProfileCase):
     def nested_config(self):
-        # Native Hermes reads a nested mapping; CLI transport reads dotted keys.
         actual = {}
         for key, value in self.state.items():
             cursor = actual

@@ -28,7 +28,6 @@ class _OllamaResponseIterator(ollama_chat.OllamaChatCompletionResponseIterator):
     _next_tool_index = 0
 
     def chunk_parser(self, chunk):
-        # Pinned LiteLLM loses empty calls and reuses index 0 across Ollama chunks.
         for call in chunk.get("message", {}).get("tool_calls") or []:
             function = call.get("function", {})
             if isinstance(function.get("arguments"), dict):
@@ -123,7 +122,6 @@ async def qualified(primary, candidate, messages, params, base):
         for m in messages
     ):
         return False
-    # Conservative byte admission includes the full request and output reserve.
     size = context_bound(messages, params)
     reserve = candidate["output_reserve_tokens"]
     requested = params.get("max_tokens", reserve)
@@ -185,7 +183,6 @@ class Guard(CustomLLM):
             fail("Unsupported stream options")
         if params.pop("max_retries", 0) != 0:
             fail("Inference retries disabled")
-        # Reject knobs that could override policy or dispatch destinations.
         if set(params) - {
             "temperature",
             "top_p",
@@ -258,7 +255,6 @@ class Guard(CustomLLM):
                             and route["primary"]["provider"] == "groq"
                             and params.get("response_format") is not None
                         ):
-                            # Groq JSON mode is nonstreaming; LiteLLM's fake stream has no upstream terminator.
                             result = await asyncio.wait_for(
                                 router.acompletion(
                                     model=backend,
@@ -269,7 +265,6 @@ class Guard(CustomLLM):
                                 deadline("EMURU_CLOUD_FIRST_TOKEN_SECONDS", 30),
                             )
                         else:
-                            # Buffer deltas: partial tool arguments never reach Hermes.
                             result = await self.collect(
                                 router, backend, messages, params
                             )
@@ -318,7 +313,6 @@ class Guard(CustomLLM):
                             or 500 <= getattr(error, "status_code", 0) < 600
                         )
                     )
-                    # Validation failures are not availability failures.
                     if isinstance(
                         error,
                         (
@@ -367,8 +361,6 @@ class Guard(CustomLLM):
                 )
             if not chunks:
                 fail("Empty upstream stream", 502)
-            # The pinned wrapper synthesizes a stop chunk on EOF; require the
-            # upstream termination marker instead.
             if not any(
                 choice.finish_reason
                 for chunk in getattr(stream, "chunks", [])

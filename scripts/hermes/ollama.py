@@ -117,7 +117,6 @@ def main():
                 base_url = args.base_url
             elif args.route:
                 base_url = DEFAULT_BASE_URL
-            # The PC's list is served by its daemon, not the public cloud catalog.
             if base_url.rstrip("/") in {"https://ollama.com", "https://ollama.com/v1"}:
                 base_url = DEFAULT_BASE_URL
             client = OllamaClient(base_url)

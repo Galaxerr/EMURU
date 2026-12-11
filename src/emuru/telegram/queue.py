@@ -99,6 +99,57 @@ def confirmed_repository_claim(db, bot, update, owner):
     ).fetchone()
 
 
+def approval_reply(db, bot, update, owner):
+    return db.execute(
+        "SELECT delivery,response FROM approval_replies JOIN updates USING(sequence) "
+        "WHERE bot_id=? AND update_id=? AND user_id=? AND chat_id=? AND state='started'",
+        (bot, update, owner, owner),
+    ).fetchone()
+
+
+def repository_revision_claim(db, bot, update, owner, text):
+    return db.execute(
+        """SELECT u.session_key FROM updates u JOIN repository_prompts p
+        ON p.owner=u.user_id AND p.bot=u.bot_id AND p.decision_update=u.update_id
+        LEFT JOIN approval_replies r ON r.sequence=u.sequence
+        LEFT JOIN repository_origins o ON o.sequence=u.sequence
+        WHERE u.bot_id=? AND u.update_id=? AND u.user_id=? AND u.chat_id=?
+        AND u.state='started' AND u.text=? AND p.kind='push'
+        AND p.decision='revision_requested' AND json_extract(p.payload,'$.condition')=?
+        AND (o.confirmed=1 OR (r.delivery=p.delivery AND r.response=u.text))""",
+        (bot, update, owner, owner, text, text),
+    ).fetchone()
+
+
+def reply_delivery(message, owner, bot):
+    reply = message.get("reply_to_message")
+    if (
+        not isinstance(reply, dict)
+        or message.get("forward_origin")
+        or reply.get("forward_origin")
+    ):
+        return None
+    author, chat, delivery = (
+        reply.get("from"),
+        reply.get("chat"),
+        reply.get("message_id"),
+    )
+    if (
+        isinstance(author, dict)
+        and type(author.get("id")) is int
+        and author["id"] == bot
+        and author.get("is_bot") is True
+        and isinstance(chat, dict)
+        and type(chat.get("id")) is int
+        and chat["id"] == owner
+        and chat.get("type") == "private"
+        and type(delivery) is int
+        and delivery > 0
+    ):
+        return delivery
+    return None
+
+
 def project_control(text):
     fields = text.split()
     return (
@@ -274,7 +325,6 @@ def diagnostics(path: Path, *, process_health=(), health_file: Path | None = Non
 
 @contextmanager
 def _diagnostic_snapshot(path, *, descriptors=None):
-    # Even mode=ro creates/mutates WAL sidecars; SQLite must open only scratch files.
     sources = (path, Path(str(path) + "-wal"))
     if descriptors is not None:
         sources = tuple(
@@ -436,8 +486,6 @@ def admit_update(update, owner_id, settings, now, bot_username="", bot_id=None):
         or not -300 <= now - date <= settings["max_message_age_seconds"]
     ):
         return None
-    # Telegram service/media/edit payloads must never become agent prompts.
-    # PTB serializes these absent service flags as false even for plain text.
     service_flags = {
         "channel_chat_created",
         "delete_chat_photo",
@@ -460,7 +508,6 @@ def admit_update(update, owner_id, settings, now, bot_username="", bot_id=None):
     } | service_flags
     if set(msg) - permitted:
         return None
-    # Persist a bound command rather than trusting reply metadata after a restart.
     reply = msg.get("reply_to_message")
     if isinstance(reply, dict) and not text.lstrip().startswith("/"):
         reply_text = str(reply.get("text", reply.get("caption", "")))
@@ -468,6 +515,8 @@ def admit_update(update, owner_id, settings, now, bot_username="", bot_id=None):
             r"EMURU approval: ([0-9a-f]{32})",
             reply_text.split("\n", 1)[0],
         )
+        if reply_text.startswith("EMURU approval:") and header is None:
+            return None
         author, reply_chat = reply.get("from", {}), reply.get("chat", {})
         if (
             header
@@ -494,14 +543,17 @@ def admit_update(update, owner_id, settings, now, bot_username="", bot_id=None):
             elif response in {"no", "reject", "cancel"}:
                 text = f"/cancel {header[1]}"
             elif response in {"yes", "accept", "approve", "ok", "okay"}:
-                text = f"/apply {header[1]}"  # The existing handler refuses missing paused-writer confirmation.
+                text = f"/apply {header[1]}"
             else:
                 text = f"/revise {header[1]} {text.strip()}"
             if len(text) > settings["max_input_chars"]:
                 return None
-    # Never reinterpret a forwarded decision or an untrusted reply as approval of the latest draft.
     if (
-        (reply is not None or msg.get("forward_origin"))
+        (
+            msg.get("forward_origin")
+            or reply is not None
+            and reply_delivery(msg, owner_id, bot_id) is None
+        )
         and not text.startswith("/")
         and proposal_response("", "", text).startswith(("/apply", "/cancel"))
     ):
@@ -593,7 +645,6 @@ def as_update(row):
 
 
 def safe_error_code(error):
-    # Exception messages can contain credentials or request text.
     if isinstance(error, TimeoutError):
         return "turn_timeout"
     if isinstance(error, sqlite3.Error):
@@ -657,6 +708,17 @@ class TelegramQueue:
                         UNIQUE (owner, bot, source), UNIQUE (owner, bot, decision_update)
                     )
                 """)
+                self.db.execute("""
+                    CREATE TABLE IF NOT EXISTS approval_replies (
+                        sequence INTEGER PRIMARY KEY, delivery INTEGER NOT NULL,
+                        response TEXT NOT NULL
+                    )
+                """)
+                self.db.execute("""
+                    CREATE TABLE IF NOT EXISTS publication_confirmations (
+                        preview TEXT PRIMARY KEY, owner INTEGER NOT NULL, bot INTEGER NOT NULL
+                    )
+                """)
                 self.db.execute(
                     "CREATE INDEX IF NOT EXISTS pending_updates ON updates(bot_id,state,sequence)"
                 )
@@ -708,6 +770,9 @@ class TelegramQueue:
         self.db.execute(
             "DELETE FROM repository_origins WHERE sequence NOT IN (SELECT sequence FROM updates)"
         )
+        self.db.execute(
+            "DELETE FROM approval_replies WHERE sequence NOT IN (SELECT sequence FROM updates)"
+        )
 
     def stage(self, bot, updates, bot_username="", *, receive=False):
         """Commit a whole fetched batch in returned order, or none. Return admission states."""
@@ -719,8 +784,6 @@ class TelegramQueue:
             self._prune(now)
             for raw in updates:
                 original = type(raw) is dict and type(raw.get("message")) is dict
-                # The raw boundary normalizes Telegram data; callers may also supply
-                # the small trusted envelope directly, never a forwarded identity.
                 if type(raw) is dict and "bot_id" in raw:
                     expected = {
                         "bot_id",
@@ -756,6 +819,17 @@ class TelegramQueue:
                 if payload is None:
                     states.append(None)
                     continue
+                if receive and (
+                    "callback_query" in raw
+                    and payload["message"]["text"].startswith(("/apply ", "/cancel "))
+                    or isinstance(raw.get("message", {}).get("reply_to_message"), dict)
+                    and not raw["message"]["text"].lstrip().startswith("/")
+                    and payload["message"]["text"].startswith(
+                        ("/apply ", "/cancel ", "/revise ")
+                    )
+                ):
+                    states.append(None)
+                    continue
                 existing = self.db.execute(
                     "SELECT state FROM updates WHERE bot_id=? AND update_id=?",
                     (bot, payload["update_id"]),
@@ -787,6 +861,12 @@ class TelegramQueue:
                     ),
                 ).lastrowid
                 fields = msg["text"].split(maxsplit=2)
+                source = raw.get("message", {})
+                if receive and (delivery := reply_delivery(source, self.owner_id, bot)):
+                    self.db.execute(
+                        "INSERT INTO approval_replies VALUES (?,?,?)",
+                        (sequence, delivery, source["text"]),
+                    )
                 confirms_repository = (
                     (project_control(msg["text"]) and fields[1] == REPOSITORY_CONFIRM)
                     or (
@@ -818,7 +898,9 @@ class TelegramQueue:
     def claim_receipt(self, bot):
         with self.transaction():
             row = self.db.execute(
-                "SELECT sequence, update_id FROM updates WHERE bot_id=? AND user_id=? "
+                "SELECT sequence, update_id, text, EXISTS(SELECT 1 FROM repository_origins "
+                "WHERE repository_origins.sequence=updates.sequence) AS original "
+                "FROM updates WHERE bot_id=? AND user_id=? "
                 "AND chat_id=? AND state='queued' AND error_code='receipt_pending' "
                 "AND message_date>=? ORDER BY sequence LIMIT 1",
                 (
@@ -840,11 +922,20 @@ class TelegramQueue:
             confirmed_repository_claim(self.db, bot, update, self.owner_id) is not None
         )
 
-    def finish_receipt(self, sequence, *, delivered):
-        if delivered:
+    def approval_reply(self, bot, update):
+        return approval_reply(self.db, bot, update, self.owner_id)
+
+    def finish_receipt(self, sequence, *, delivered, proceed=True):
+        if delivered and proceed:
             self.db.execute(
                 "UPDATE updates SET error_code='receipt_delivered' WHERE sequence=? AND error_code='receipt_sending'",
                 (sequence,),
+            )
+        elif delivered:
+            self.db.execute(
+                "UPDATE updates SET state='completed',text=NULL,error_code=NULL,"
+                "finished_at=? WHERE sequence=? AND error_code='receipt_sending'",
+                (int(self.now()), sequence),
             )
         else:
             self.db.execute(
@@ -880,6 +971,20 @@ class TelegramQueue:
                 (int(self.now()),),
             )
             self.db.execute(
+                """UPDATE updates SET state='queued',error_code=NULL
+                WHERE state='started' AND EXISTS (
+                    SELECT 1 FROM repository_prompts p
+                    WHERE p.owner=updates.user_id AND p.owner=updates.chat_id
+                    AND p.bot=updates.bot_id AND p.decision_update=updates.update_id
+                    AND p.kind IN ('note','push') AND p.decision='revision_requested'
+                    AND p.expires>? AND json_type(p.payload,'$.handoff_started') IS NULL
+                ) AND EXISTS (
+                    SELECT 1 FROM turn_effects e WHERE e.sequence=updates.sequence
+                    AND e.tools_started=0
+                )""",
+                (int(self.now()),),
+            )
+            self.db.execute(
                 """UPDATE updates SET state='interrupted',text=NULL,
                 error_code='restart_interrupted',finished_at=? WHERE state='started'""",
                 (int(self.now()),),
@@ -900,7 +1005,6 @@ class TelegramQueue:
                     "SELECT * FROM updates WHERE bot_id=? AND state='queued' ORDER BY sequence",
                     (bot,),
                 )
-                # ponytail: bounded pending queue scan; index commands if this bound grows.
                 row = next(
                     (
                         row
@@ -950,7 +1054,7 @@ class TelegramQueue:
                         (row["sequence"],),
                     )
                 self.db.execute(
-                    "INSERT INTO turn_effects(sequence,tools_started) VALUES(?,0)",
+                    "INSERT OR IGNORE INTO turn_effects(sequence,tools_started) VALUES(?,0)",
                     (row["sequence"],),
                 )
                 return {
@@ -976,7 +1080,7 @@ class TelegramQueue:
             "SELECT error_code FROM updates WHERE bot_id=? AND update_id=?", (bot, uid)
         ).fetchone()
         if failure and _receipt_error(failure[0]) == "receipt_failed":
-            return f"Could not confirm delivery of the receipt for request {uid}. Execution did not start."
+            return "I couldn't confirm that my acknowledgement reached you. I paused before starting."
         row = self.db.execute(
             "SELECT tools_started FROM turn_effects JOIN updates USING(sequence) "
             "WHERE bot_id=? AND update_id=?",

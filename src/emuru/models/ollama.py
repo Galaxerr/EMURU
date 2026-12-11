@@ -149,10 +149,8 @@ class OllamaConnection(OllamaClient):
             )
         self.registered = registered
         if self.direct_cloud:
-            # Catalog discovery does not advertise tools; smoke verifies them live.
             return {}
         info = self.request("/api/show", {"model": self.model})
-        # Remote metadata also identifies user-created cloud aliases without a suffix.
         for key in ("remote_host", "remote_model"):
             values = [
                 record.get(key)

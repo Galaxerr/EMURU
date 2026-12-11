@@ -69,7 +69,6 @@ def test_single_proposal_message_revision_and_decisions(boundary, tmp_path, deci
     previews = []
 
     async def model(event):
-        # Native streaming and final summaries must not escape before the proposal card.
         draft = await b.bot._post(
             "sendMessage", {"chat_id": 42, "text": "Draft streaming"}
         )
@@ -107,7 +106,9 @@ def test_single_proposal_message_revision_and_decisions(boundary, tmp_path, deci
                 {"callback_query_id": payload["callback_query"]["id"]},
             )
         else:
-            b.queue.stage(7, [payload], "emuru")
+            payload["message"]["message_id"] += 1000
+            b.bot.batch = [b.Update(payload)]
+            await b.bot.get_updates()
         assert await b.bridge.once()
         assert (
             b.queue.db.execute(
@@ -126,13 +127,14 @@ def test_single_proposal_message_revision_and_decisions(boundary, tmp_path, deci
             for endpoint, data in b.network
             if endpoint in {"sendMessage", "sendDocument"}
         ]
-        assert len(messages) == 1
-        card = messages[0].get("text", messages[0].get("caption"))
+        message = messages[-1]
+        card = message.get("text", message.get("caption"))
         assert (
-            "# Original" in card or b"# Original" in messages[0]["document"]
+            "# Original" in card or b"# Original" in message["document"]
         ) and "Apply these exact changes?" in card
-        buttons = messages[0]["reply_markup"]["inline_keyboard"][0]
-        assert [button["text"] for button in buttons] == ["Accept", "Reject"]
+        buttons = message["reply_markup"]["inline_keyboard"][0]
+        assert [button["text"] for button in buttons] == ["Accept", "Decline"]
+        first_delivery = b.bot.proposal_message_id
         assert all(len(button["callback_data"].encode()) <= 64 for button in buttons)
         if decision == "expire":
             import time
@@ -157,20 +159,21 @@ def test_single_proposal_message_revision_and_decisions(boundary, tmp_path, deci
         assert revised["proposal_id"] == first["proposal_id"]
         assert revised["approval_digest"] != first["approval_digest"]
         assert b.network[-1][1]["text"].count("# Revised") == 1
-        await request(
-            callback_update(4, first["proposal_id"], first["approval_digest"][:16])
-        )
-        assert "Proposal changed" in b.network[-1][1]["text"]
+        revised_buttons = b.network[-1][1]["reply_markup"]["inline_keyboard"][0]
+        stale_button = callback_update(4, "", "")
+        stale_button["callback_query"]["data"] = buttons[0]["callback_data"]
+        await request(stale_button)
+        assert "No applicable" in b.network[-1][1]["text"]
         assert not (vault / first["path"]).exists()
         stale = raw(5, "I accept")
         stale["message"]["reply_to_message"] = {
-            "message_id": 500,
+            "message_id": first_delivery,
             "chat": {"id": 42, "type": "private"},
             "from": {"id": 7, "is_bot": True},
             "text": card,
         }
         await request(stale)
-        assert "Proposal changed" in b.network[-1][1]["text"]
+        assert "No applicable" in b.network[-1][1]["text"]
         assert not (vault / first["path"]).exists()
         if decision.startswith("button"):
             payload = callback_update(
@@ -179,6 +182,11 @@ def test_single_proposal_message_revision_and_decisions(boundary, tmp_path, deci
                 revised["approval_digest"][:16],
                 "a" if decision.endswith("accept") else "r",
             )
+            payload["callback_query"]["message"]["message_id"] = (
+                b.bot.proposal_message_id
+            )
+            index = 0 if decision.endswith("accept") else 1
+            payload["callback_query"]["data"] = revised_buttons[index]["callback_data"]
         else:
             payload = raw(
                 6,
@@ -203,7 +211,7 @@ def test_single_proposal_message_revision_and_decisions(boundary, tmp_path, deci
             assert not (vault / revised["path"]).exists()
             assert (
                 b.network[-1][1]["text"]
-                == f"Proposal {revised['proposal_id']} cancelled."
+                == f"I declined the proposal for {revised['path']}."
             )
         assert b.queue.stage(7, [payload], "emuru") == ["completed"]
         assert not await b.bridge.once()
@@ -272,9 +280,7 @@ def test_native_commands_ignore_interrupted_proposal_request(
             worked = await b.bridge.once()
             if command == "/stop":
                 assert not worked
-                status = json.loads(b.network[-1][1]["text"].split(": ", 1)[1])
-                assert status["stop"] == "idle"
-                assert not status["gateway_restart_required"]
+                assert b.network[-1][1]["text"] == "There’s no active request."
             else:
                 assert worked
                 assert b.network[-1][1]["text"].split("\n")[0] == (
@@ -319,7 +325,7 @@ def test_failed_read_can_be_asked_again_without_replaying_updates(boundary, tmp_
         b.adapter.runner.agent_result = {"failed": True}
         b.queue.stage(7, [raw(1, question)])
         assert await b.bridge.once()
-        assert await b.bridge.once()  # One failure notice.
+        assert await b.bridge.once()
         b.adapter.runner.agent_result = {"final_response": "native reply"}
         b.queue.stage(7, [raw(2, question), raw(2, question)])
         assert await b.bridge.once()
@@ -356,7 +362,7 @@ def test_reset_reports_actual_session_transition(boundary, rotated, caplog):
         assert not runner.model_histories
         assert "SYNTHETIC_SECRET" not in caplog.text
         b.queue.stage(7, [raw(1, "/new")], "emuru")
-        await b.bridge.once()  # Only an outstanding failure notice may run.
+        await b.bridge.once()
         assert runner.resets == int(rotated)
 
     asyncio.run(check())
@@ -392,7 +398,6 @@ def test_registry_adapter_starts_consumer_and_drains_ingress(
     monkeypatch.setattr(runtime.native, "verify_native_contract", lambda *a, **kw: None)
 
     async def check():
-        # Factory returns a second import of the adapter, as the native registry does.
         adapter = b.adapter.runner._create_adapter("telegram", b.adapter.config)
         assert type(adapter) is b.plugin_cls
         b.app.adapter = adapter
@@ -411,7 +416,7 @@ def test_registry_adapter_starts_consumer_and_drains_ingress(
         assert b.queue.status() == {"completed": 1}
         assert b.execution.identity()[0] == b.bot.id == 7
         assert b.network == [
-            ("sendMessage", {"chat_id": 42, "text": "Request 20 received."}),
+            ("sendMessage", {"chat_id": 42, "text": "On it, boss!"}),
             ("sendMessage", {"chat_id": 42, "text": "native reply"}),
         ]
         await adapter.disconnect()
@@ -448,7 +453,7 @@ def test_local_status_bypasses_active_turn_and_keeps_duplicate_receipt(boundary)
         await b.app.process_update(b.bot.batch[0])
         assert b.queue.status() == {"started": 1, "completed": 1}
         assert b.effects == ["wait"]
-        assert "consumer_running" in b.network[0][1]["text"]
+        assert b.network[0][1]["text"].startswith("I’m ready.")
         await b.bot.get_updates()
         await b.app.process_update(b.bot.batch[0])
         assert len(b.network) == 1
@@ -505,8 +510,7 @@ def test_owner_stop_interrupts_blocked_turn_and_preserves_pending(
             assert b.bridge.retired and b.effects == ["wait"]
             assert len(b.network) == (2 if distinct_stop else 1)
             for _, data in b.network:
-                status = json.loads(data["text"].split(": ", 1)[1])
-                assert status["gateway_restart_required"]
+                assert "Restart the gateway" in data["text"]
             with pytest.raises(RuntimeError, match="restart"):
                 await b.bridge.once()
             b.release.set()
@@ -550,9 +554,7 @@ def test_idle_stop_does_not_interrupt_later_input_in_same_batch(boundary, comman
         assert await b.bridge.once()
         assert b.queue.status() == {"completed": 2}
         assert b.effects == ["hello"] and not b.bridge.retired
-        status = json.loads(b.network[0][1]["text"].split(": ", 1)[1])
-        assert status["stop"] == "idle"
-        assert not status["gateway_restart_required"]
+        assert b.network[0][1]["text"] == "There’s no active request."
         assert not await b.bridge.once()
 
     asyncio.run(check())
@@ -613,7 +615,6 @@ def test_new_is_fifo_control_without_model_and_preserves_old_transcript(boundary
         await b.bot.get_updates()
         await b.adapter.connect()
         await asyncio.wait_for(b.started.wait(), 1)
-        # PTB's foreground dispatch cannot execute /new ahead of the active claim.
         await b.app.process_update(b.bot.batch[2])
         assert runner.resets == 0
         assert runner.session_store._entries["owner"].session_id == "A"
@@ -985,7 +986,6 @@ def test_worker_outcomes_through_execution_seam(
         if state == "interrupted":
             with pytest.raises(RuntimeError, match="restart"):
                 await worker.once()
-            # Restart preserves terminal state and permits only one uncertainty notice.
             worker_after_restart = TelegramWorker(queue, execution)
             assert await worker_after_restart.once()
             assert not await worker_after_restart.once()
@@ -1032,6 +1032,189 @@ def test_terminal_notices_use_durable_tool_dispatch_facts(boundary):
         "I couldn’t finish this request. Some actions may already have completed; please check before trying again."
     )
     assert b.queue.terminal_notice(7, 999).startswith("I couldn’t finish")
+
+
+def test_expired_enrollment_reply(boundary, monkeypatch, tmp_path):
+    from contextlib import nullcontext
+
+    from emuru.projects.coder import coder_admission
+    from emuru.vault import mutations
+
+    b = boundary
+    b.execution.mutation_target = (None, None)
+    monkeypatch.setattr(mutations, "authenticated_request", lambda *_: "request")
+    monkeypatch.setattr(mutations, "request_previews", lambda *_: [])
+    goal = "Edit README in repo"
+    payload = raw(1, goal)
+    b.queue.stage(7, [payload])
+    b.queue.claim(7)
+    monkeypatch.setenv("EMURU_REPOSITORY_PROVIDER", "approved")
+    monkeypatch.setattr(coder_admission.supervisor, "enabled", lambda _: True)
+    monkeypatch.setattr(coder_admission.repository_intent, "intake", lambda *_: None)
+    monkeypatch.setattr(coder_admission, "require_admission", lambda _: None)
+
+    def admit(*_, **__):
+        pytest.fail("A refused request must never admit a draft")
+
+    monkeypatch.setattr(coder_admission.repository_intent, "admit", admit)
+    records = [
+        {
+            "kind": "repository-policy",
+            "repository": "repo",
+            "owner": 42,
+            "bot": 7,
+            "expires": 1,
+            "scope": {},
+        }
+    ]
+    monkeypatch.setattr(
+        coder_admission, "transaction", lambda _: nullcontext((records, None))
+    )
+    admission = coder_admission.RepositoryAdmission(
+        tmp_path, None, goal, 42, 7, "request", 1
+    )
+
+    async def complete(_):
+        assert (
+            json.loads(
+                admission.dispatch(
+                    coder_admission.RESOLVE,
+                    coder_admission.resolve_tool,
+                    {"references": ["repo"], "source": "current"},
+                )
+            )["status"]
+            == "unavailable"
+        )
+        await b.app.bot.send_message(chat_id=42, text="Done.")
+        b.execution._current.get().completed = True
+
+    monkeypatch.setattr(b.app, "process_update", complete)
+    assert asyncio.run(
+        b.execution._execute_native(payload, "owner", admission=admission)
+    ).success
+    messages = [
+        data["text"] for endpoint, data in b.network if endpoint == "sendMessage"
+    ]
+    assert (
+        messages and "Done." not in messages and "No draft was started." in messages[-1]
+    )
+
+
+@pytest.mark.parametrize("outcome", ["success", "refused", "timeout", "receipt_failed"])
+def test_managed_renewal_continues_the_native_edit_turn(boundary, monkeypatch, outcome):
+    from emuru.vault import mutations
+
+    b = boundary
+    goal = "Edit README in repo"
+    payload = raw(1, goal)
+    b.queue.stage(7, [payload])
+    b.queue.claim(7)
+    b.execution.mutation_target = (None, None)
+    monkeypatch.setattr(mutations, "authenticated_request", lambda *_: "request")
+    monkeypatch.setattr(mutations, "request_previews", lambda *_: [])
+    branch = "emuru/work"
+    steps = []
+    baseline = "a" * 40
+
+    async def complete(_):
+        steps.append("model")
+        await b.app.bot.send_message(chat_id=42, text="Done.")
+        b.execution._current.get().completed = True
+
+    def verify():
+        steps.append("verified")
+        if outcome == "refused":
+            raise ValueError("The managed branch moved.")
+        if outcome == "timeout":
+            raise TimeoutError
+        return baseline
+
+    def renew(deadline, head):
+        assert head == baseline
+        steps.append("renewed")
+
+    def commit(root, deadline, *, delivery):
+        assert delivery == 501
+        steps.append("admitted")
+        return ""
+
+    send = b.bot.send_message
+
+    async def deliver(**kwargs):
+        if outcome == "receipt_failed" and kwargs["text"] == "Starting the edit":
+            raise OSError
+        await send(**kwargs)
+        return NS(message_id=501)
+
+    monkeypatch.setattr(b.app, "process_update", complete)
+    monkeypatch.setattr(b.bot, "send_message", deliver)
+    admission = NS(
+        acknowledgement=lambda: "Starting the edit",
+        renewal=True,
+        verify_renewal=verify,
+        renew=renew,
+        commit=commit,
+        branch=branch,
+        owner_turn=(None, None, goal, 42, 7, "request", 1),
+    )
+    result = asyncio.run(
+        b.execution._execute_native(payload, "owner", admission=admission)
+    )
+    messages = [data["text"] for _, data in b.network]
+    if outcome == "receipt_failed":
+        assert not result.success and result.error_code == "receipt_failed"
+        assert not messages
+        assert steps == ["model", "verified", "renewed"]
+    else:
+        assert result.success
+        expected = {
+            "refused": "The managed branch moved. No draft was started.",
+            "timeout": "Managed repository grant verification timed out. No draft was started.",
+            "success": "Starting the edit",
+        }
+        assert messages == [expected[outcome]]
+        assert steps == ["model", "verified"] + (
+            ["renewed", "admitted"] if outcome == "success" else []
+        )
+
+
+@pytest.mark.parametrize("error", [ValueError("ruleset proof missing"), OSError()])
+def test_named_branch_preflight_refusal_starts_no_draft(boundary, monkeypatch, error):
+    from emuru.projects import publication_owner
+
+    b = boundary
+    branch = "emuru/qualification"
+    goal = f"Edit README on branch {branch}."
+    b.queue.stage(7, [raw(1, goal)])
+    b.queue.claim(7)
+
+    def refuse(home, repo, owner, bot, name):
+        assert (repo, owner, bot, name) == ("repo", 42, 7, branch)
+        raise error
+
+    def commit(*_, **__):
+        pytest.fail("A refused branch must never admit a draft")
+
+    async def complete(_):
+        b.execution._current.get().completed = True
+
+    monkeypatch.setattr(publication_owner, "check_branch", refuse)
+    monkeypatch.setattr(b.app, "process_update", complete)
+    admission = NS(
+        acknowledgement=lambda: "Starting the edit",
+        renewal=None,
+        owner_turn=(None, None, goal, 42, 7, 1, 1),
+        selected=("repo", 1),
+        branch=branch,
+        commit=commit,
+    )
+    result = asyncio.run(
+        b.execution._execute_native(raw(1, goal), "owner", admission=admission)
+    )
+    assert result.success
+    assert [data["text"] for _, data in b.network] == [
+        f"I couldn’t verify that {branch} is safe for this edit. No draft was started."
+    ]
 
 
 def test_tool_guard_blocks_late_calls_and_records_before_effect(boundary):
@@ -1156,7 +1339,7 @@ def test_interruption_during_tool_preserves_uncertainty_and_blocks_late_effects(
         def invoke():
             try:
                 tool(agent)
-            except BaseException as error:  # noqa: BLE001 -- report thread failures in the parent test
+            except BaseException as error:  # noqa: BLE001
                 errors.append(error)
             finally:
                 tool_done.set()
@@ -1296,7 +1479,6 @@ def test_bound_stdio_proposals_preview_apply_and_repetition(
                 assert complete == int(not failed_preview)
             b.bot.fail_send = False
             if failed_preview:
-                # Failure notice gets one attempt before the next queued command.
                 await b.bridge.once()
                 b.queue.stage(7, [raw(2, f"/apply {proposal} writers-paused")])
                 await b.bridge.once()
@@ -1306,10 +1488,12 @@ def test_bound_stdio_proposals_preview_apply_and_repetition(
             assert model_calls == ["create project"]
             sent = [data for endpoint, data in b.network if endpoint == "sendDocument"]
             assert sent and all(
-                data["caption"].startswith("EMURU approval:") for data in sent
+                "Note: 10_Projects/new.md" in data["caption"] for data in sent
             )
             assert all(
-                data["document"].endswith(("😀" * 5000).encode()) for data in sent
+                ("+" + "😀" * 5000 + "\n\\ No newline at end of file\n").encode()
+                in data["document"]
+                for data in sent
             )
             assert all(
                 len(data["reply_markup"]["inline_keyboard"][0]) == 2 for data in sent
@@ -1325,8 +1509,7 @@ def test_bound_stdio_proposals_preview_apply_and_repetition(
             if failed_preview:
                 await b.bridge.once()
                 assert any(
-                    "Mutation outcome:" in data.get("text", "")
-                    and "applied" in data["text"]
+                    "I saved the note." in data.get("text", "")
                     for endpoint, data in b.network
                     if endpoint == "sendMessage"
                 )
@@ -1338,16 +1521,13 @@ def test_bound_stdio_proposals_preview_apply_and_repetition(
             b.bot.fail_send = False
             if failed_preview:
                 await b.bridge.once()
-                assert "Mutation outcome:" in b.network[-1][1]["text"]
-                assert "applied" in b.network[-1][1]["text"]
+                assert "I saved the note." in b.network[-1][1]["text"]
             assert (vault / "10_Projects/new.md").stat().st_mtime_ns == modified
             b.queue.stage(7, [raw(8, "/new"), raw(9, "create project")])
-            # Fake native model isn't needed for the reset in this integration test.
             row = b.queue.claim(7)
             b.queue.finish(row["sequence"], True)
             await b.bridge.once()
             assert model_calls == ["create project"]
-            # Request bindings survive Telegram terminal-receipt pruning.
             with b.queue.transaction():
                 b.queue._prune(100000 + 8 * 86400)
             b.queue.stage(7, [raw(10, "create project")])
@@ -1415,11 +1595,13 @@ def test_bound_stdio_proposals_preview_apply_and_repetition(
             assert attempts == ["update QA", "update QA"]
             assert target.read_text() == original
             assert any(
-                replacement in data.get("text", "") and "Exact anchor:" in data["text"]
+                "+- [ ] Verify Telegram delivery ^task-telegram" in data.get("text", "")
+                and "+++ 10_Projects/qa.md" in data["text"]
                 for endpoint, data in b.network
                 if endpoint == "sendMessage"
             )
-            b.queue.stage(7, [raw(16, "/reject"), raw(17, "update QA")])
+            b.queue.stage(7, [raw(16, "/reject")], receive=True)
+            b.queue.stage(7, [raw(17, "update QA")])
             await b.bridge.once()
             await b.bridge.once()
             assert attempts == ["update QA", "update QA"]
@@ -1547,7 +1729,6 @@ def test_result_capture_owner_preview_apply_and_evidence_fence(
             "Verified artifact-only result.",
         )
 
-    # Synthetic verifier output tests transport/journal mechanics, not native qualification.
     monkeypatch.setattr(results, "verify_completion", verified)
 
     def operator_verified(*args):
@@ -1592,7 +1773,7 @@ def test_result_capture_owner_preview_apply_and_evidence_fence(
         assert len(rows) == 1
         identity = rows[0][0]
         assert any(
-            "EMURU approval:" in data.get("text", "")
+            "Apply these exact changes?" in data.get("text", "")
             for endpoint, data in b.network
             if endpoint == "sendMessage"
         )
@@ -1646,7 +1827,6 @@ def test_result_capture_owner_preview_apply_and_evidence_fence(
                     ).fetchone()[0]
                     == 2
                 )
-            # Old approval cannot authorize the replacement generation.
             b.queue.stage(7, [raw(23, "/apply " + old_identity + " writers-paused")])
             await b.bridge.once()
             assert "Verified artifact-only" not in target.read_text()
@@ -1689,7 +1869,6 @@ def test_result_capture_owner_preview_apply_and_evidence_fence(
             with m._read_database(home / "emuru-mutations/mutations.sqlite") as db:
                 assert m._receipt(db, identity)["outcome"] == expected_outcome
             before_recovery = target.read_bytes(), target.stat().st_mtime_ns
-            # A fresh process reopens persisted receipts; no synthetic verifier is installed there.
             completed = await asyncio.to_thread(
                 subprocess.run,
                 [
@@ -1713,7 +1892,6 @@ def test_result_capture_owner_preview_apply_and_evidence_fence(
             assert published == (
                 [identity] if lifecycle in {"index_pending", "crash_after"} else []
             )
-            # Re-running maintenance never republishes the note.
             m.recover_proposals(home, vault)
             assert (target.read_bytes(), target.stat().st_mtime_ns) == before_recovery
             if lifecycle != "index_pending":
@@ -1740,7 +1918,6 @@ def test_result_capture_owner_preview_apply_and_evidence_fence(
             assert target.stat().st_mtime_ns == timestamp
             assert target.read_text() == expected
             assert published == [identity]
-            # Historical receipt survives edits and changed/unavailable evidence.
             target.write_text(expected + "Later human edit.\n")
             historical = target.read_bytes(), target.stat().st_mtime_ns
 
@@ -1826,15 +2003,52 @@ def test_owner_text_receipt_precedes_native_model_call(boundary, text):
         ]
         await b.bot.get_updates()
         assert b.effects == []
-        assert b.network == [
-            ("sendMessage", {"chat_id": 42, "text": "Request 2 received."})
-        ]
+        assert b.network == [("sendMessage", {"chat_id": 42, "text": "On it, boss!"})]
         await b.bot.get_updates()
         assert len(b.network) == 1
         assert await b.bridge.once()
         assert b.effects == [text]
         assert b.adapter.runner.model_histories == [(text, "A", [])]
         assert not await b.bridge.once()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    ("text", "acknowledgement"),
+    [
+        ("Create a note for Lantern.", "On it, boss! I’ll create the note Lantern."),
+        (
+            "Edit the note 10_Projects/Lantern.md.",
+            "On it, boss! I’ll edit the note 10_Projects/Lantern.md.",
+        ),
+    ],
+)
+def test_note_acknowledgement_precedes_drafting(boundary, text, acknowledgement):
+    b = boundary
+
+    async def check():
+        b.bot.batch = [b.Update(raw(2, text)), b.Update(raw(2, text))]
+        await b.bot.get_updates()
+        assert b.effects == []
+        assert b.network == [("sendMessage", {"chat_id": 42, "text": acknowledgement})]
+        assert await b.bridge.once()
+        assert b.effects == [text]
+
+    asyncio.run(check())
+
+
+def test_missing_note_target_asks_before_drafting(boundary):
+    b = boundary
+
+    async def check():
+        b.bot.batch = [b.Update(raw(2, "Edit the project note."))]
+        await b.bot.get_updates()
+        assert b.network == [
+            ("sendMessage", {"chat_id": 42, "text": "Which note should I work on?"})
+        ]
+        assert not await b.bridge.once()
+        assert not b.effects
 
     asyncio.run(check())
 
@@ -1850,7 +2064,7 @@ def test_receipt_failure_blocks_execution_and_reports_cause(boundary):
         b.bot.fail_send = False
         assert await b.bridge.once()
         assert b.network[-1][1]["text"] == (
-            "Could not confirm delivery of the receipt for request 1. Execution did not start."
+            "I couldn't confirm that my acknowledgement reached you. I paused before starting."
         )
         assert not await b.bridge.once()
         assert not b.effects
@@ -1864,7 +2078,7 @@ def test_slow_receipt_keeps_poll_and_local_stop_available(boundary, monkeypatch)
     send = b.bot.send_message
 
     async def slow_send(*args, **kwargs):
-        if kwargs["text"].startswith("Request "):
+        if kwargs["text"] == "On it, boss!":
             waiting.set()
             await release.wait()
         return await send(*args, **kwargs)
@@ -1899,24 +2113,25 @@ def test_later_receipt_does_not_block_acknowledged_turn(boundary, monkeypatch):
     send = b.bot.send_message
 
     async def slow_send(*args, **kwargs):
-        if kwargs["text"] == "Request 2 received.":
+        if kwargs["text"] == "On it, boss!":
             waiting.set()
             await release.wait()
         return await send(*args, **kwargs)
 
     async def check():
         monkeypatch.setattr(b.bot, "send_message", slow_send)
-        b.bot.batch = [b.Update(raw(1, "First question")), b.Update(raw(2, "wait"))]
+        first = "Create a note for Lantern."
+        b.bot.batch = [b.Update(raw(1, first)), b.Update(raw(2, "wait"))]
         await b.bot.get_updates()
         await asyncio.wait_for(waiting.wait(), 1)
         b.bridge.start()
         try:
             await asyncio.wait_for(b.started.wait(), 1)
-            assert b.effects == ["First question"]
+            assert b.effects == [first]
             b.started.clear()
             release.set()
             await asyncio.wait_for(b.started.wait(), 1)
-            assert b.effects == ["First question", "wait"]
+            assert b.effects == [first, "wait"]
         finally:
             release.set()
             b.release.set()
@@ -1930,8 +2145,9 @@ def test_later_receipt_does_not_block_acknowledged_turn(boundary, monkeypatch):
     ["small", "😀 & <x>", "```", "😀" * 3000],
     ids=["small", "unicode", "fence", "oversized"],
 )
+@pytest.mark.parametrize("uncertain", [False, True])
 def test_repository_status_delivers_exact_patch_privately(
-    boundary, tmp_path, monkeypatch, added
+    boundary, tmp_path, monkeypatch, added, uncertain
 ):
     from emuru.projects.coder import coder_intent as repository_intent
 
@@ -1942,6 +2158,9 @@ def test_repository_status_delivers_exact_patch_privately(
     b.execution.mutation_target = (home, vault)
     patch = f"--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+{added}\n"
     attempt = "a" * 32
+    if uncertain:
+        folder = repository_intent.delivery_folder(home)
+        assert repository_intent.start_notice(folder, attempt, 42, 7, 1)
 
     def status(home, identity, owner, bot):
         assert (identity, owner, bot) == (attempt, 42, 7)
@@ -1959,7 +2178,9 @@ def test_repository_status_delivers_exact_patch_privately(
     b.queue.stage(7, [raw(1, command, owner_id=99), raw(2, command)], "emuru")
     asyncio.run(b.bridge.once())
     assert b.queue.stage(7, [raw(2, command)], "emuru") == ["completed"]
-    assert repository_intent.notice_state(home, attempt) == "delivered"
+    assert repository_intent.notice_state(home, attempt) == (
+        "delivered" if uncertain else "pending"
+    )
     messages = [data for endpoint, data in b.network if endpoint == "sendMessage"]
     documents = [data for endpoint, data in b.network if endpoint == "sendDocument"]
     assert all(data["chat_id"] == 42 for data in messages + documents)
@@ -1986,6 +2207,42 @@ def test_repository_status_delivers_exact_patch_privately(
     assert all(len(data["text"].encode("utf-16-le")) <= 8192 for data in messages)
 
 
+@pytest.mark.parametrize("size", [4096, 4097, "4080-character patch"])
+def test_complete_patch_preview_uses_one_message(boundary, size):
+    from emuru.telegram.patch_preview import send_patch
+
+    b = boundary
+    prompt = "Review Lantern.md? Accept or decline."
+    prefix = prompt + "\n\n"
+    literal = "+😀 `example`\n+"
+    length = 4080 if isinstance(size, str) else size - len(prefix)
+    patch = literal + "x" * (length - len(literal))
+    markup = {"inline_keyboard": [[{"text": "Accept", "callback_data": "accept"}]]}
+
+    async def check():
+        with b.execution._turn_scope(1, notice=True):
+            await send_patch(b.bot, 42, prompt, patch, markup)
+
+    asyncio.run(check())
+    ((endpoint, message),) = b.network
+    assert message["reply_markup"] == markup
+    if size == 4096:
+        assert endpoint == "sendMessage"
+        assert message["text"] == prefix + patch
+        entity = message["entities"][0]
+        assert entity["type"] == "pre"
+        assert (
+            message["text"]
+            .encode("utf-16-le")[entity["offset"] * 2 :]
+            .decode("utf-16-le")
+            == patch
+        )
+    else:
+        assert endpoint == "sendDocument"
+        assert message["caption"] == prompt
+        assert message["document"] == patch.encode("utf-8")
+
+
 def test_repository_patch_guard_checks_effective_recipient(boundary):
     async def send():
         with (
@@ -2001,7 +2258,7 @@ def test_repository_patch_guard_checks_effective_recipient(boundary):
 
 
 @pytest.mark.parametrize(
-    "approval", ["button", "/accept", "I approve", "decline", "expired"]
+    "approval", ["button", "reply", "/accept", "I approve", "decline", "expired"]
 )
 def test_conversational_repository_preview_requires_separate_clean_owner_approval(
     boundary, monkeypatch, approval
@@ -2056,9 +2313,26 @@ def test_conversational_repository_preview_requires_separate_clean_owner_approva
         await request(raw(5, "/accept", owner_id=77))
         assert calls == []
 
-        if approval == "button":
+        delivery = b.bot.proposal_message_id
+
+        def reply(uid, mid):
+            payload = raw(uid, "I approve")
+            payload["message"]["reply_to_message"] = {
+                "message_id": mid,
+                "chat": {"id": 42, "type": "private"},
+                "from": {"id": 7, "is_bot": True},
+                "text": preview["text"],
+            }
+            return payload
+
+        if approval == "reply":
+            await request(reply(6, 499))
+            assert calls == []
+            accepted = reply(7, delivery)
+        elif approval == "button":
             accepted = callback_update(6, "", "")
             accepted["callback_query"]["data"] = button
+            accepted["callback_query"]["message"]["message_id"] = delivery
         elif approval == "expired":
             b.queue.clock = lambda: 100301
             accepted = raw(6, "/accept", date=100301)
@@ -2077,10 +2351,129 @@ def test_conversational_repository_preview_requires_separate_clean_owner_approva
             "identifier": button.split(":")[-1],
         }
         assert any(
-            "repository ID 1234" in data.get("text", "") for _, data in b.network
+            data.get("text") == "I created Galaxerr/Lantern on GitHub, boss."
+            for _, data in b.network
         )
 
     asyncio.run(asyncio.wait_for(check(), 5))
+
+
+@pytest.mark.parametrize("recovery_entry", ["conversation", "command"])
+def test_creation_recovers_approved_setup_and_conversational_revocation(
+    boundary, tmp_path, monkeypatch, recovery_entry
+):
+    from vault_helpers import create_vault
+
+    from emuru.projects import publication_service, supervisor
+
+    b = boundary
+    home = b.queue.path.parent.parent
+    home.chmod(0o700)
+    projects = home / "emuru-projects"
+    projects.mkdir(mode=0o700)
+    supervisor._initialize(home)
+    b.execution.mutation_target = (home, create_vault(tmp_path))
+    monkeypatch.setenv("EMURU_REPOSITORY_CREATION", "1")
+    limits = {
+        "runs": 1,
+        "seconds": 45,
+        "model_iterations": 2,
+        "checks": 1,
+        "output_bytes": 2048,
+    }
+    for name, value in {
+        "repository-setup.json": {
+            "branch": "emuru/work",
+            "scope": {
+                "operations": ["check", "edit"],
+                "read": ["README.md", "app.py"],
+                "write": [],
+                "create": ["app.py"],
+                "checks": ["unit"],
+                "providers": ["approved"],
+            },
+            "per_task": limits,
+            "total": limits,
+            "seconds": 300,
+        },
+        "repository-checks.json": {
+            "unit": {
+                "path": "app.py",
+                "function": "total",
+                "cases": [{"args": [], "expected": 1}],
+            },
+        },
+    }.items():
+        path = projects / name
+        path.write_text(json.dumps(value))
+        path.chmod(0o600)
+    calls = []
+    approval = None
+    selected = False
+
+    def publish(message, *, guard=None):
+        nonlocal approval
+        calls.append(message["kind"])
+        if message["kind"] == "create":
+            guard()
+            approval = message["identifier"]
+        return {
+            "status": "created" if selected else "selection_required",
+            "repository": "Galaxerr/Lantern",
+            "repository_id": 321,
+            "approval": approval,
+        }
+
+    monkeypatch.setattr(publication_service, "call", publish)
+
+    async def request(uid, text):
+        payload = raw(uid, text)
+        payload["message"]["message_id"] += 1000
+        b.bot.batch = [b.Update(payload)]
+        await b.bot.get_updates()
+        await b.bridge.once()
+        assert (
+            b.queue.db.execute(
+                "SELECT state FROM updates WHERE update_id=?", (uid,)
+            ).fetchone()[0]
+            == "completed"
+        )
+        return b.network[-1][1]["text"]
+
+    async def check():
+        nonlocal selected
+        preview = await request(1, "Create a repository called Lantern.")
+        assert all(
+            word in preview
+            for word in ("emuru/work", "app.py", "300", "separate approval")
+        )
+        recovery = await request(2, "I approve")
+        assert recovery == (
+            "I created Galaxerr/Lantern, boss, but I couldn’t finish setting it up for edits. "
+            "Say ‘finish setting up Lantern’ to try again."
+        )
+        assert calls == ["create", "creation-status", "creation-status"]
+        selected = True
+        retry = "finish setting up Lantern"
+        if recovery_entry == "command":
+            retry = "/project repository-enroll " + json.dumps(
+                dict.fromkeys(
+                    ("repository", "binding", "scope", "per_task", "total", "expires")
+                )
+                | {"repository": "Lantern"}
+            )
+        assert await request(3, retry) == (
+            "Galaxerr/Lantern is ready for reviewed edits on emuru/work, boss."
+        )
+        assert (projects / "managed-repositories/321/README.md").is_file()
+        assert (
+            await request(4, "revoke edits for Lantern")
+            == "I revoked edit authority for Lantern."
+        )
+        assert "revoked" in await request(5, retry)
+        assert calls.count("create") == 1
+
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize("note", ["project", "decline", "ordinary", "edit", "failed"])
@@ -2196,7 +2589,18 @@ def test_repository_offer_follows_only_a_saved_new_project_note(
     asyncio.run(asyncio.wait_for(check(), 10))
 
 
-@pytest.mark.parametrize("acceptance", ["button", "/accept", "I approve"])
+@pytest.mark.parametrize(
+    "acceptance",
+    [
+        "button",
+        "/accept",
+        "I approve",
+        "mixed button",
+        "mixed reply",
+        "conditional",
+        "uncertain",
+    ],
+)
 def test_reviewed_working_branch_preview_and_exact_owner_approval(
     boundary, tmp_path, monkeypatch, acceptance
 ):
@@ -2206,6 +2610,7 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
     from emuru.projects import publication_owner
     from emuru.projects.coder import coder_intent as repository_intent
     from emuru.projects.repository_publication import requested_branch
+    from emuru.vault import mutations
 
     b = boundary
     home = tmp_path / "profile"
@@ -2213,8 +2618,12 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
     vault = create_vault(tmp_path)
     b.execution.mutation_target = (home, vault)
     monkeypatch.setenv("EMURU_PUBLICATION_REPOSITORY", "lantern")
-    attempt, evidence, commit = "a" * 32, "b" * 64, "c" * 40
+    policy = home / "mutation-policy.json"
+    policy.write_text('{"enabled":false,"roots":["10_Projects"]}')
+    policy.chmod(0o600)
+    attempt, revised_attempt, evidence, commit = "a" * 32, "b" * 32, "b" * 64, "c" * 40
     first, final = "d" * 64, "e" * 64
+    revised = "f" * 64
     goal = "Improve the help text in Lantern on working branch docs/first."
     branch = requested_branch(goal)
     assert branch == "docs/first"
@@ -2231,10 +2640,12 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
         return report
 
     def prepare(home_arg, attempt_arg, branch_arg, owner, bot, request):
-        assert (home_arg, attempt_arg, owner, bot) == (home, attempt, 42, 7)
+        assert (home_arg, owner, bot) == (home, 42, 7)
+        assert attempt_arg == report["attempt"]
         assert branch_arg in {"docs/first", "docs/revised"}
+        identifier = first if branch_arg == "docs/first" else final
         return {
-            "attempt": attempt,
+            "attempt": attempt_arg,
             "status": "preview",
             "repository": "Galaxerr/lantern",
             "repository_id": 1234,
@@ -2244,18 +2655,25 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
             "files": ["README.md"],
             "evidence": evidence,
             "operation": "push",
-            "id": first if branch_arg == "docs/first" else final,
+            "id": revised if attempt_arg == revised_attempt else identifier,
             "actor": "fixture",
             "receipt": None,
+            "patch": report["patch"],
         }
 
     approvals = []
 
     def approve(home_arg, identifier, owner, bot, request, guard):
         guard()
-        assert identifier == final
+        assert identifier == (revised if acceptance == "conditional" else final)
         approvals.append(request)
-        return prepare(home_arg, attempt, "docs/revised", owner, bot, request) | {
+        if acceptance == "uncertain":
+            return prepare(home_arg, attempt, "docs/revised", owner, bot, request) | {
+                "status": "uncertain",
+            }
+        return prepare(
+            home_arg, report["attempt"], "docs/revised", owner, bot, request
+        ) | {
             "status": "published",
             "receipt": {"commit": commit},
         }
@@ -2274,11 +2692,16 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
 
     async def check():
         await request(raw(2, f"/project repository-status {attempt}"))
-        initial = b.network[-1][1]
-        assert "docs/first" in initial["text"]
         assert any(
             "Verified unified diff" in data.get("text", "") for _, data in b.network
         )
+        assert not any(data.get("reply_markup") for _, data in b.network)
+        with b.execution._turn_scope(2, notice=True):
+            await b.execution._present_repository_report(
+                b.bot, report, offer_publication=True
+            )
+        initial = b.network[-1][1]
+        assert "docs/first" in initial["text"]
         stale = callback_update(4, "", "")
         stale["callback_query"]["data"] = initial["reply_markup"]["inline_keyboard"][0][
             0
@@ -2291,27 +2714,129 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
             for value in (
                 "Galaxerr/lantern",
                 "docs/revised",
-                commit,
-                "f" * 40,
                 "README.md",
             )
         )
         await request(stale)
         assert approvals == []
 
-        if acceptance == "button":
-            accepted = callback_update(5, "", "")
+        if acceptance == "conditional":
+            condition = "Yes, but keep the original heading."
+            plan = {"repository": "lantern", "scope": {"write": ["README.md"]}}
+            prepared = []
+
+            def replan(home_arg, attempt_arg, owner, bot):
+                assert (home_arg, attempt_arg, owner, bot) == (home, attempt, 42, 7)
+                return plan, 8, "fixture-session", goal
+
+            def verify_intake(home_arg, vault_arg, text, owner, bot, request, update):
+                assert (home_arg, vault_arg, text, owner, bot, update) == (
+                    home,
+                    vault,
+                    condition,
+                    42,
+                    7,
+                    5,
+                )
+                return {"goal": text}
+
+            def admit(home_arg, vault_arg, root, intent, scope, **binding):
+                prepared.append((intent, scope, binding))
+
+            monkeypatch.setattr(publication_owner, "revision_plan", replan)
+            monkeypatch.setattr(publication_owner, "check_branch", lambda *_: None)
+            monkeypatch.setattr(repository_intent, "intake", verify_intake)
+            monkeypatch.setattr(repository_intent, "admit", admit)
+            await request(raw(5, condition))
+            await request(raw(5, condition))
+            [(intent, scope, binding)] = prepared
+            assert intent == {"goal": condition} and scope == plan
+            assert binding["context"] == goal and binding["branch"] == "docs/revised"
+            assert binding["delivery"] == 499
+            await request(raw(6, f"/project publish-approve {final} ci-disabled"))
+            assert b.network[-1][1]["text"] == "This proposal needs a fresh preview."
+            assert not approvals
+            revised_patch = "--- a/README.md\n+++ b/README.md\n-old body\n+new body\n"
+            report.update(
+                attempt=revised_attempt,
+                request=5,
+                patch=revised_patch,
+                publication_branch="docs/revised",
+            )
+            with b.execution._turn_scope(5, notice=True):
+                await b.execution._present_repository_report(
+                    b.bot, report, offer_publication=True
+                )
+            preview = b.network[-1][1]
+            assert revised_patch in preview["text"]
+
+        code_delivery = b.bot.proposal_message_id
+        approval_update = 7 if acceptance == "conditional" else 5
+        if acceptance.startswith("mixed "):
+            identity, _ = mutations.begin_request(home, vault, 42, 7, 4, "write note")
+            note = mutations.propose_note(
+                home,
+                vault,
+                "10_Projects/release.md",
+                content="# Release",
+                authenticated_id=identity,
+            )
+            with b.execution._turn_scope(4, notice=True):
+                await b.execution._present_previews([note])
+            await request(raw(5, "I approve"))
+            question = b.network[-1][1]["text"]
+            assert "10_Projects/release.md" in question and "docs/revised" in question
+            await request(raw(6, "No"))
+            assert b.network[-1][1]["text"] == question
+            assert not approvals
+            assert not (vault / note["path"]).exists()
+            approval_update = 7
+        if acceptance.endswith("button") or acceptance == "conditional":
+            accepted = callback_update(approval_update, "", "")
+            accepted["callback_query"]["message"]["message_id"] = code_delivery
             accepted["callback_query"]["data"] = preview["reply_markup"][
                 "inline_keyboard"
             ][0][0]["callback_data"]
+        elif acceptance == "mixed reply":
+            accepted = raw(approval_update, "I approve")
+            accepted["message"]["reply_to_message"] = {
+                "message_id": code_delivery,
+                "chat": {"id": 42, "type": "private"},
+                "from": {"id": 7, "is_bot": True},
+                "text": preview["text"],
+            }
         else:
-            accepted = raw(5, acceptance)
+            accepted = raw(
+                approval_update,
+                "I approve" if acceptance == "uncertain" else acceptance,
+            )
         await request(accepted)
         await request(accepted)
-        assert approvals == ["telegram-approval:7:5"]
-        assert any(
-            "published" in data.get("text", "") and commit in data["text"]
-            for _, data in b.network
+        assert approvals == [f"telegram-approval:7:{approval_update}"]
+        success = (
+            "I applied the accepted diff to the repository, boss! You can check out the changes here: "
+            f"https://github.com/Galaxerr/lantern/commit/{commit}"
         )
+        if acceptance == "uncertain":
+            assert success not in [data.get("text") for _, data in b.network]
+            monkeypatch.setattr(
+                publication_owner, "confirmed_request", lambda *_: "fixture"
+            )
+            statuses = []
+
+            def reconcile(message):
+                assert message["kind"] == "status"
+                statuses.append(message["identifier"])
+                return prepare(home, attempt, "docs/revised", 42, 7, "fixture") | {
+                    "status": "published",
+                    "receipt": {"commit": commit},
+                }
+
+            monkeypatch.setattr(publication_owner, "call", reconcile)
+            await request(raw(7, f"/project publish-status {final}"))
+            await request(raw(8, f"/project publish-status {final}"))
+            assert statuses == [final, final]
+            assert approvals == ["telegram-approval:7:5"]
+        assert [data.get("text") for _, data in b.network].count(success) == 1
 
     asyncio.run(asyncio.wait_for(check(), 10))

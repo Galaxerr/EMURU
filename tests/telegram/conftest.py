@@ -37,7 +37,12 @@ def boundary(tmp_path, policy, runtime, monkeypatch):
     delivery_attempts = []
     release, started = asyncio.Event(), asyncio.Event()
     monkeypatch.setattr(runtime.os, "kill", lambda *args: fatal.append(args))
-    queue = TelegramQueue(tmp_path / "queue.sqlite3", policy, 42, clock=lambda: 100000)
+    queue = TelegramQueue(
+        tmp_path / "boundary-profile" / "emuru-telegram" / "queue.sqlite3",
+        policy,
+        42,
+        clock=lambda: 100000,
+    )
 
     class Kind(Enum):
         TEXT = "text"
@@ -65,6 +70,14 @@ def boundary(tmp_path, policy, runtime, monkeypatch):
 
         def __init__(self):
             self.poll_offsets = []
+            self.proposal_message_id = 499
+
+        def proposal_receipt(self, markup, result):
+            buttons = (markup or {}).get("inline_keyboard", [])
+            if buttons and buttons[0][0]["callback_data"].startswith("emuru:repo:"):
+                self.proposal_message_id += 1
+                return NS(message_id=self.proposal_message_id)
+            return result
 
         async def get_updates(self, *args, **kwargs):
             self.poll_offsets.append(kwargs.get("offset"))
@@ -90,16 +103,16 @@ def boundary(tmp_path, policy, runtime, monkeypatch):
                 {"chat_id": chat_id, "text": text, **kwargs},
                 api_kwargs=api_kwargs,
             )
-            buttons = (kwargs.get("reply_markup") or {}).get("inline_keyboard", [])
-            if buttons and buttons[0][0]["callback_data"].startswith("emuru:repo:"):
-                return NS(message_id=500)
-            return result
+            if text.startswith("On it, boss! I’ll revise the change"):
+                return NS(message_id=499)
+            return self.proposal_receipt(kwargs.get("reply_markup"), result)
 
         async def send_document(self, chat_id, document, **kwargs):
-            return await self._post(
+            result = await self._post(
                 "sendDocument",
                 {"chat_id": chat_id, "document": document.getvalue(), **kwargs},
             )
+            return self.proposal_receipt(kwargs.get("reply_markup"), result)
 
     class Updater:
         async def start_polling(self, **kwargs):
@@ -187,8 +200,6 @@ def boundary(tmp_path, policy, runtime, monkeypatch):
 
     class Application:
         async def process_update(self, update):
-            # Model the native admission beneath the stricter gate. The installed
-            # runtime check separately exercises real PTB claims and handler groups.
             self.adapter._updates_dispatched_total += 1
             key = f"{self.bot.id}:{update.update_id}"
             if key in self.adapter._seen_update_ids:
@@ -247,7 +258,7 @@ def boundary(tmp_path, policy, runtime, monkeypatch):
                     await self._run_processing_hook(
                         "on_processing_complete", event, "success"
                     )
-                except Exception:  # noqa: BLE001 -- mirrors Hermes's contained turn errors
+                except Exception:  # noqa: BLE001
                     await self._run_processing_hook(
                         "on_processing_complete", event, "failure"
                     )
@@ -259,7 +270,6 @@ def boundary(tmp_path, policy, runtime, monkeypatch):
             self._session_tasks["owner"] = asyncio.create_task(background())
 
     bot, adapter = Bot(), Adapter()
-    # Native directory plugins import the same source under a second namespace.
     plugin_cls = type(
         "TelegramAdapter",
         (),

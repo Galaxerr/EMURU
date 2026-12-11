@@ -7,7 +7,6 @@ import pytest
 
 @pytest.fixture(scope="session")
 def mcp_environment():
-    # Socket creation can succeed while sandbox policy denies asyncio wakeup writes.
     try:
         sender, receiver = socket.socketpair()
         with sender, receiver:

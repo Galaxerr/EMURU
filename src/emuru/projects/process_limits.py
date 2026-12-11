@@ -16,6 +16,7 @@ def bounded_process(
     env=None,
     stopped=None,
     process_event=None,
+    binary=False,
 ):
     """Stop overflowing producers while they run; never buffer unlimited output."""
     try:
@@ -69,7 +70,10 @@ def bounded_process(
         code = process.wait(timeout=remaining)
         return {
             "exit_code": code,
-            **{name: bytes(data).decode() for name, data in streams.items()},
+            **{
+                name: bytes(data) if binary else bytes(data).decode()
+                for name, data in streams.items()
+            },
         }
     finally:
         if process.poll() is None:

@@ -298,7 +298,6 @@ class DockerScout:
                 raise ValueError("Scout output limit exceeded.")
             return json.loads(data)
         finally:
-            # Docker client death does not stop its container; always terminate by fixed identity.
             subprocess.run(
                 ["docker", "rm", "--force", name],
                 stdout=subprocess.DEVNULL,
@@ -492,7 +491,6 @@ def execute(backend, policy, task, expected):
             raise ValueError("Scout report failed independent snapshot verification.")
         request["report"] = report
     except (Exception, KeyboardInterrupt):
-        # Report a known failed attempt without retrying or manufacturing completion.
         backend.call("ledger", request)
         raise
     return backend.call("ledger", request)

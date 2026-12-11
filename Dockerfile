@@ -5,7 +5,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends git util-linux 
 WORKDIR /opt/hermes
 RUN git init . && git remote add origin https://github.com/NousResearch/hermes-agent.git && git fetch --depth=1 origin 7157422022ff06f3e632d1dd394ee1253b17ad37 && git checkout --detach FETCH_HEAD
 RUN uv sync --locked --no-dev --extra telegram --extra mcp --python /usr/local/bin/python3.14
-# Only this immutable checkout is trusted when running as the owner's UID.
 RUN git config --system --add safe.directory /opt/hermes
 WORKDIR /opt/emuru
 COPY pyproject.toml uv.lock README.md ./

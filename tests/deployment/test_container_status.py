@@ -343,7 +343,6 @@ def test_stopped_wake_sleep_and_simulated_reboot_preserve_state(
         assert len(starts) == 2 * (cycle + 1)
         d.module["sleep"](d.home)
         if cycle == 1:
-            # Simulate host restart: new process/module, same stopped disk state.
             fresh = runpy.run_path(str(ROOT / "scripts/hermes/container.py"))
             fresh["wake"].__globals__.update(
                 {

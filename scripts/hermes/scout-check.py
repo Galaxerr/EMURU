@@ -95,7 +95,6 @@ def verify():
         assert RUNNER["execute"](backend, policy, source, expected) == result
         assert (repo / "app.py").read_text() == "def answer():\n    return 42\n"
         print("Scout native report / baseline / replay: PASS", flush=True)
-        # Same service, deliberately hostile probe: assert the actual OS denies access.
         probe = """
 import json,os,socket
 assert os.getuid() != 0
@@ -150,7 +149,6 @@ print(json.dumps({'isolation':'PASS'}))
             "Scout OS mount / credential / write / network isolation: PASS", flush=True
         )
         config_path.write_text(json.dumps(original))
-        # Crash after claim, before evidence: durable ownership prevents another run.
         changed = {**policy, "timeout_seconds": 11}
         grant = {
             key: changed[key]
@@ -182,9 +180,7 @@ print(json.dumps({'isolation':'PASS'}))
             )
             config_path.write_text(json.dumps(original))
 
-        # No worker was spawned for this synthetic interrupted claim.
         archive_stopped(claimed["task"])
-        # Kill an actual worker while its native run is claimed; never automatically reclaim.
         config["services"]["scout"]["command"] = [
             "import sys,time; sys.path.insert(0,'/opt/emuru/src'); from emuru.projects.scout import limit_runtime; limit_runtime(120); print('SCOUT_READY',flush=True); time.sleep(120)"
         ]
@@ -250,7 +246,6 @@ print(json.dumps({'isolation':'PASS'}))
                 )["status"]
                 == "blocked"
             )
-            # Native archive follows independently observed process termination above.
             archive_stopped(claimed["task"])
             print(
                 f"Scout {death.name} / uncertain native run / no replay: PASS",
@@ -265,6 +260,5 @@ if __name__ == "__main__":
     try:
         verify()
     except subprocess.CalledProcessError as error:
-        # Disposable fixtures contain no real data; production runner never prints stderr.
         print((error.stderr or b"").decode(errors="replace"))
         raise

@@ -30,7 +30,6 @@ def content(number, token="basetoken"):
 
 
 def server():
-    # Inject one external edit after staging, without adding a production test hook.
     from emuru.vault import indexer
     from emuru.vault.server import main
 
@@ -98,7 +97,6 @@ async def measure(count):
                         renamed.unlink(missing_ok=True)
                         created.unlink(missing_ok=True)
                         target.write_bytes(content(1, f"before{sample}token"))
-                        # Establish the same completed baseline before each sample.
                         await call("vault_search")
                         token = f"fresh{sample}token"
                         expected_path = TARGET
@@ -215,7 +213,7 @@ def main():
                 f"{count} notes: PASS; initialization {result['initialization_seconds']}s; worst call {max(row['max_seconds'] for row in result['timings'].values())}s",
                 flush=True,
             )
-        except (Exception, BaseExceptionGroup) as error:  # noqa: BLE001 -- retain scaling failures in the report
+        except (Exception, BaseExceptionGroup) as error:  # noqa: BLE001
             report["failures"].append({"notes": count, "error": repr(error)})
             print(f"{count} notes: FAIL: {error!r}", flush=True)
         if args.output:

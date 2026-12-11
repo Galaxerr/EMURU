@@ -35,7 +35,7 @@ CATALOG = [
 
 def responses(catalog=None, cloud=None, local=None):
     def request(self, path, body=None, timeout=60):
-        assert path in {"/api/tags", "/api/show"}  # no pull or inference
+        assert path in {"/api/tags", "/api/show"}
         if path == "/api/tags":
             return {"models": CATALOG if catalog is None else catalog}
         return (

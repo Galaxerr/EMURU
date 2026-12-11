@@ -120,7 +120,6 @@ def _private_file(path):
 
 @contextmanager
 def _database_snapshot(path):
-    # Inspect a copy, including WAL, without creating sidecars in private state.
     with tempfile.TemporaryDirectory() as temporary:
         copy = Path(temporary) / path.name
         for suffix in ("", "-wal", "-shm"):
@@ -195,8 +194,6 @@ def check_state(home, *, allow_proposal_upgrade=False, target_root=None):
                 pass
             actual = _schema(journal)
             expected = _schema(reference / "emuru-mutations/mutations.sqlite")
-            # The journal opens this additive table lazily. Compare any existing
-            # definition exactly and allow a pre-conversation journal without it.
             note_table = next(
                 row for row in expected[1] if row[1] == "project_note_requests"
             )
@@ -392,7 +389,6 @@ def upgrade_continuation(home, root=None):
             with supervisor._locked(home, write=True) as (parent, size, old):
                 previous = old
                 records, size = supervisor._records(parent, size, old)
-                # An empty never-launched profile has no native database to inspect.
                 empty = not records and set(os.listdir(folder)) <= {
                     "scout.lock",
                     "binder.lock",
@@ -556,7 +552,6 @@ def _sync_profile(root, home, *, apply=False):
 
     get = profile.config_getter(config)
     settings, server = profile.expected_settings(root), profile.expected_server(root)
-    # Older profiles predate the explicit no-worker Kanban allowlist.
     kanban = config.get("kanban", {})
     if not isinstance(kanban, dict):
         raise TypeError("Customized Kanban configuration; explicit review required")

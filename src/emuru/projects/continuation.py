@@ -360,7 +360,6 @@ def _snapshot(home, vault, root, preview, owner, bot, selection, kb, db, records
                     "Unselected predecessor is not bound; select it explicitly."
                 )
             edges.append([dep, identity])
-    # Validate the whole native graph, not just the selected subgraph.
     graph = {c.id: set(kb.parent_ids(db, c.id)) for c in cards} if kb else {}
     for identity in selected:
         entry = mappings[identity]
@@ -475,7 +474,6 @@ def _manifest(home, value=None, identity=None):
     from emuru.vault.mutations import _read_private, _write_new
 
     folder = Path(home) / "emuru-projects/supervisor"
-    # Immutable payloads share existing private grant storage, outside bounded ledger records.
     storage = Path(home) / "emuru-projects/continuation-manifests"
     if value is not None:
         data = encoded(value)
@@ -639,7 +637,6 @@ def _bind(home, vault, root, preview, owner, bot, selection, token, request, tex
                             "Incomplete binding mapping changed; no repair authorized."
                         )
         folder = Path(home) / "emuru-projects/supervisor"
-        # Reserve every remaining record at its maximum before native side effects.
         remaining = 2 + len(plan["mappings"]) + len(plan["edges"])
         if any(
             len(encoded(item["supersedes"])) + len(item["logical_key"]) + 1500
@@ -768,7 +765,6 @@ def _bind(home, vault, root, preview, owner, bot, selection, token, request, tex
                 and r["successor"] == ids[successor]
                 for r in records
             ):
-                # External predecessor identity comes from its durable task binding.
                 pred = plan["mappings"].get(predecessor)
                 pred_digest = (
                     pred["contract_digest"]

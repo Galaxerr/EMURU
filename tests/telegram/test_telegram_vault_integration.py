@@ -83,8 +83,6 @@ def test_replay_read_write_reindex_and_ambiguous_write_are_not_retried(
                         "vault_search", {"query": "TELEGRAM_MEMORY_742"}
                     )
                     assert "telegram-memory.md" in indexed
-                    # Simulate process death after the committed write, before
-                    # completion/egress. A later worker must never call it again.
                     raise asyncio.CancelledError
                 raise AssertionError("Unexpected deterministic prompt")
 

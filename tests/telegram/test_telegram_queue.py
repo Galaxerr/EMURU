@@ -212,7 +212,6 @@ def test_admission_rejects_unauthorized_media_commands_and_stale_input(policy):
     assert admit_update(update(date=100300), 42, policy, 100000)
     for cmd in policy["allowed_commands"]:
         assert admit_update(update(text=f"/{cmd}@emuru"), 42, policy, 100000, "emuru")
-    # Reply/forward reference data is not an admission grant or a media download.
     reply = {
         **valid["message"],
         "reply_to_message": {"photo": [{}], "text": "/terminal"},
@@ -330,7 +329,7 @@ def test_recovery_never_replays_claimed_or_reporting_input(tmp_path, policy):
     q.recover()
     report = q.claim_report(7)
     assert report["update_id"] == 1
-    q.close()  # Crash while reporting: notice must not be resent either.
+    q.close()
     q = TelegramQueue(path, policy, 42, clock=lambda: 100000)
     q.recover()
     assert q.claim_report(7) is None
@@ -367,7 +366,7 @@ def test_completed_receipts_ttl_bound_and_per_bot_keys(tmp_path, policy):
         [(uid,) for uid in range(1, 4100)],
     )
     q.db.execute("COMMIT")
-    q.stage(7, [])  # Prune after the last completion.
+    q.stage(7, [])
     assert q.status() == {"completed": 4099}
     q.stage(8, [update(4099)])
     row = q.claim(8)
@@ -376,7 +375,7 @@ def test_completed_receipts_ttl_bound_and_per_bot_keys(tmp_path, policy):
     q.stage(7, [])
     assert q.status() == {"completed": 4099, "started": 1}
     now[0] = 100000 + 7 * 86400 + 1
-    q.stage(7, [update(1)])  # Old input is stale even after its receipt is purged.
+    q.stage(7, [update(1)])
     assert q.status() == {"started": 1}
     q.close()
 
@@ -494,7 +493,6 @@ def diagnostic_queue(tmp_path, policy):
     q = TelegramQueue(
         tmp_path / "queue/queue.sqlite3", policy, 424242, clock=lambda: 100000
     )
-    # Deliberately stale active input and old terminal receipts must survive inspection.
     q.db.executemany(
         """INSERT INTO updates(bot_id,update_id,chat_id,user_id,message_id,
         message_date,received_at,state,text,error_code,finished_at)

@@ -8,7 +8,7 @@ from pathlib import Path
 from emuru.hermes.profile import ProfileError as TargetError
 from emuru.hermes.profile import (
     no_symlinks,
-    profile_home,  # noqa: F401 -- shared public import
+    profile_home,  # noqa: F401
 )
 
 

@@ -28,8 +28,6 @@ runs:
         pids=()
         if [ "$PULL_INFRA" = "true" ]; then
           for img in "$LITELLM_IMAGE" "$OLLAMA_IMAGE"; do
-            # Skip the pull when the image is already present (local act runs
-            # use --pull=false with preloaded images).
             (docker image inspect "$img" >/dev/null 2>&1 || docker pull --quiet "$img" >/dev/null) &
             pids+=($!)
           done

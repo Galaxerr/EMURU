@@ -51,7 +51,7 @@ class TelegramTransport(BaseRequest):
             result = True
         elif command == "sendMessage":
             assert request_data.parameters["chat_id"] == 42
-            assert request_data.parameters["text"] == "Request 17 received."
+            assert request_data.parameters["text"] == "On it, boss!"
             self.record("sent")
             result = {**UPDATE["message"], "from": BOT}
         else:
@@ -91,7 +91,6 @@ async def qualify():
     async with updater:
         await updater.start_polling(poll_interval=0.05, drop_pending_updates=False)
         try:
-            # PTB can poll again while the Application consumer is stopped.
             await asyncio.wait_for(transport.confirmed.wait(), 5)
             assert transport.offsets[:2] == [0, 18]
             assert runner.observed == [] and queued.qsize() == 1
@@ -99,7 +98,6 @@ async def qualify():
         finally:
             await updater.stop()
 
-    # A restart has an empty local queue. Telegram has already discarded the update.
     async with Bot(
         "7:synthetic", request=transport, get_updates_request=transport
     ) as restarted:
@@ -218,7 +216,6 @@ async def guarded_process(root, directory, phase, *, restart):
         crash("receipt_confirmed")
 
     async def deliver_after_offset(bot):
-        # Force a deterministic gap between the durable poll stage and receipt delivery.
         await transport.confirmed.wait()
         await deliver_receipts(bot)
 
@@ -234,8 +231,6 @@ async def guarded_process(root, directory, phase, *, restart):
         await updater.stop()
         await asyncio.wait_for(execution._receipt_task, 5)
 
-        # Drive the actual worker. Its downstream seam checks the claim before
-        # any inference or repository access would be allowed.
         async def execute(payload, session_key):
             row = queue.db.execute("SELECT * FROM updates").fetchone()
             assert payload["update_id"] == 17

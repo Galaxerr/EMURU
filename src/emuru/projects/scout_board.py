@@ -189,7 +189,6 @@ def _finish(home, root, request):
             or len(encoded(report)) > MAX_REPORT_BYTES
         ):
             raise ValueError("Scout evidence does not match the authorized snapshot.")
-        # Resolve reports relative to the private board across host/container mount paths.
         folder = home / "emuru-projects/scout-artifacts"
         folder.mkdir(mode=0o700, exist_ok=True)
         path = folder / (digest(report) + ".json")

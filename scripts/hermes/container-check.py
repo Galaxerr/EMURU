@@ -28,7 +28,6 @@ def subprocess_detail(error):
 
 
 def fixture_secrets(config):
-    # Bind daemon-side files directly: act's Compose client cannot stat host paths.
     secrets = config.pop("secrets", {})
     for service in config["services"].values():
         for secret in service.pop("secrets", []):
@@ -48,7 +47,6 @@ def fixture_secrets(config):
 def docker_workspace(root):
     if os.environ.get("ACT") != "true":
         return root
-    # Host networking shares hostnames; Docker's hostname mount identifies the runner.
     fields = (
         line.split() for line in Path("/proc/self/mountinfo").read_text().splitlines()
     )
@@ -247,7 +245,6 @@ def seed():
             == "applied"
         )
         mutations.finish_request(home, request)
-        # Model a stopped process with publication durable but its final receipt uncertain.
         with mutations.journal(home) as db:
             db.execute(
                 "UPDATE receipts SET outcome='prepared' WHERE proposal_id=?",
@@ -415,7 +412,6 @@ def verify(config_only=False):
 
     root = Path(__file__).resolve().parents[2]
     image = os.environ.get("EMURU_TEST_IMAGE", "emuru:latest")
-    # Keep disposable state in the workspace mount for daemon path translation.
     runtime = root / ".runtime"
     runtime.mkdir(mode=0o700, exist_ok=True)
     private = Path(tempfile.mkdtemp(prefix="emuru-container-", dir=runtime))
@@ -549,7 +545,6 @@ def verify(config_only=False):
     extra = ("-f", str(private / "check.yaml"))
 
     def app(*args):
-        # Keep transient uv interpreter caches out of shared persistent state.
         return compose(
             "run",
             "--rm",
@@ -821,7 +816,6 @@ def verify(config_only=False):
                 return error.code
 
         assert request(None) in (401, 403)
-        # This pinned DB-free proxy rejects non-master keys with HTTP 400 (no_db_connection).
         assert request("sk-wrong") in (400, 401, 403)
         assert request(key, model="unknown") in (400, 404)
         assert attempts() == 2
@@ -834,7 +828,6 @@ def verify(config_only=False):
             "Gateway auth / alias rejection / one attempt per request / secret-free logs: PASS",
             flush=True,
         )
-        # Exercise the operator interfaces against this disposable project only.
         lifecycle = deployment["status"].__globals__
         lifecycle["DEPLOYMENT_ENV"] = private / "deployment.env"
         lifecycle["PROJECT_NAME"] = private.name
@@ -867,9 +860,7 @@ def verify(config_only=False):
         else:
             raise AssertionError("Synthetic worker did not start")
         report = deployment["status"](private)
-        assert report["state"] == "UNKNOWN", (
-            report
-        )  # Process health is not guarded readiness.
+        assert report["state"] == "UNKNOWN", report
         assert report["last_used"]["route"] == "primary"
         for _ in range(2):
             deployment["sleep"](private)

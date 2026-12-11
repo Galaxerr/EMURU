@@ -65,7 +65,7 @@ def load_env(path, environ=None):
     environ = os.environ if environ is None else environ
     for key, value in read_env(path).items():
         if key == "GROQ_API_KEY":
-            continue  # Gateway-only credential; never export to native workers.
+            continue
         environ.setdefault(key, value)
     return environ
 

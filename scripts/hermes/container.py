@@ -22,7 +22,7 @@ from emuru.deployment import (
     snapshot_source,
     source_identity,
 )
-from emuru.environment import load_env, write_env
+from emuru.environment import load_env, read_env, write_env
 from emuru.models import observations
 from emuru.models.gateway import (
     LOCAL_FALLBACK_ENABLED,
@@ -43,7 +43,6 @@ DEPLOYMENT_ENV = ROOT / "infra/docker/deployment.env"
 CONTAINER_VAULT_PATH = Path("/state/vault")
 PROJECT_NAME = "emuru"
 
-# Exact Compose byte pairs verified to render the same four deployment modes.
 COMPOSE_LAYOUT_TRANSITION = {
     "infra/docker/compose.yaml": (
         "54a54bec6edf8b1425594a96bf5007a43211c315c2a34a468861df52145543ae",
@@ -76,6 +75,19 @@ DEPLOYMENT_PATHS = {
         f"EMURU_{name}_FILE": name.removesuffix("_API_KEY").lower() + "-api.key"
         for name in UPSTREAM_KEYS.values()
     },
+}
+SIDECAR_SETTINGS = {
+    "EMURU_REPOSITORY_PROVIDER",
+    "EMURU_REPOSITORY_SOCKET_DIR",
+    "EMURU_PUBLICATION_REPOSITORY",
+    "EMURU_PUBLICATION_WORKING_BRANCH",
+    "EMURU_PUBLICATION_SOCKET_DIR",
+    "EMURU_PUBLICATION_STATE_DIR",
+    "EMURU_PUBLICATION_KEY_PARENT",
+    "EMURU_PUBLICATION_GITHUB_REPOSITORY",
+    "EMURU_PUBLICATION_GITHUB_REPOSITORY_ID",
+    "EMURU_REPOSITORY_CREATION",
+    "VERIFIER_CREDENTIAL_DIR",
 }
 PRIVATE_DIRECTORIES = (
     "EMURU_PROFILE",
@@ -198,7 +210,6 @@ def initialize(
         load_env(workspace_env)
     home = private_path(deployment_home(home))
     env_path = private_path(DEPLOYMENT_ENV)
-    # Validate every destination before mkdir/chmod or replacing private state.
     _deployment_paths(home)
     source = private_path(route_source or home / "route.json")
     vault = _vault_path()
@@ -213,6 +224,13 @@ def initialize(
             "A positive Telegram owner ID is required; pass --telegram-owner-id"
         )
     values = prepare_deployment(home, vault, owner_id)
+    values.update(
+        {
+            key: os.environ[key]
+            for key in sorted(SIDECAR_SETTINGS)
+            if os.environ.get(key)
+        }
+    )
     _write_if_missing(
         home / "profiles/emuru/config.yaml", "model: {}\nmcp_servers: {}\n"
     )
@@ -248,7 +266,6 @@ def initialize(
     write_private(route_path, json.dumps(route, indent=2) + "\n")
     write_private(values["EMURU_GATEWAY_CONFIG"], render(route))
 
-    # Deployment metadata belongs in the repo; its parent need not be private.
     fd, temporary = tempfile.mkstemp(dir=env_path.parent)
     try:
         with os.fdopen(fd, "w") as stream:
@@ -313,6 +330,7 @@ def sidecar_services():
     return [
         *(["restricted-coder"] if os.environ.get("EMURU_REPOSITORY_PROVIDER") else []),
         *(["publication"] if os.environ.get("EMURU_PUBLICATION_REPOSITORY") else []),
+        *(["ruleset-verifier"] if os.environ.get("VERIFIER_CREDENTIAL_DIR") else []),
     ]
 
 
@@ -320,6 +338,7 @@ def sidecar_overlays():
     files = {
         "restricted-coder": ("repository-dispatch",),
         "publication": ("publication",),
+        "ruleset-verifier": (),
     }
     return [
         f"infra/docker/{name}.compose.yaml"
@@ -333,6 +352,11 @@ def sidecar_options():
         *(
             ["--profile", "restricted-coder"]
             if "restricted-coder" in sidecar_services()
+            else []
+        ),
+        *(
+            ["--profile", "ruleset-verifier"]
+            if "ruleset-verifier" in sidecar_services()
             else []
         ),
         *(
@@ -366,6 +390,7 @@ def deployment_metadata(home=None):
                 "EMURU_TELEGRAM_OWNER_ID",
                 "EMURU_VAULT",
                 *DEPLOYMENT_PATHS,
+                *SIDECAR_SETTINGS,
             }
         ):
             raise ValueError("Invalid deployment metadata")
@@ -373,7 +398,7 @@ def deployment_metadata(home=None):
         if len(parsed) != 1:
             raise ValueError("Invalid deployment metadata")
         values[key] = parsed[0]
-    if set(values) != {
+    if values.keys() - SIDECAR_SETTINGS != {
         "EMURU_UID",
         "EMURU_GID",
         "EMURU_TELEGRAM_OWNER_ID",
@@ -401,6 +426,100 @@ def deployment_metadata(home=None):
         if private_path(values[key]) != saved_home / relative:
             raise ValueError("Deployment path mismatch")
     return values
+
+
+def configure_lifecycle(home, command):
+    values = deployment_metadata(home)
+    unsaved = sorted(
+        key for key in SIDECAR_SETTINGS if os.environ.get(key) and key not in values
+    )
+    if unsaved:
+        raise ValueError(
+            f"Save deployment settings in {DEPLOYMENT_ENV}: {', '.join(unsaved)}"
+        )
+    for key, value in values.items():
+        if os.environ.get(key, value) != value:
+            raise ValueError(f"{key} conflicts with saved deployment settings")
+        if key in SIDECAR_SETTINGS:
+            os.environ[key] = value
+    if command not in {"wake", "up", "rollback"}:
+        return
+    provider = os.environ.get("EMURU_REPOSITORY_PROVIDER")
+    publisher = os.environ.get("EMURU_PUBLICATION_REPOSITORY")
+    if os.environ.get("EMURU_REPOSITORY_SOCKET_DIR") and not provider:
+        raise ValueError("Configure EMURU_REPOSITORY_PROVIDER for repository dispatch")
+    if os.environ.get("VERIFIER_CREDENTIAL_DIR") and not publisher:
+        raise ValueError("Ruleset verification requires a configured publisher")
+    if not publisher and any(
+        os.environ.get(key)
+        for key in SIDECAR_SETTINGS
+        if key.startswith("EMURU_PUBLICATION_")
+    ):
+        raise ValueError("Configure EMURU_PUBLICATION_REPOSITORY for publication")
+    if os.environ.get("EMURU_REPOSITORY_CREATION") == "1" and not publisher:
+        raise ValueError("Repository creation requires a configured publisher")
+    for key, enabled in (
+        ("VERIFIER_CREDENTIAL_DIR", os.environ.get("VERIFIER_CREDENTIAL_DIR")),
+        ("EMURU_REPOSITORY_SOCKET_DIR", provider),
+        ("EMURU_PUBLICATION_SOCKET_DIR", publisher),
+        ("EMURU_PUBLICATION_STATE_DIR", publisher),
+        ("EMURU_PUBLICATION_KEY_PARENT", publisher),
+    ):
+        if enabled:
+            path = Path(os.environ.get(key, ""))
+            if not path.is_absolute() or not private_path(path).is_dir():
+                raise ValueError(f"Provision the dedicated directory for {key}")
+    if os.environ.get("VERIFIER_CREDENTIAL_DIR"):
+        credential = Path(os.environ["VERIFIER_CREDENTIAL_DIR"])
+        mounts = [
+            ROOT,
+            Path(values["EMURU_PROFILE"]).parents[1],
+            Path(values["EMURU_VAULT"]),
+        ]
+        mounts.extend(
+            Path(os.environ[key])
+            for key in SIDECAR_SETTINGS
+            if key.endswith(("_DIR", "_PARENT"))
+            and key != "VERIFIER_CREDENTIAL_DIR"
+            and key in os.environ
+        )
+        info = credential.stat()
+        if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (
+            20003,
+            20003,
+            0o700,
+        ):
+            raise ValueError(
+                "Provision the verifier credential directory as 20003:20003 mode 0700"
+            )
+        if any(
+            credential.is_relative_to(path) or path.is_relative_to(credential)
+            for path in mounts
+        ):
+            raise ValueError(
+                "Verifier credentials require a separate directory outside deployment mounts"
+            )
+    profile = Path(values["EMURU_PROFILE"])
+    if not read_env(private_path(profile / ".env")).get("TELEGRAM_BOT_TOKEN"):
+        raise ValueError("Provision TELEGRAM_BOT_TOKEN in the private Telegram profile")
+    route = read_route(values["EMURU_ROUTE"])
+    config = private_path(values["EMURU_GATEWAY_CONFIG"])
+    if not config.exists():
+        with lifecycle_lock():
+            if not config.exists():
+                write_private(config, render(route))
+    upstream = UPSTREAM_KEYS.get(route["primary"]["provider"])
+    if not upstream and not read_env(ROOT / ".env").get("GROQ_API_KEY"):
+        raise ValueError("Provision GROQ_API_KEY in the owner-only workspace .env")
+    required = ["EMURU_GATEWAY_KEY_FILE"]
+    if upstream:
+        required.append(f"EMURU_{upstream}_FILE")
+    for key in required:
+        path = private_path(values[key])
+        if path.exists():
+            _write_if_missing(path, "")
+        if not path.is_file() or not path.read_bytes().strip():
+            raise ValueError(f"Provision the credential in {key}")
 
 
 def saved_deployment(home=None):
@@ -555,7 +674,6 @@ def prepare_update(command, values, rollback_source=None):
                 raise ValueError(
                     "Rollback target lacks the pinned project state reader"
                 )
-        # Orchestration and runtime must match; schema/guidance checks run in the target image.
         for name in (
             "infra/docker/compose.yaml",
             "infra/docker/deployment-lock.json",
@@ -564,6 +682,15 @@ def prepare_update(command, values, rollback_source=None):
         ):
             old, current = (snapshot / name).read_bytes(), (ROOT / name).read_bytes()
             if old == current:
+                continue
+            if (
+                name == "infra/docker/publication.compose.yaml"
+                and "ruleset-verifier" not in sidecar_services()
+                and hashlib.sha256(old).hexdigest()
+                == "1474b9eb5ec70bb4b8c7c64e3f3622b2efe898064ef6bf20c7c086205c3d54fe"
+                and hashlib.sha256(current).hexdigest()
+                == "f11ae529f806f42e43b946d81be7a7d302fab7263207548f4b042d7417fe485e"
+            ):
                 continue
             if not previous_layout or tuple(
                 hashlib.sha256(data).hexdigest() for data in (old, current)
@@ -763,14 +890,21 @@ def wake(home=None, *, rollback_source=None):
                     {**os.environ, "EMURU_SOURCE_ID": identity, "EMURU_IMAGE": image},
                 )
             if project_warning:
-                print(project_warning)
+                raise ValueError(f"EMURU degraded: {project_warning}")
+            report = status(home)
+            readiness = report["state"]
+            if report["services"].get("ollama") != "running":
+                readiness = "UNAVAILABLE"
+            if readiness != "READY":
+                raise ValueError(
+                    f"Running deployment readiness: {readiness}. Check service status."
+                )
             print(
                 "EMURU worker already running; updates deferred until explicit sleep/wake"
             )
             return
         if running.stdout.strip():
             raise ValueError("Unexpected Compose worker state")
-        # Paused/restarting workers must never be replaced by an implicit wake.
         existing = subprocess.run(
             [*command, "ps", "--all", "--format", "json", "emuru", *sidecar_services()],
             check=True,
@@ -797,6 +931,24 @@ def wake(home=None, *, rollback_source=None):
             env["EMURU_GROQ_API_KEY_FILE"] = resources.enter_context(
                 gateway_secret(ROOT / ".env")
             )
+        if "publication" in sidecar_services():
+            subprocess.run(
+                [
+                    *command,
+                    "run",
+                    "--rm",
+                    "--no-deps",
+                    "--entrypoint",
+                    "/opt/emuru/.venv/bin/python",
+                    "publication",
+                    "-I",
+                    "-B",
+                    "-c",
+                    "from emuru.projects import github_app as app; import time; app.sign_jwt(app.APP_ID, int(time.time()))",
+                ],
+                check=True,
+                env=env,
+            )
         subprocess.run(
             [
                 *command,
@@ -806,7 +958,7 @@ def wake(home=None, *, rollback_source=None):
                 "--wait-timeout",
                 "180",
                 "--pull",
-                "never",
+                "missing" if rollback_source is None else "never",
                 "--no-build",
                 "ollama",
                 "litellm",
@@ -851,7 +1003,7 @@ def wake(home=None, *, rollback_source=None):
                 check=True,
                 env=env,
             )
-        require_systemd_idle()  # Builds and readiness probes may outlive the initial observation.
+        require_systemd_idle()
         started = datetime.now(UTC).isoformat()
         ready = False
         try:
@@ -936,7 +1088,7 @@ def wake(home=None, *, rollback_source=None):
                 profile_home, Path(env["EMURU_SOURCE_ROOT"]), image=env["EMURU_IMAGE"]
             )
         if project_warning:
-            print(project_warning)
+            raise ValueError(f"EMURU degraded: {project_warning}")
         print("EMURU READY")
 
 
@@ -968,7 +1120,6 @@ def containers():
     identifiers = docker_compose("ps", "--all", "--quiet").split()
     if not identifiers:
         return {}
-    # Request only runtime metadata; never inspect environment or mount paths.
     template = (
         '{"id":{{json .Id}},"instance":{{json .Config.Hostname}},'
         '"service":{{json (index .Config.Labels "com.docker.compose.service")}},'
@@ -1091,7 +1242,7 @@ def status(home=None):
         elif any(
             name not in current
             or current[name]["status"] != "running"
-            or current[name]["health"] == "unhealthy"
+            or current[name]["health"] in {"unhealthy", "starting"}
             or (name in sidecar_services() and current[name]["health"] != "healthy")
             for name in ("emuru", "litellm", *sidecar_services())
         ):
@@ -1144,7 +1295,6 @@ def status(home=None):
                     < datetime.fromisoformat(local["started"]).timestamp()
                 ):
                     report["state"] = "UNKNOWN"
-        # A restart or stop during observation invalidates the assembled snapshot.
         if containers() != current:
             report["state"] = "UNKNOWN"
     except (
@@ -1193,11 +1343,68 @@ def main():
     args = parser.parse_args()
     try:
         workspace_env = ROOT / ".env"
-        if args.command == "init":
+        bootstrap = args.command in {"wake", "up"} and not DEPLOYMENT_ENV.exists()
+        if bootstrap and (args.route_source or args.telegram_owner_id):
+            raise ValueError("Route and owner selection belong to initialization")
+        if DEPLOYMENT_ENV.exists():
+            configure_lifecycle(args.home, args.command)
+        pending = private_path(DEPLOYMENT_ENV.with_suffix(".initializing"))
+        resume = args.command in {"wake", "up"} and pending.exists()
+        if args.command == "init" or bootstrap or resume:
             with lifecycle_lock():
+                home = deployment_home(args.home)
+                route_source = args.route_source
+                if bootstrap:
+                    require_systemd_idle()
+                    if DEPLOYMENT_ENV.exists() or (
+                        home.exists() and any(home.iterdir())
+                    ):
+                        raise ValueError(
+                            "Existing deployment state: restore its saved deployment.env before wake"
+                        )
+                    leftovers = subprocess.run(
+                        [
+                            "docker",
+                            "ps",
+                            "-aq",
+                            "--filter",
+                            f"label=com.docker.compose.project={PROJECT_NAME}",
+                        ],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    )
+                    if leftovers.stdout.strip():
+                        raise ValueError(
+                            "Existing Compose project: restore deployment.env before wake"
+                        )
+                    route_source = home.parent / "route.json"
+                    route = read_route(route_source)
+                    credentials = read_env(workspace_env)
+                    upstream = UPSTREAM_KEYS.get(
+                        route["primary"]["provider"], "GROQ_API_KEY"
+                    )
+                    for key in ("TELEGRAM_BOT_TOKEN", upstream):
+                        if not credentials.get(key) and not (
+                            key == "GEMINI_API_KEY"
+                            and credentials.get("GOOGLE_API_KEY")
+                        ):
+                            raise ValueError(
+                                f"Provision {key} in the private workspace .env"
+                            )
+                    pending.touch(mode=0o600, exist_ok=True)
+                if resume and not bootstrap:
+                    require_systemd_idle()
+                fresh = not DEPLOYMENT_ENV.exists()
                 initialize(
-                    args.home, args.route_source, args.telegram_owner_id, workspace_env
+                    args.home, route_source, args.telegram_owner_id, workspace_env
                 )
+                if (fresh or resume) and DEPLOYMENT_ENV.exists():
+                    profile = Path(deployment_metadata(args.home)["EMURU_PROFILE"])
+                    _write_if_missing(
+                        private_path(profile / "SOUL.md"),
+                        (ROOT / "agents/emuru/SOUL.md").read_text(),
+                    )
                 compose(args.home, "pull", "--policy", "missing", "ollama", "litellm")
                 compose(args.home, "build", "emuru")
                 for arguments in (
@@ -1221,14 +1428,12 @@ def main():
                     ),
                 ):
                     compose(args.home, "run", "--rm", "--no-deps", "emuru", *arguments)
-            home = deployment_home(args.home)
-            print(f"Private container deployment initialized: {home}")
-            print(
-                "Start it with: "
-                f"uv run --frozen python scripts/hermes/container.py"
-                f" --home {shlex.quote(str(home))} up"
-            )
-            return
+                pending.unlink(missing_ok=True)
+            print("Private container deployment initialized")
+            if args.command == "init":
+                print("Start it with ./scripts/service/wake.sh")
+                return
+            configure_lifecycle(args.home, args.command)
         if args.command in {"wake", "up", "rollback"}:
             if args.route_source is not None or args.telegram_owner_id is not None:
                 raise ValueError("Route and owner selection belong to initialization")

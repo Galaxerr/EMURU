@@ -15,6 +15,7 @@ from emuru.projects.coder.coder_journal import (
     reservation,
     transaction,
 )
+from emuru.projects.repository_destination import baseline_ref
 from emuru.projects.scout import digest, git, unique_fields
 from emuru.projects.supervisor_lifecycle import fenced, require_admission
 from emuru.telegram.queue import REPOSITORY_CONFIRM as CONFIRM
@@ -36,7 +37,15 @@ def validate_record(value, records, *, before_card=False):
         | (set() if before_card else {"task"})
         | ({"baseline"} if "baseline" in value else set())
         | ({"native_session"} if "native_session" in value else set())
-        | (value.keys() & {"context", "confirmation", "destination"})
+        | (
+            value.keys()
+            & {"context", "confirmation", "destination", "branch", "delivery"}
+        )
+        or ("branch" in value) != ("delivery" in value)
+        or (
+            "delivery" in value
+            and (type(value["delivery"]) is not int or value["delivery"] <= 0)
+        )
         or ("destination" in value and not isinstance(value["destination"], str))
         or (
             "context" in value
@@ -65,6 +74,10 @@ def validate_record(value, records, *, before_card=False):
         or set(value["intent"]) not in (INTENT, INTENT | {"session"})
     ):
         raise ValueError("Invalid repository intent receipt.")
+    if "branch" in value:
+        from emuru.projects.repository_publication import working_branch
+
+        working_branch(value["branch"])
     if value["kind"] == PREVIEW:
         if (
             any(key in value for key in ("confirmation", "baseline", "context"))
@@ -127,6 +140,7 @@ def validate_record(value, records, *, before_card=False):
         policy is None
         or type(value["policy"]) is not int
         or value["policy"] != policy["generation"]
+        or ("branch" in policy and value.get("branch") != policy["branch"])
         or any(intent[k] != policy[k] for k in ("owner", "bot"))
         or type(intent["update"]) is not int
         or intent["update"] < 0
@@ -169,6 +183,10 @@ def intake(home, vault, text, owner, bot, request, update):
         raise ValueError("Repository planning requires the live owner turn.")
     with mutations._read_database(Path(home) / "emuru-telegram/queue.sqlite3") as db:
         receipt = confirmed_repository_claim(db, bot, update, owner)
+        if not receipt:
+            from emuru.telegram.queue import repository_revision_claim
+
+            receipt = repository_revision_claim(db, bot, update, owner, text)
     if not receipt or text.startswith("/"):
         raise ValueError("Repository planning requires a delivered owner receipt.")
     return {
@@ -193,11 +211,14 @@ def policies(records, owner, bot):
     }
 
 
-def selected_head(home, policy):
+def selected_head(home, policy, branch=None):
     root = authority.repository_source(home, policy["repository"], policy["binding"])
     try:
         with mutations.directory(root), mutations.directory(root / ".git"):
-            head = git(root, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+            ref = baseline_ref(home, root, policy["repository"], branch)
+            head = (
+                git(root, "rev-parse", "--verify", f"{ref}^{{commit}}").decode().strip()
+            )
     except SubprocessError as error:
         raise ValueError("Selected repository HEAD is unavailable.") from error
     if not authority._token(head, "(?:[0-9a-f]{40}|[0-9a-f]{64})"):
@@ -246,6 +267,9 @@ def admit(
     deadline,
     context=None,
     new_project=False,
+    branch=None,
+    delivery=None,
+    baseline=None,
 ):
     verified = intake(
         home,
@@ -277,6 +301,8 @@ def admit(
         "native_session": native_session,
         "policy": policy_generation,
         **({"context": context} if context is not None else {}),
+        **({"branch": branch, "delivery": delivery} if branch is not None else {}),
+        **({"baseline": baseline} if baseline is not None else {}),
     }
     with supervisor._locked(home, write=True) as (parent, size, marker):
         records, size = supervisor._records(parent, size, marker)
@@ -316,7 +342,7 @@ def admit(
             )
             return confirmation_message(preview)
         _admit(home, root, records, size, value)
-    return f"Planning repository attempt {attempt}."
+    return "" if branch is not None else f"Planning repository attempt {attempt}."
 
 
 def confirm(home, vault, root, text, owner, bot, request, update):
@@ -453,8 +479,10 @@ def _admit(home, root, records, size, value):
     if time.time() >= policy["expires"]:
         raise ValueError("Repository enrollment expired.")
     require_unused_repository_card(home, value["attempt"])
-    head = selected_head(home, policy)
-    value.setdefault("baseline", head)
+    head = selected_head(home, policy, value.get("branch"))
+    if value.get("baseline", head) != head:
+        raise ValueError("The managed baseline changed after verification.")
+    value["baseline"] = head
     if time.time() >= policy["expires"]:
         raise ValueError("Repository authority expired before admission.")
     prepared, size = supervisor._append(
@@ -493,7 +521,7 @@ def complete_admission(home, root, records, size, prepared, *, head=None):
         reason = "authority"
     else:
         if head is None:
-            head = selected_head(home, policy)
+            head = selected_head(home, policy, prepared.get("branch"))
         if head != prepared["baseline"]:
             reason = "stale"
     if reason:
@@ -576,7 +604,7 @@ def materialize(home, provider):
                 for name in selected["scope"]["checks"]
             ):
                 raise ValueError("Repository check exceeds the approved snapshot.")
-            head = selected_head(home, policy)
+            head = selected_head(home, policy, selected.get("branch"))
             if selected.get("baseline", head) != head:
                 raise BaselineChanged(
                     "Selected repository HEAD changed before reservation."
@@ -782,9 +810,9 @@ def status(home, attempt, owner, bot):
                 from emuru.projects.repository_publication import requested_branch
 
                 evidence["native_evidence_sha256"] = final["evidence"]
-                evidence["publication_branch"] = requested_branch(
-                    intent["intent"]["goal"]
-                )
+                evidence["publication_branch"] = intent.get(
+                    "branch"
+                ) or requested_branch(intent["intent"]["goal"])
             return evidence | {
                 "attempt": attempt,
                 "outcome": final["outcome"],

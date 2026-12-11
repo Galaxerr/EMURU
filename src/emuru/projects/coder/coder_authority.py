@@ -157,6 +157,20 @@ def repository_source(home, repository, binding):
     return source_path(home, _catalogue_path(home, repository, binding), repository)
 
 
+def attempt_ref(home, repo, records, grant):
+    from emuru.projects.repository_destination import baseline_ref
+
+    branch = next(
+        (
+            row.get("branch")
+            for row in records
+            if row["kind"] == "repository-intent" and row["attempt"] == grant["attempt"]
+        ),
+        None,
+    )
+    return baseline_ref(home, repo, grant["repository"], branch)
+
+
 def checks_catalogue(home, names):
     from emuru.projects.coder.coder_checks import valid_contract
     from emuru.projects.scout import unique_fields
@@ -199,16 +213,42 @@ def validate_record(value, records):
         ):
             raise ValueError("Invalid or repeated repository control receipt.")
         if kind == "repository-policy":
+            renewal = "setup" in value
+            if renewal:
+                from emuru.projects.repository_publication import working_branch
+
+                working_branch(value.get("branch"))
+            if renewal and (
+                active is None
+                or not _positive(value.get("issued"))
+                or active["expires"] > value["issued"]
+                or active.get("setup", active["request"]) != value["setup"]
+                or active.get("branch", value["branch"]) != value["branch"]
+                or any(
+                    value.get(key) != active.get(key)
+                    for key in (
+                        "owner",
+                        "bot",
+                        "binding",
+                        "scope",
+                        "per_task",
+                        "total",
+                        "checks_binding",
+                    )
+                )
+            ):
+                raise ValueError("The expired managed repository grant changed.")
             if (
                 fields
                 != CONTROL
                 | {"binding", "scope", "per_task", "total", "expires", "issued"}
                 | ({"checks_binding"} if "checks_binding" in value else set())
+                | ({"setup", "branch"} if renewal else set())
                 or (
                     "checks_binding" in value
                     and not _token(value["checks_binding"], "[0-9a-f]{64}")
                 )
-                or active is not None
+                or (active is not None and not renewal)
                 or not _token(value["binding"], "[0-9a-f]{64}")
                 or not _scope(value["scope"])
                 or not _limits(value["per_task"])
@@ -357,9 +397,15 @@ def _response(kind, generation):
     return f"Repository policy revoked at generation {generation}."
 
 
-def _commit(home, value):
+def _commit(home, value, *, refuse_revoked=False, guard=None):
     with supervisor._locked(home, write=True) as (parent, size, marker):
         records, size = supervisor._records(parent, size, marker)
+        if refuse_revoked and any(
+            row["kind"] == "repository-revoke"
+            and row["repository"] == value["repository"]
+            for row in records
+        ):
+            raise ValueError("Edit authority for this repository was revoked.")
         revoke = value["kind"] in {"repository-revoke", "repository-cancel"}
         if "request" in value:
             for record in records:
@@ -378,10 +424,13 @@ def _commit(home, value):
                     try:
                         contracts = checks_catalogue(home, value["scope"]["checks"])
                     except FileNotFoundError:
-                        # Historical scope-only enrollment remains readable.
-                        pass
+                        if "checks_binding" in value:
+                            raise
                     else:
-                        value["checks_binding"] = digest(contracts)
+                        binding = digest(contracts)
+                        if value.get("checks_binding", binding) != binding:
+                            raise ValueError("The approved check catalogue changed.")
+                        value["checks_binding"] = binding
             else:
                 active = _active(records, value["repository"])
                 if active is None:
@@ -395,6 +444,8 @@ def _commit(home, value):
                     + value["expires"] * 1_000_000_000
                     - time.time_ns()
                 )
+        if guard is not None:
+            guard(records)
         return supervisor._append(
             Path(home) / "emuru-projects/supervisor",
             records,
@@ -598,11 +649,10 @@ def export_reservation(home, staging_root, attempt, grant_digest):
             records, _ = supervisor._records(parent, size, marker)
             grant = require_reservation(records, attempt, grant_digest)
             policy = _active(records, grant["repository"])
-            return grant, repository_source(
-                home, grant["repository"], policy["binding"]
-            )
+            repo = repository_source(home, grant["repository"], policy["binding"])
+            return grant, repo, attempt_ref(home, repo, records, grant)
 
-    grant, repo = authorized_root()
+    grant, repo, ref = authorized_root()
     staging_root = private_path(staging_root)
     with directory(staging_root) as parent:
         private_directory(parent)
@@ -614,7 +664,6 @@ def export_reservation(home, staging_root, attempt, grant_digest):
     destination = staging_root / attempt
     if destination.exists() or destination.is_symlink():
         raise ValueError("Repository attempt snapshot already exists.")
-    # Scout snapshots cannot represent approved creation targets as existing blobs.
     files = sorted(set(grant["scope"]["read"]) - set(grant["scope"]["create"]))
     with tempfile.TemporaryDirectory(dir=staging_root) as temporary:
         stage = Path(temporary) / "snapshot"
@@ -628,17 +677,28 @@ def export_reservation(home, staging_root, attempt, grant_digest):
                 "timeout_seconds": grant["limits"]["seconds"],
             },
             stage,
+            baseline_ref=ref,
         )
         for target in grant["scope"]["create"]:
             if git(repo, "ls-tree", "-z", "--full-tree", grant["head"], "--", target):
                 raise ValueError("Repository creation target already exists.")
-        if git(repo, "rev-parse", "--verify", "HEAD").decode().strip() != grant["head"]:
-            raise ValueError("Repository HEAD changed during export.")
         with supervisor._locked(home) as (parent, size, marker):
             records, _ = supervisor._records(parent, size, marker)
             require_reservation(records, attempt, grant_digest)
             policy = _active(records, grant["repository"])
             if repository_source(home, grant["repository"], policy["binding"]) != repo:
                 raise ValueError("Repository catalogue changed during export.")
+            if (
+                git(
+                    repo,
+                    "rev-parse",
+                    "--verify",
+                    attempt_ref(home, repo, records, grant),
+                )
+                .decode()
+                .strip()
+                != grant["head"]
+            ):
+                raise ValueError("Repository baseline changed during export.")
             stage.rename(destination)
     return destination

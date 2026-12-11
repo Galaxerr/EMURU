@@ -527,7 +527,6 @@ def _index_vault(
             raise AccessViolation("Vault derived file is invalid.")
 
     outputs = derived_outputs(vault_root)
-    # Build everything before publication. Restore previous outputs on interruption.
     with tempfile.TemporaryDirectory(
         prefix="refresh-", dir=directories[0]
     ) as temporary:

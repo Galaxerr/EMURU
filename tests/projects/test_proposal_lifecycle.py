@@ -95,6 +95,35 @@ def test_revision_retains_id_invalidates_approval_and_preserves_failed_draft(tmp
     assert (vault / original["path"]).read_text() == original["content"]
 
 
+def test_conditional_assent_invalidates_delivered_revision_before_drafting(tmp_path):
+    home, vault, original = setup_proposal(tmp_path)
+    condition = "Yes, but keep the café heading."
+    request, _ = m.begin_request(home, vault, 42, 7, 2, condition)
+    identity, digest = original["proposal_id"], original["approval_digest"]
+    m.begin_revision(home, vault, request, original, 42, 7, condition=condition)
+
+    assert m.pending_previews(home, vault, 42, 7) == []
+    with pytest.raises(ValueError, match="needs revision"):
+        m.record_preview(home, identity, digest, complete=True)
+    with pytest.raises(ValueError, match="Complete preview delivery"):
+        m.apply_proposal(
+            home,
+            vault,
+            identity,
+            digest,
+            writers_paused=True,
+            owner=42,
+            bot=7,
+            application_request=request,
+        )
+    assert not (vault / original["path"]).exists()
+    revised = m.propose_note(
+        home, vault, original["path"], content="# Café", authenticated_id=request
+    )
+    m.record_preview(home, identity, revised["approval_digest"], complete=True)
+    assert m.pending_previews(home, vault, 42, 7) == [revised]
+
+
 def test_expiry_boundary_tombstone_and_replay_after_reopen(tmp_path):
     home, vault, preview = setup_proposal(tmp_path)
     identity = preview["proposal_id"]

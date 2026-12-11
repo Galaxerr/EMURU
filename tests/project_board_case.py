@@ -48,7 +48,6 @@ def run(folder, reopen=False):
     from hermes_cli import kanban_db_dispatch as dispatcher
     from tools import kanban_tools
 
-    # Production also applies through EMURU's interpreter, not Hermes'.
     python = Path("/opt/emuru/.venv/bin/python")
     if not python.is_file():
         python = ROOT / ".venv/bin/python"
@@ -281,7 +280,6 @@ def run(folder, reopen=False):
         )
         assert not spawned
         assert all(card.status == "blocked" for card in kb.list_tasks(db))
-        # Even an accidentally ready, assigned card must fail the empty allowlist.
         extra = kb.create_task(
             db,
             title="Dispatch negative",
@@ -333,7 +331,6 @@ def run(folder, reopen=False):
     assert "another spec revision" in command(
         "/project status " + changed["proposal_id"]
     )
-    # Restore synthetic bytes only, so the prior receipt remains usable for reopen.
     (vault / "10_Projects/Sample.md").write_bytes(before)
     with board.project_board(home, ROOT) as (kb, db):
         existing_cards = kb.list_tasks(db, include_archived=True)

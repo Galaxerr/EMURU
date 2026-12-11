@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import time
@@ -72,7 +73,7 @@ def verify_native_contract(
         if adapter_only and name != "TelegramAdapter":
             continue
         if name == "GatewayRunner" and Runner is None:
-            continue  # Hermes source was already pinned by commit and source hashes.
+            continue
         method = getattr(classes[name], method_name)
         if contract_signature(method) != expected:
             raise RuntimeError(f"Required native Telegram seam changed: {qualified}")
@@ -120,9 +121,6 @@ def verify_functions(root, run, gateway_cli):
 
 
 def restrict_prompt(system_prompt):
-    # Native system guidance teaches a marker used only by mid-turn /steer.
-    # FIFO admission never steers a running agent; omit that unused example at
-    # prompt construction, leaving user messages and generated replies intact.
     system_prompt.STEER_CHANNEL_NOTE = ""
 
 
@@ -184,6 +182,7 @@ class NativeTelegram:
                 self.mutation_target = (home, vault)
         self._current = contextvars.ContextVar("emuru_native_turn", default=None)
         self._repository_delivery = asyncio.Lock()
+        self._repository_setup = asyncio.Lock()
         self._revision_context = contextvars.ContextVar(
             "emuru_proposal_context", default=None
         )
@@ -207,18 +206,24 @@ class NativeTelegram:
         return self._app.bot.id, self._app.bot.username or ""
 
     async def _deliver_receipts(self, bot):
+        from emuru.telegram.repository_conversation import note_request
+
         while not self.worker._stopping and (row := self.queue.claim_receipt(bot.id)):
+            note = note_request(row["text"]) if row["original"] else None
+            text, proceed = note or ("On it, boss!", True)
             try:
                 async with asyncio.timeout(self.turn_timeout):
                     with self._turn_scope(row["update_id"], notice=True):
                         await bot.send_message(
                             chat_id=self.queue.owner_id,
-                            text=f"Request {row['update_id']} received.",
+                            text=text,
                         )
-            except Exception:  # noqa: BLE001 -- SDK details may contain credentials
+            except Exception:  # noqa: BLE001
                 self.queue.finish_receipt(row["sequence"], delivered=False)
             else:
-                self.queue.finish_receipt(row["sequence"], delivered=True)
+                self.queue.finish_receipt(
+                    row["sequence"], delivered=True, proceed=proceed
+                )
             self.worker.wake()
         if (
             self.mutation_target is None
@@ -239,9 +244,11 @@ class NativeTelegram:
                     update, report, folder, attempt = item
                     async with asyncio.timeout(self.turn_timeout):
                         with self._turn_scope(update, notice=True):
-                            await self._present_repository_report(bot, report)
+                            await self._present_repository_report(
+                                bot, report, offer_publication=True
+                            )
                     finish_notice(folder, attempt)
-        except Exception:  # noqa: BLE001 -- unknown egress is never retried
+        except Exception:  # noqa: BLE001
             logger.warning(
                 "Repository outcome notice unavailable; inspect repository status"
             )
@@ -254,7 +261,6 @@ class NativeTelegram:
 
     async def wait_ready(self):
         self._start_receipts(self._app.bot)
-        # Native startup recovery has its own inbound buffer. Never claim into it.
         while getattr(self._runner, "_startup_restore_in_progress", False):
             await asyncio.sleep(0.1)
 
@@ -288,7 +294,6 @@ class NativeTelegram:
         try:
             yield turn
         finally:
-            # Detached tasks inherit this object. Closing it prevents late egress.
             turn.open = False
             if turn.agent is not None and (
                 not turn.completed or turn.failed or time.monotonic() >= turn.deadline
@@ -339,14 +344,49 @@ class NativeTelegram:
             )
         return json.loads(output)
 
-    async def _present_repository_report(self, bot, report):
+    async def _present_repository_report(self, bot, report, *, offer_publication=False):
         from emuru.vault.mutations import message_parts
 
         owner = self.queue.owner_id
         outcome, attempt = report["outcome"], report["attempt"]
-        lines = [
-            f"Repository request {report.get('request', attempt)} — {outcome.replace('_', ' ')}."
-        ]
+        if (
+            offer_publication
+            and outcome == "completed"
+            and self.mutation_target is not None
+            and (
+                os.environ.get("EMURU_PUBLICATION_REPOSITORY")
+                or os.environ.get("EMURU_REPOSITORY_CREATION") == "1"
+            )
+            and (branch := report.get("publication_branch"))
+        ):
+            from emuru.projects.publication_owner import prepare_push
+            from emuru.telegram.repository_conversation import preview_push
+
+            source = f"reviewed-push:{bot.id}:{attempt}:{branch}"
+            try:
+                preview = await asyncio.to_thread(
+                    prepare_push,
+                    self.mutation_target[0],
+                    attempt,
+                    branch,
+                    owner,
+                    bot.id,
+                    source,
+                )
+            except ValueError as error:
+                await bot.send_message(chat_id=owner, text=str(error), parse_mode=None)
+            except OSError:
+                await bot.send_message(
+                    chat_id=owner,
+                    text="Publication preview unavailable.",
+                    parse_mode=None,
+                )
+            else:
+                await preview_push(
+                    self, bot.id, report["request"], preview, source=source
+                )
+                return
+        lines = [f"The repository work is {outcome.replace('_', ' ')}."]
         if report.get("preview"):
             lines.append(report["preview"])
         if report.get("reason"):
@@ -387,10 +427,6 @@ class NativeTelegram:
                     "Independent review accepted. Applying to your checkout requires separate approval.",
                 )
             )
-            if report.get("native_evidence_sha256"):
-                lines.append(
-                    f"Optional vault capture: /project repository-capture {attempt} <note path>, followed by an anchor: line."
-                )
         for part in message_parts("\n".join(lines), label="Repository"):
             await bot.send_message(chat_id=owner, text=part, parse_mode=None)
         if outcome != "completed" or not (patch := report.get("patch")):
@@ -405,7 +441,6 @@ class NativeTelegram:
             patch = units[: 2 * (4096 - len(label))].decode(
                 "utf-16-le", errors="ignore"
             )
-        # Telegram pre entities preserve literal backticks without a markup parser.
         entity = {
             "type": "pre",
             "language": "diff",
@@ -420,93 +455,66 @@ class NativeTelegram:
         )
         if oversized:
             document = io.BytesIO(full)
-            document.name = f"{attempt}.patch"
+            document.name = "reviewed-change.patch"
             await bot.send_document(
                 chat_id=owner, document=document, caption="Complete verified patch"
             )
-        if (
-            self.mutation_target is not None
-            and os.environ.get("EMURU_PUBLICATION_REPOSITORY")
-            and (branch := report.get("publication_branch"))
-        ):
-            from emuru.projects.publication_owner import prepare_push
-            from emuru.telegram.repository_conversation import preview_push
-
-            source = f"reviewed-push:{bot.id}:{attempt}:{branch}"
-            try:
-                preview = await asyncio.to_thread(
-                    prepare_push,
-                    self.mutation_target[0],
-                    attempt,
-                    branch,
-                    owner,
-                    bot.id,
-                    source,
-                )
-            except ValueError as error:
-                await bot.send_message(chat_id=owner, text=str(error), parse_mode=None)
-            except OSError:
-                await bot.send_message(
-                    chat_id=owner,
-                    text="Publication preview unavailable.",
-                    parse_mode=None,
-                )
-            else:
-                await preview_push(
-                    self, bot.id, report["request"], preview, source=source
-                )
 
     async def _present_previews(self, previews):
+        from emuru.telegram.repository_conversation import prepare, present
         from emuru.vault import mutations
 
-        home, _ = self.mutation_target
+        home, vault = self.mutation_target
         for preview in previews:
             if "proposal_id" not in preview:
                 await self._app.bot.send_message(
-                    chat_id=self.queue.owner_id, text=json.dumps(preview)
+                    chat_id=self.queue.owner_id,
+                    text=f"I kept the existing note at {preview['path']}.",
                 )
                 continue
             identity, digest = preview["proposal_id"], preview["approval_digest"]
-            mutations.record_preview(home, identity, digest)
-            draft = mutations.preview_text(preview)
-            markup = None
-            prompt = f"EMURU approval: {identity}\nRevision: {digest[:16]}\n"
-            if preview["outcome"] == "proposed":
-                prompt += (
-                    "Proposal stored; no update was applied.\n"
-                    "Apply these exact changes? Pause other vault writers first.\n"
-                    "Accept (button or text) confirms writers are paused. Reject discards this draft.\n"
-                    "Reply with edits to revise this same proposal. Without a follow-up, this draft is deleted after 24 hours.\n"
-                )
-                markup = {
-                    "inline_keyboard": [
-                        [
-                            {
-                                "text": "Accept",
-                                "callback_data": f"emuru:a:{identity}:{digest[:16]}",
-                            },
-                            {
-                                "text": "Reject",
-                                "callback_data": f"emuru:r:{identity}:{digest[:16]}",
-                            },
-                        ]
-                    ]
-                }
-            text = prompt + "\n" + draft
-            if len(text.encode("utf-16-le")) // 2 <= 4096:
+            if preview["outcome"] != "proposed":
                 await self._app.bot.send_message(
-                    chat_id=self.queue.owner_id, text=text, reply_markup=markup
-                )
-            else:
-                document = io.BytesIO(draft.encode())
-                document.name = f"proposal-{identity}.txt"
-                await self._app.bot.send_document(
                     chat_id=self.queue.owner_id,
-                    document=document,
-                    caption=prompt + "\nExact draft attached.",
-                    reply_markup=markup,
+                    text=f"The proposal for {preview['path']} is {preview['outcome'].replace('_', ' ')}.",
                 )
-            mutations.record_preview(home, identity, digest, complete=True)
+                continue
+            patch = mutations.preview_diff(home, vault, preview)
+            update = self._current.get().uid
+            note = {"proposal": identity, "digest": digest, "name": preview["path"]}
+            row = prepare(
+                self.queue,
+                self.identity()[0],
+                update,
+                "note",
+                note,
+                source=f"note:{identity}:{digest}",
+                ttl=86400,
+            )
+            if (
+                row["decision"] is None
+                and row["delivery"] is None
+                and row["sent_at"] is not None
+                and row["source_update"] < update
+            ):
+                row = prepare(
+                    self.queue,
+                    self.identity()[0],
+                    update,
+                    "note",
+                    note,
+                    source=f"note:{identity}:{digest}:{update}",
+                    ttl=86400,
+                )
+            if row["decision"] is not None or row["delivery"] is not None:
+                continue
+            mutations.record_preview(home, identity, digest)
+            prompt = (
+                f"Apply these exact changes?\nNote: {preview['path']}\n"
+                "Pause other vault writers before accepting."
+            )
+            if await present(self, row, prompt, patch=patch) is not None:
+                mutations.record_preview(home, identity, digest, complete=True)
 
     async def execute(self, payload, session_key):
         self._active_task = asyncio.current_task()
@@ -551,7 +559,9 @@ class NativeTelegram:
 
     async def project_control(self, payload):
         """Commit owner restrictions without borrowing the active conversation claim."""
-        from emuru.projects.supervisor_controls import owner_control
+        from emuru.projects.scout import unique_fields
+        from emuru.projects.supervisor_controls import authenticate, owner_control
+        from emuru.telegram.repository_conversation import resume_setup, setup_record
         from emuru.vault import mutations
 
         bot, username = self.identity()
@@ -574,16 +584,44 @@ class NativeTelegram:
             )
             try:
                 self.queue.mark_tools_started(bot, uid)
-                result = owner_control(
-                    home, vault, self.root, text, owner, bot, request, uid
-                )
-            except ValueError as error:
+                fields = text.split(maxsplit=2)
+                setup = None
+                if (
+                    os.environ.get("EMURU_REPOSITORY_CREATION") == "1"
+                    and fields[1:2] == ["repository-enroll"]
+                    and len(fields) == 3
+                ):
+                    supplied = json.loads(fields[2], object_pairs_hook=unique_fields)
+                    if (
+                        type(supplied) is dict
+                        and set(supplied)
+                        == {
+                            "repository",
+                            "binding",
+                            "scope",
+                            "per_task",
+                            "total",
+                            "expires",
+                        }
+                        and type(supplied.get("repository")) is str
+                    ):
+                        setup = setup_record(self.queue, bot, supplied["repository"])
+                if setup is None:
+                    result = owner_control(
+                        home, vault, self.root, text, owner, bot, request, uid
+                    )
+                else:
+                    authenticate(home, vault, text, owner, bot, request, uid)
+                    result = await resume_setup(self, bot, supplied["repository"])
+            except (ValueError, RecursionError) as error:
                 result = str(error)
             except OSError:
                 committed = False
                 result = "Project control outcome is uncertain; inspect status. No rollback or safe retry is implied."
             finally:
                 mutations.finish_request(home, request)
+        if result.startswith(("Repository policy ", "Repository stop requested")):
+            result = re.sub(r" at generation \d+(?=\.)", "", result, count=1)
         if len(result) > 3500:
             raise ValueError("Control response limit exceeded.")
         with self._turn_scope(uid, notice=True):
@@ -600,9 +638,14 @@ class NativeTelegram:
             handle,
             offer_saved_project,
             project_note_name,
+            qualified_response,
         )
 
-        if await handle(self, payload, session_key):
+        handled = await handle(self, payload, session_key)
+        if isinstance(handled, str):
+            text = handled
+            payload = {**payload, "message": {**payload["message"], "text": text}}
+        elif handled:
             return TurnResult(True)
         command = text.split(maxsplit=1)[0].split("@")[0]
         controls = {
@@ -624,7 +667,6 @@ class NativeTelegram:
             return await self._execute_native(payload, session_key)
         home, vault = self.mutation_target
         uid, bot, owner = payload["update_id"], self.identity()[0], self.queue.owner_id
-        # Revalidate the minimal owner envelope even for direct adapter calls.
         if (
             queue_module.admit_update(
                 payload,
@@ -712,7 +754,6 @@ class NativeTelegram:
             bot,
             uid,
             request_text,
-            # Native controls are new actions; update IDs still prevent replay.
             fresh=command == "/propose-new"
             or repository_capture_command
             or (command.startswith("/") and command not in controls),
@@ -739,7 +780,6 @@ class NativeTelegram:
                                 delivery_folder,
                                 finish_notice,
                                 notice_state,
-                                start_notice,
                                 status,
                             )
 
@@ -747,25 +787,18 @@ class NativeTelegram:
                                 report = status(
                                     home, text.split(maxsplit=2)[-1], owner, bot
                                 )
-                                attempt = report["attempt"]
-                                terminal = report["outcome"] == "completed"
-                                if terminal:
-                                    folder = delivery_folder(home)
+                                if report["outcome"] == "completed":
                                     report["delivery_uncertain"] = (
-                                        notice_state(home, attempt) == "uncertain"
-                                    )
-                                    start_notice(
-                                        folder,
-                                        attempt,
-                                        owner,
-                                        bot,
-                                        report.get("request", uid),
+                                        notice_state(home, report["attempt"])
+                                        == "uncertain"
                                     )
                                 await self._present_repository_report(
                                     self._app.bot, report
                                 )
-                                if terminal:
-                                    finish_notice(folder, attempt)
+                                if report.get("delivery_uncertain"):
+                                    finish_notice(
+                                        delivery_folder(home), report["attempt"]
+                                    )
                             result = ""
                         elif queue_module.REPOSITORY_PUBLICATION_COMMANDS.intersection(
                             text.split()[1:2]
@@ -774,16 +807,33 @@ class NativeTelegram:
                                 command as publication_command,
                             )
 
+                            fields = text.split()
+                            if (
+                                len(fields) == 4
+                                and fields[1] == "publish-approve"
+                                and self.queue.db.execute(
+                                    """SELECT 1 FROM repository_prompts
+                                    WHERE owner=? AND bot=? AND kind='push'
+                                    AND json_extract(payload,'$.identifier')=?
+                                    AND decision IN ('r','revision_requested','superseded')""",
+                                    (owner, bot, fields[2]),
+                                ).fetchone()
+                            ):
+                                raise ValueError("This proposal needs a fresh preview.")
                             result = await asyncio.to_thread(
                                 publication_command, home, vault, text, owner, bot
                             )
                             if isinstance(result, dict):
                                 from emuru.telegram.repository_conversation import (
                                     preview_push,
+                                    publication_result,
                                 )
 
-                                await preview_push(self, bot, uid, result)
-                                result = ""
+                                if fields[1] == "publish-push":
+                                    await preview_push(self, bot, uid, result)
+                                    result = ""
+                                else:
+                                    result = publication_result(self.queue, bot, result)
                         elif repository_capture_command:
                             from emuru.projects.results import repository_capture
 
@@ -816,7 +866,15 @@ class NativeTelegram:
                                     "Code verified; awaiting separate note approval."
                                 )
                             else:
-                                result = json.dumps(result)
+                                target = result.get("path")
+                                state = result.get("outcome", "unavailable").replace(
+                                    "_", " "
+                                )
+                                result = (
+                                    f"The capture for {target} is {state}."
+                                    if target
+                                    else f"The capture is {state}."
+                                )
                         else:
                             result = project_command(
                                 home, vault, self.root, text, owner, bot
@@ -828,9 +886,6 @@ class NativeTelegram:
                     parts = (
                         mutations.message_parts(result, label="Project")
                         if text.split()[1:2] in (["inspect"], ["bind"])
-                        or queue_module.REPOSITORY_PUBLICATION_COMMANDS.intersection(
-                            text.split()[1:2]
-                        )
                         else [
                             result[offset : offset + 3500]
                             for offset in range(0, len(result), 3500)
@@ -867,14 +922,30 @@ class NativeTelegram:
                                     approval_digest=preview["approval_digest"],
                                 )
                                 result = (
-                                    f"Proposal {fields[1]} cancelled."
+                                    f"I declined the proposal for {preview['path']}."
                                     if receipt.get("outcome") == "cancelled"
-                                    else json.dumps(receipt)
+                                    else f"The proposal for {preview['path']} is already closed."
                                 )
                             else:
                                 preview = mutations.owner_preview(
                                     home, vault, fields[1], owner, bot
                                 )
+                                if self.queue.db.execute(
+                                    """SELECT 1 FROM repository_prompts
+                                    WHERE owner=? AND bot=? AND kind='note'
+                                    AND json_extract(payload,'$.proposal')=?
+                                    AND json_extract(payload,'$.digest')=?
+                                    AND decision IN ('r','revision_requested')""",
+                                    (
+                                        owner,
+                                        bot,
+                                        fields[1],
+                                        preview["approval_digest"],
+                                    ),
+                                ).fetchone():
+                                    raise ValueError(
+                                        "This proposal needs a fresh preview."
+                                    )
                                 if (
                                     len(fields) == 4
                                     and fields[3] != preview["approval_digest"][:16]
@@ -889,23 +960,17 @@ class NativeTelegram:
                                     and fields[2] == "writers-paused",
                                     preview["approval_digest"],
                                 )
-                                result = json.dumps(receipt)
-                                if receipt.get("outcome") in {
-                                    "applied",
-                                    "index_pending",
-                                }:
-                                    for part in mutations.applied_diff_parts(
-                                        preview, receipt
-                                    ):
-                                        await self._app.bot.send_message(
-                                            chat_id=owner, text=part
-                                        )
-                                    await offer_saved_project(
-                                        self, home, vault, owner, bot, uid
-                                    )
+                                if receipt.get("outcome") == "applied":
+                                    result = f"I saved {preview['path']}."
+                                elif receipt.get("outcome") == "index_pending":
+                                    result = f"I saved {preview['path']}. Indexing is still pending."
+                                else:
+                                    result = f"I couldn’t confirm that {preview['path']} was saved."
                     except (ValueError, OSError) as error:
                         result = str(error)
                     await self._app.bot.send_message(chat_id=owner, text=result)
+                    if command == "/apply":
+                        await offer_saved_project(self, home, vault, owner, bot, uid)
                 mutations.finish_request(home, identity)
                 return TurnResult(True)
             if repeated:
@@ -934,7 +999,15 @@ class NativeTelegram:
                     + fields[2]
                     + "\nFor edits, search/open current sources and call vault_propose for the revised preview. The transport preserves its ID. Otherwise answer the owner's question. No application is authorized."
                 )
-                mutations.begin_revision(home, vault, identity, revision, owner, bot)
+                mutations.begin_revision(
+                    home,
+                    vault,
+                    identity,
+                    revision,
+                    owner,
+                    bot,
+                    condition=fields[2] if qualified_response(fields[2]) else None,
+                )
                 payload = {
                     **payload,
                     "message": {
@@ -1003,7 +1076,6 @@ class NativeTelegram:
                     return TurnResult(True)
                 async with asyncio.timeout_at(turn.deadline):
                     await app.process_update(self._update.de_json(payload, app.bot))
-                    # One durable input cannot merge with a second native text batch.
                     batches = list(adapter._pending_text_batch_tasks.values())
                     if batches:
                         await asyncio.gather(*batches)
@@ -1021,16 +1093,66 @@ class NativeTelegram:
                     )
                 if not turn.failed and not any("proposal_id" in p for p in previews):
                     turn.buffering = False
+                    delivery = None
+                    if admission is not None and (text := admission.acknowledgement()):
+                        from emuru.projects.publication_owner import check_branch
+
+                        home, _, _, owner, bot, _, _ = admission.owner_turn
+                        try:
+                            async with asyncio.timeout_at(turn.deadline):
+                                if admission.renewal is not None:
+                                    baseline = await asyncio.to_thread(
+                                        admission.verify_renewal
+                                    )
+                                    admission.renew(turn.deadline, baseline)
+                                else:
+                                    await asyncio.to_thread(
+                                        check_branch,
+                                        home,
+                                        admission.selected[0],
+                                        owner,
+                                        bot,
+                                        admission.branch,
+                                    )
+                        except (OSError, ValueError) as error:
+                            if time.monotonic() >= turn.deadline:
+                                raise TimeoutError from None
+                            reason = f"I couldn’t verify that {admission.branch} is safe for this edit."
+                            if admission.renewal is not None:
+                                if isinstance(error, TimeoutError):
+                                    reason = "Managed repository grant verification timed out."
+                                elif isinstance(error, ValueError):
+                                    reason = str(error)
+                                else:
+                                    reason = "Managed repository grant verification was unavailable."
+                            await app.bot.send_message(
+                                chat_id=self.queue.owner_id,
+                                text=f"{reason} No draft was started.",
+                                parse_mode=None,
+                            )
+                            return TurnResult(True)
+                        try:
+                            async with asyncio.timeout_at(turn.deadline):
+                                message = await app.bot.send_message(
+                                    chat_id=self.queue.owner_id,
+                                    text=text,
+                                    parse_mode=None,
+                                )
+                        except Exception:  # noqa: BLE001
+                            return TurnResult(False, "receipt_failed")
+                        delivery = getattr(message, "message_id", None)
+                        if type(delivery) is not int or delivery <= 0:
+                            return TurnResult(False, "receipt_failed")
                     result = (
-                        admission.commit(self.root, turn.deadline)
+                        admission.commit(self.root, turn.deadline, delivery=delivery)
                         if admission is not None
                         else None
                     )
-                    if result is not None:
+                    if result:
                         await app.bot.send_message(
                             chat_id=self.queue.owner_id, text=result
                         )
-                    else:
+                    elif result is None:
                         for endpoint, data, args, kwargs in turn.buffered:
                             await app.bot._post(endpoint, data, *args, **kwargs)
             except TimeoutError:
@@ -1049,11 +1171,32 @@ class NativeTelegram:
             )
 
     async def notice(self, uid, status=None):
-        text = (
-            ("EMURU Telegram: " + json.dumps(status, sort_keys=True))
-            if status is not None
-            else self.queue.terminal_notice(self.identity()[0], uid)
-        )
+        if status is None:
+            text = self.queue.terminal_notice(self.identity()[0], uid)
+        elif "stop" in status:
+            text = (
+                "I stopped the active request."
+                if status["stop"] == "interrupted"
+                else "There’s no active request."
+            )
+            if status["gateway_restart_required"]:
+                text += " Restart the gateway before starting more work."
+            if status["effects"].startswith("Repository stop requested"):
+                text += " I’m waiting for repository work to stop."
+        else:
+            counts = status["queue"]
+            if isinstance(counts, dict):
+                readiness = (
+                    "I’m ready."
+                    if "consumer_running" in status["health"]
+                    else "The Telegram worker isn’t ready."
+                )
+                text = (
+                    f"{readiness} {counts.get('queued', 0)} waiting, "
+                    f"{counts.get('started', 0)} active, {counts.get('failed', 0)} failed."
+                )
+            else:
+                text = "The Telegram queue hasn’t started."
         if status is None and self.mutation_target is not None:
             from emuru.projects.supervisor_controls import outcome
             from emuru.vault.mutations import application_outcomes
@@ -1068,11 +1211,13 @@ class NativeTelegram:
                 home, vault, self.queue.owner_id, self.identity()[0], uid
             )
             if outcomes and control_result is None:
-                text = (
-                    "Mutation outcome: "
-                    + json.dumps(outcomes)
-                    + ". Telegram delivery failed or is unknown; no mutation replayed."
-                )
+                states = {item["outcome"] for item in outcomes if item is not None}
+                if states and states <= {"applied", "index_pending"}:
+                    text = "I saved the note. My earlier confirmation may not have reached you."
+                    if "index_pending" in states:
+                        text += " Indexing is still pending."
+                else:
+                    text = "I couldn’t confirm that the note was saved. Check it before trying again."
             if (
                 control_result is None
                 and not outcomes
@@ -1090,7 +1235,7 @@ class NativeTelegram:
                     pass
                 else:
                     if report["outcome"] == "awaiting_confirmation":
-                        text = f"Repository preview for request {uid} is awaiting confirmation. Recover it with /project repository-status {uid}."
+                        text = "The repository preview is waiting for confirmation. Ask me to show it again."
         with self._turn_scope(uid, notice=True):
             await self._app.bot.send_message(chat_id=self.queue.owner_id, text=text)
             if status is None and self.mutation_target is not None and outcomes:
@@ -1123,7 +1268,6 @@ class NativeTelegram:
 
         def text_only():
             admission = self._current.get().repository_admission
-            # Groq can parse the acknowledgment as a tool call while tools are enabled.
             return (
                 admission is not None
                 and admission.provider == "groq"
@@ -1229,8 +1373,6 @@ class NativeTelegram:
         async def staged_poll(bot, *args, **kwargs):
             nonlocal poll_after
             await asyncio.sleep(max(0, poll_after - time.monotonic()))
-            # ponytail: one synchronous FULL SQLite commit per <=100-update poll batch;
-            # move this connection to a dedicated thread only if fsync latency matters.
             self.worker.ensure_accepting()
             try:
                 token = polling_request.set(True)
@@ -1242,7 +1384,7 @@ class NativeTelegram:
                 poll_after = time.monotonic() + policy["reconnect_delay_seconds"]
                 raise
             if self.worker._stopping:
-                return []  # Unstaged updates remain unacknowledged at Telegram.
+                return []
             try:
                 self.worker.stage(
                     bot.id,
@@ -1250,7 +1392,7 @@ class NativeTelegram:
                     bot.username or "",
                     receive=True,
                 )
-            except Exception:  # noqa: BLE001 -- fail closed before native acknowledgement
+            except Exception:  # noqa: BLE001
                 logger.error("EMURU Telegram queue persistence failed; intake stopped")
                 os.kill(os.getpid(), signal.SIGTERM)
                 raise RuntimeError(
@@ -1286,7 +1428,7 @@ class NativeTelegram:
                             "answerCallbackQuery",
                             {"callback_query_id": raw["callback_query"]["id"]},
                         )
-                    except Exception:  # noqa: BLE001 -- acknowledgement failure cannot replay an action
+                    except Exception:  # noqa: BLE001
                         logger.warning("Telegram button acknowledgement failed")
             if self.mutation_target is not None and maintenance:
                 mutations.expire_proposals(*self.mutation_target)
@@ -1297,10 +1439,7 @@ class NativeTelegram:
                 raise TypeError("Non-Telegram update rejected")
             turn = self._current.get()
             if not turn or not turn.open or turn.notice:
-                # Count each fetched update, including filtered input, local status and duplicates.
                 app.adapter._updates_dispatched_total += 1
-                # Polling has already staged this input; only the durable worker can
-                # enter native admission and handlers. Rejections never reach PTB groups.
                 admitted = queue_module.admit_update(
                     json.loads(update.to_json()),
                     owner,
@@ -1321,10 +1460,7 @@ class NativeTelegram:
             )
             if admitted is None:
                 raise RuntimeError("Telegram dispatch admission changed")
-            # Native PTB receipt claims, auth checks, handler groups and context scopes
-            # remain underneath the stricter durable gate, with reference media stripped.
             normalized = Update.de_json(admitted, app.bot)
-            # Pinned native admission increments synchronously; durable execution is not new ingress.
             app.adapter._updates_dispatched_total -= 1
             return await native_update(app, normalized)
 
@@ -1381,7 +1517,6 @@ class NativeTelegram:
                 }
                 event.auto_skill = event.channel_prompt = event.reply_to_text = None
                 if self._revision_context.get() is not None:
-                    # Keep stored draft context outside the bounded, authenticated user envelope.
                     event.text = self._revision_context.get()
                 if adapter._active_sessions:
                     raise RuntimeError("Unexpected active native Telegram turn")
@@ -1419,7 +1554,6 @@ class NativeTelegram:
                 "/start",
             } and isinstance(response, str):
                 response += "\nVault: /apply <proposal-id> writers-paused, /cancel <proposal-id>, /reject (the only pending proposal), /propose-new <request>, /revise <proposal-id> <edits>. Reply to an approval prompt with approve, writers paused or reject. Repeat the original request to present its complete preview again."
-            # The durable worker owns failure notices; native delivery would retry a rejected send.
             return None if turn.failed else response
 
         async def guarded_agent(runner, event, *args, **kwargs):
@@ -1436,9 +1570,6 @@ class NativeTelegram:
                 raise RuntimeError("Native session reset route changed after claim")
             old = runner.session_store._entries.get(key)
             old_id = old.session_id if old else None
-            # Native auth and command access checks run before this handler. The
-            # durable FIFO already waits for active work; retain native reset/cache
-            # cleanup, but skip its callback confirmation on this text-only surface.
             self.queue.mark_tools_started(self.identity()[0], turn.uid)
             try:
                 await native_reset(runner, event)
@@ -1446,7 +1577,6 @@ class NativeTelegram:
                 new = runner.session_store._entries.get(key)
                 if new is None or new.session_id == old_id:
                     raise
-                # Native reset runs optional hooks/banner work after committing the boundary.
                 frame = traceback.extract_tb(error.__traceback__)[-1]
                 logger.warning(
                     "Native reset committed before %s at %s:%d",
@@ -1461,7 +1591,6 @@ class NativeTelegram:
 
         async def no_onboarding(runner, source, history, turn_sidecar_notes):
             turn_for()
-            # This owner-only deployment has no sethome/profile-build workflow.
 
         async def checked_result(runner, *args, **kwargs):
             turn = turn_for()
@@ -1517,8 +1646,6 @@ class NativeTelegram:
             candidates = resume_candidates(runner, *args, **kwargs)
             if candidates is None:
                 return None
-            # Retain native history/recovery, but never synthesize another Telegram
-            # model turn after a crash that could have committed a vault write.
             return [
                 entry
                 for entry in candidates
@@ -1527,7 +1654,6 @@ class NativeTelegram:
             ]
 
         async def guarded_post(bot, endpoint, data=None, *args, **kwargs):
-            # PTB merges api_kwargs before transport. Validate the same effective payload.
             data = (data or {}) | (kwargs.pop("api_kwargs", None) or {})
             if endpoint == "getUpdates" and (
                 not polling_request.get()
@@ -1584,7 +1710,6 @@ class NativeTelegram:
                     and turn.buffering
                     and endpoint in {"sendMessage", "editMessageText"}
                 ):
-                    # Hold native drafts/streaming until the stored-proposal outcome is known.
                     mid = 1_000_000_000 + len(turn.buffered)
                     if endpoint == "editMessageText":
                         index = data.get("message_id", 0) - 1_000_000_000
@@ -1610,12 +1735,9 @@ class NativeTelegram:
                 try:
                     return await post(bot, endpoint, data, *args, **kwargs)
                 except asyncio.CancelledError:
-                    # Typing refresh cancellation does not make reply delivery uncertain.
                     turn.failed |= endpoint != "sendChatAction"
                     raise
-                except Exception:  # noqa: BLE001 -- suppress credential-bearing SDK errors
-                    # Native formatting/thread/network fallbacks may try again. An
-                    # unknown send outcome latches the whole turn against resends.
+                except Exception:  # noqa: BLE001
                     turn.failed |= endpoint != "sendChatAction"
                     raise RuntimeError(
                         "Telegram egress outcome is uncertain; no retry"
@@ -1632,7 +1754,6 @@ class NativeTelegram:
             ):
                 cls = type(adapter)
                 if not cls.__dict__.get("_emuru_adapter_guarded", False):
-                    # The plugin registry loads the same pinned source in its own namespace.
                     if Path(inspect.getfile(cls)).resolve() != (
                         Path(inspect.getfile(Adapter)).resolve()
                     ):
@@ -1671,12 +1792,14 @@ class NativeTelegram:
 
         async def drain():
             updater = getattr(self._app, "updater", None)
-            try:
-                if updater is not None and updater.running:
-                    async with asyncio.timeout(10):
-                        await updater.stop()
-            except Exception:  # noqa: BLE001 -- admission is already closed
-                logger.warning("EMURU polling shutdown did not complete")
+            if updater is not None and updater.running:
+                (result,) = await asyncio.gather(
+                    asyncio.wait_for(updater.stop(), timeout=10), return_exceptions=True
+                )
+                if isinstance(result, asyncio.CancelledError):
+                    raise result
+                if isinstance(result, Exception):
+                    logger.warning("EMURU polling shutdown did not complete")
             await self.worker.stop(grace=self.turn_timeout)
             if self._receipt_task is not None:
                 self._receipt_task.cancel()
@@ -1708,7 +1831,6 @@ class NativeTelegram:
             return native_attach(*args, **kwargs)
 
         async def guarded_start(**kwargs):
-            # CLI imports may reload dotenv; keep native auth narrowed to the owner.
             os.environ["TELEGRAM_ALLOWED_USERS"] = str(self.queue.owner_id)
             os.environ["TELEGRAM_ALLOW_ALL_USERS"] = "false"
             kwargs["config"] = config

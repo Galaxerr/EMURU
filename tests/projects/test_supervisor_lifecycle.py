@@ -324,7 +324,6 @@ def test_wake_checks_actual_release_image_before_clearing(
     )
     monkeypatch.setitem(scope, "verify_release", lambda *_: None)
     monkeypatch.setitem(scope, "record_release", lambda *_: None)
-    # Work may drain between the first observation and the final release check.
     monkeypatch.setattr(
         lifecycle, "wake_inspection", lambda *_: "initial fence retained"
     )
@@ -346,8 +345,18 @@ def test_wake_checks_actual_release_image_before_clearing(
         return SimpleNamespace(returncode=0, stdout=output)
 
     monkeypatch.setattr(module["subprocess"], "run", run)
-    module["wake"]()
-    output = capsys.readouterr().out
+    monkeypatch.setitem(
+        scope,
+        "status",
+        lambda home: {"state": "READY", "services": {"ollama": "running"}},
+    )
+    if image_matches:
+        module["wake"]()
+        output = capsys.readouterr().out
+    else:
+        with pytest.raises(ValueError, match="EMURU degraded") as failure:
+            module["wake"]()
+        output = str(failure.value)
     assert lifecycle.fenced(lifecycle.snapshot(home)) is not image_matches
     assert ("fence retained" in output) is not image_matches
     assert not any("scout.py" in str(call) or "coder.py" in str(call) for call in calls)
@@ -364,7 +373,6 @@ def test_full_ordinary_metadata_retains_sleep_hold_and_cancel_capacity(
     monkeypatch.setattr(supervisor, "METADATA_BYTES", size + supervisor.EMERGENCY_BYTES)
     detail = supervisor.status(home, ROOT, grant["project"], card)
     before = durable(home)
-    # An ordinary receipt cannot consume the reserved restrictive-control space.
     with (
         supervisor._locked(home, write=True),
         pytest.raises(ValueError, match="admission exhausted"),

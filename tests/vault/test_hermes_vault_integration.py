@@ -193,7 +193,6 @@ async def test_stdio_capture_external_rename(tmp_path, first_tool, update_links)
         original = (vault / old_path).read_bytes()
         (vault / old_path).rename(vault / new_path)
         if update_links:
-            # Obsidian can update references when "Automatically update internal links" is on.
             source.write_text("[[00_Inbox/no-testing]]")
 
         arguments = {

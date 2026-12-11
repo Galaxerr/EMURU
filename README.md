@@ -32,13 +32,12 @@ fallback. Permanent-host production certification is a separate milestone.
   receipt. See [scout operation](docs/RUNBOOK.md#read-only-repository-scout-v053).
 - Qualify one separately authorized coding task with a private immutable grant,
   selected-file workspace and authenticated status. See the
-  [coder runbook](docs/RUNBOOK.md#bounded-operator-run-coding).
+  [coder runbook](docs/RUNBOOK.md#native-repository-coding).
   Capture verified, independently reviewed output through the separate flow below.
 - With explicit review authority, require independent review before verified local
   completion. Findings can request changes or block unsafe work. Authorize at most
   one rework on the same card; a second rejection is terminal. Repeated launches
-  inspect existing facts, and uncertain work is never automatically replayed. See
-  [review and rework operation](docs/RUNBOOK.md#disposable-integrated-coding-qualification).
+  inspect existing facts, and uncertain work is never automatically replayed.
 - Inspect enrolled work with `/project status`; use exact-token owner controls to
   hold, continue or cancel. Hold permits an admitted stage to drain; continue
   launches nothing; cancel preserves uncertainty until stop is proven. See
@@ -76,10 +75,6 @@ vault path), and the selected provider key in `.env`. Keep it owner-owned and ou
 of Git. Groq `openai/gpt-oss-120b` is the development candidate default; Ollama
 Cloud, Gemini and OpenAI remain explicitly selectable. A configured local
 candidate does not enable automatic local inference.
-
-The v0.6.0 disposable qualification used six Groq Free-plan requests for one
-synthetic coding task and independent review. Authenticated private Telegram
-capture and exact application passed. See [live qualification](docs/releases/v0.6.1-implementation.md#live-qualification).
 
 For a **new installation**, follow [container deployment](docs/RUNBOOK.md#container-deployment)
 to select the route, initialize private state and install guidance. Existing
@@ -137,7 +132,5 @@ runtime, gateway, lifecycle and rollback without a live Telegram poller.
 - [ARCHITECTURE](docs/ARCHITECTURE.md): repository map, state and safety boundaries.
 - [v0.6.1 release acceptance](docs/releases/v0.6.1-implementation.md#v061-release-acceptance):
   repository lifecycle, guarded intake, and release packaging.
-- [v0.6.0 release acceptance](docs/releases/v0.6.1-implementation.md#v060-acceptance-record): technical
-  and live qualification, owner acceptance and release gates.
-- [Milestone roadmap](docs/plans/EMURU-v0.6.0-implementation-plan.md): M1–M9 design and acceptance criteria.
+- [v0.6.2 implementation plan](docs/plans/EMURU-v0.6.2-implementation-plan.md) covers conversational Telegram approvals and automatic GitHub edit setup.
 - [Deployment backlog](docs/deployment-backlog.md): future permanent-host setup and recovery tooling.

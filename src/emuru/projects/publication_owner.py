@@ -1,12 +1,14 @@
 """Authenticated owner adapter for reviewed repository publication."""
 
+import base64
 import hashlib
-import json
 import os
 import re
 import time
 from pathlib import Path
+from subprocess import SubprocessError
 
+from emuru.projects import repository_setup
 from emuru.projects.coder import coder_authority as authority
 from emuru.projects.coder.coder_journal import (
     NATIVE_ENGINE,
@@ -18,8 +20,13 @@ from emuru.projects.coder.coder_journal import (
 )
 from emuru.projects.coder.coder_scope import candidate
 from emuru.projects.publication_service import call
-from emuru.projects.repository_destination import read_choice
-from emuru.projects.repository_publication import PublicationError, require
+from emuru.projects.repository_destination import baseline_ref, managed_ref, read_choice
+from emuru.projects.repository_publication import (
+    MAX_RECONCILIATION_PACK,
+    ZERO,
+    PublicationError,
+    require,
+)
 from emuru.projects.scout import MAX_FILE_BYTES, digest, git, selected_path
 from emuru.projects.supervisor_lifecycle import require_admission
 from emuru.telegram.queue import confirmed_repository_claim
@@ -100,7 +107,7 @@ def reviewed(home, records, attempt, owner, bot, repository, *, files=False):
         == (report["changed"], report["patch"], report["candidate"]),
         "Reviewed workspace bytes differ from verified evidence.",
     )
-    return binding, {name: after[name] for name in changed}
+    return binding, {name: after[name] for name in changed}, patch
 
 
 def confirmed_request(home, vault, text, owner, bot):
@@ -133,11 +140,169 @@ def confirmed_request(home, vault, text, owner, bot):
     return request
 
 
+def destination(home, records, attempt, owner, bot):
+    grant = reservation(records, attempt)
+    if grant is None:
+        raise PublicationError(
+            "I need a completed reviewed change to prepare publication."
+        )
+    repository = grant["repository"]
+    managed = repository_setup.destination(home, repository, owner, bot)
+    if managed is None:
+        require(
+            repository == os.environ.get("EMURU_PUBLICATION_REPOSITORY"),
+            "GitHub App publication is disabled for this repository.",
+        )
+        return repository, {}
+    policy = authority._active(records, repository)
+    repository_setup.require_managed_policy(managed, policy, owner, bot)
+    return repository, {
+        "created": {"name": managed["name"], "repository_id": managed["repository_id"]}
+    }
+
+
+def check_branch(home, repository, owner, bot, branch):
+    managed = repository_setup.destination(home, repository, owner, bot)
+    target = {"kind": "check-branch", "branch": branch}
+    if managed:
+        target["created"] = {
+            "name": managed["name"],
+            "repository_id": managed["repository_id"],
+        }
+        reconcile_managed_branch(home, repository, managed, target, owner, bot)
+        return
+    else:
+        require(
+            repository == os.environ.get("EMURU_PUBLICATION_REPOSITORY"),
+            "Publication is unavailable for this repository.",
+        )
+    require(
+        call(target) == {"status": "permitted"},
+        "The working branch could not be verified.",
+    )
+
+
+def reconcile_managed_branch(
+    home, repository, managed, target, owner, bot, *, renew_generation=None
+):
+    branch = target["branch"]
+    expected_path = (
+        Path(home)
+        / "emuru-projects/managed-repositories"
+        / str(managed["repository_id"])
+    )
+
+    def selection(records):
+        require_admission(records)
+        policy = authority._active(records, repository)
+        repository_setup.require_managed_policy(
+            managed, policy, owner, bot, expired=renew_generation is not None
+        )
+        require(
+            policy.get("branch", branch) == branch,
+            "The requested branch is outside the approved managed grant.",
+        )
+        if renew_generation is not None:
+            require(
+                policy["generation"] == renew_generation
+                and policy["expires"] <= time.time()
+                and managed["setup"]["branch"] == branch
+                and repository_setup.destination(home, repository, owner, bot)
+                == managed,
+                "The approved repository, branch, or edit grant changed.",
+            )
+        repo = authority.repository_source(home, repository, policy["binding"])
+        choice = read_choice(home, repository)
+        require(
+            repo == expected_path
+            and choice
+            and choice["request"] == managed["approval"],
+            "The managed checkout identity changed.",
+        )
+        ref = baseline_ref(home, repo, repository, branch)
+        return ref, git(
+            repo, "rev-parse", "--verify", f"{ref}^{{commit}}"
+        ).decode().strip()
+
+    try:
+        with transaction(home) as (records, _):
+            ref, baseline = selection(records)
+        result = call(
+            target
+            | {"baseline": baseline, "owner": owner, "bot": bot}
+            | ({"verify_write": True} if renew_generation is not None else {})
+        )
+        if result == {"status": "permitted"}:
+            if renew_generation is not None:
+                with transaction(home) as (records, _):
+                    require(
+                        selection(records) == (ref, baseline),
+                        "The managed checkout changed during reconciliation.",
+                    )
+            return baseline
+        commit, payload = result.get("commit"), result.get("pack")
+        require(
+            result.get("status") == "permitted"
+            and isinstance(commit, str)
+            and re.fullmatch(r"[a-f0-9]{40}", commit)
+            and isinstance(payload, str)
+            and len(payload) <= 4 * ((MAX_RECONCILIATION_PACK + 2) // 3),
+            "The managed repository update is invalid.",
+        )
+        pack = base64.b64decode(payload, validate=True)
+        with transaction(home, write=True) as (records, _):
+            require(
+                selection(records) == (ref, baseline),
+                "The managed checkout changed during reconciliation.",
+            )
+            git(
+                expected_path,
+                "index-pack",
+                "--stdin",
+                "--strict",
+                f"--max-input-size={MAX_RECONCILIATION_PACK}",
+                data=pack,
+            )
+            require(
+                git(expected_path, "rev-list", "--parents", "-n1", commit)
+                .decode()
+                .split()
+                == [commit, baseline],
+                "The verified commit does not directly extend the managed baseline.",
+            )
+            git(
+                expected_path,
+                "update-ref",
+                "--no-deref",
+                managed_ref(branch),
+                commit,
+                ZERO if ref == "HEAD" else baseline,
+            )
+        return commit
+    except SubprocessError as error:
+        raise PublicationError(
+            "The managed checkout could not be reconciled."
+        ) from error
+
+
+def require_managed_branch(records, attempt, branch, target):
+    if target:
+        require(
+            any(
+                row["kind"] == "repository-intent"
+                and row["attempt"] == attempt
+                and row.get("branch") == branch
+                for row in records
+            ),
+            "Publication must use the branch selected for the managed edit.",
+        )
+
+
 def prepare_push(home, attempt, branch, owner, bot, request):
-    repository = os.environ.get("EMURU_PUBLICATION_REPOSITORY")
-    require(repository, "GitHub App publication is disabled.")
     with transaction(home) as (records, _):
-        binding, changes = reviewed(
+        repository, target = destination(home, records, attempt, owner, bot)
+        require_managed_branch(records, attempt, branch, target)
+        binding, changes, patch = reviewed(
             home, records, attempt, owner, bot, repository, files=True
         )
     return call(
@@ -148,18 +313,25 @@ def prepare_push(home, attempt, branch, owner, bot, request):
             "changes": changes,
             "request": request,
         }
-    )
+        | target
+    ) | {"patch": patch}
 
 
 def approve_push(home, identifier, owner, bot, request, guard):
-    repository = os.environ.get("EMURU_PUBLICATION_REPOSITORY")
-    require(repository, "GitHub App publication is disabled.")
     preview = call(
         {"kind": "lookup", "identifier": identifier, "owner": owner, "bot": bot}
     )
-    # Hold the supervisor read lock through the irreversible boundary.
     with transaction(home) as (records, _):
-        binding, changes = reviewed(
+        repository, target = destination(home, records, preview["attempt"], owner, bot)
+        if target:
+            require(
+                preview["repository_id"] == target["created"]["repository_id"],
+                "The approved repository identity changed.",
+            )
+            require_managed_branch(
+                records, preview["attempt"], preview["branch"], target
+            )
+        binding, changes, _ = reviewed(
             home, records, preview["attempt"], owner, bot, repository, files=True
         )
         require(
@@ -179,16 +351,32 @@ def approve_push(home, identifier, owner, bot, request, guard):
         )
 
 
+def revision_plan(home, attempt, owner, bot):
+    with transaction(home) as (records, _):
+        repository, _ = destination(home, records, attempt, owner, bot)
+        reviewed(home, records, attempt, owner, bot, repository)
+        grant = reservation(records, attempt)
+        original = next(
+            record
+            for record in records
+            if record["kind"] == "repository-intent" and record["attempt"] == attempt
+        )
+        return (
+            {"repository": repository, "scope": grant["scope"]},
+            grant["policy"],
+            original["native_session"],
+            grant["intent"]["goal"],
+        )
+
+
 def command(home, vault, text, owner, bot):
-    repository = os.environ.get("EMURU_PUBLICATION_REPOSITORY")
-    require(repository, "GitHub App publication is disabled.")
     request = confirmed_request(home, vault, text, owner, bot)
     first, _, rest = text.partition("\n")
     fields = first.split()
     action = fields[1]
     lookup = {"owner": owner, "bot": bot}
     if action == "publish-status" and len(fields) == 3 and not rest:
-        return render(call({"kind": "status", "identifier": fields[2]} | lookup))
+        return call({"kind": "status", "identifier": fields[2]} | lookup)
     if action == "publish-approve" and len(fields) == 4 and not rest:
         require(
             fields[3] == "ci-disabled",
@@ -201,9 +389,7 @@ def command(home, vault, text, owner, bot):
                 "Publication approval is no longer active.",
             )
 
-        return render(
-            approve_push(home, fields[2], owner, bot, request, still_confirmed)
-        )
+        return approve_push(home, fields[2], owner, bot, request, still_confirmed)
     if action == "publish-push" and len(fields) == 4 and not rest:
         return prepare_push(home, fields[2], fields[3], owner, bot, request)
     raise PublicationError(
@@ -211,38 +397,21 @@ def command(home, vault, text, owner, bot):
     )
 
 
-def render(result):
-    details = {
-        key: result[key]
-        for key in (
-            "status",
-            "operation",
-            "repository",
-            "repository_id",
-            "actor",
-            "branch",
-            "commit",
-            "evidence",
-        )
-    }
-    if result["operation"] == "push":
-        details["expected"] = result["expected"]
-        if "default" in result:
-            details["default"] = result["default"]
-    else:
-        details.update({key: result[key] for key in ("base", "title", "body")})
-    if result["receipt"]:
-        details["receipt"] = result["receipt"]
-    for key in ("base_commit", "http", "recovery_of", "recovery_claim"):
-        if result.get(key) is not None:
-            details[key] = result[key]
-    details["id"] = result["id"]
-    message = json.dumps(details, ensure_ascii=False, indent=2)
-    if result["status"] == "preview" and result["operation"] == "push":
-        message += (
-            f"\nAfter verifying privileged CI is disabled, send within five minutes:\n"
-            f"/project publish-approve {result['id']} ci-disabled"
-        )
-    elif result["status"] == "uncertain" and result["operation"] == "push":
-        message += f"\nRemote result unconfirmed. Check /project publish-status {result['id']}."
-    return message
+def render(result, *, confirmation=True):
+    target = f"{result['repository']} on {result['branch']}"
+    if result["status"] == "published":
+        receipt = result.get("receipt") or {}
+        commit = receipt.get("commit", "")
+        repository = result["repository"]
+        if (
+            commit == result.get("commit")
+            and re.fullmatch(r"[a-f0-9]{40}", commit)
+            and re.fullmatch(r"[\w.-]+/[\w.-]+", repository, re.ASCII)
+        ):
+            url = f"https://github.com/{repository}/commit/{commit}"
+            if confirmation:
+                return f"I applied the accepted diff to the repository, boss! You can check out the changes here: {url}"
+            return f"The changes are published to {target}. {url}"
+    if result["status"] == "preview":
+        return f"The proposal for {target} is waiting for approval."
+    return f"I couldn’t confirm publication to {target}. I’ll pause further writes while the result is uncertain."

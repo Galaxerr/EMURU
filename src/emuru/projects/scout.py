@@ -112,8 +112,7 @@ def load_policy(path, task):
     return policy
 
 
-def git(repo, *arguments):
-    # Ignore ambient Git configuration, replacements, credentials and exec overrides.
+def git(repo, *arguments, data=None):
     result = subprocess.run(
         [
             "git",
@@ -133,18 +132,19 @@ def git(repo, *arguments):
             "GIT_TERMINAL_PROMPT": "0",
         },
         capture_output=True,
+        input=data,
         check=True,
         timeout=10,
     )
     return result.stdout
 
 
-def snapshot(policy, destination):
+def snapshot(policy, destination, *, baseline_ref="HEAD"):
     """Export only approved regular blobs; never copy .git or working-tree files."""
     repo = Path(policy["path"])
     baseline = policy["baseline"]
-    if git(repo, "rev-parse", "--verify", "HEAD").decode().strip() != baseline:
-        raise ValueError("Scout baseline differs from repository HEAD.")
+    if git(repo, "rev-parse", "--verify", baseline_ref).decode().strip() != baseline:
+        raise ValueError(f"Scout baseline differs from repository {baseline_ref}.")
     total = 0
     for index, name in enumerate(policy["files"]):
         row = git(repo, "ls-tree", "-z", "--full-tree", baseline, "--", name)
@@ -159,7 +159,6 @@ def snapshot(policy, destination):
         if len(data) != size or b"\0" in data:
             raise ValueError("Scout accepts bounded text blobs only.")
         data.decode("utf-8")
-        # Numbered blobs prevent selected names from becoming worker filesystem paths.
         target = destination / str(index)
         target.write_bytes(data)
         target.chmod(0o400)
@@ -222,7 +221,6 @@ def _stopped(signum, frame):
 def limit_runtime(seconds, *, deadline_ns=None):
     if type(seconds) is not int or not 1 <= seconds <= 120:
         raise ValueError("Invalid scout time budget.")
-    # Container PID 1 ignores default dispositions; explicit handlers enforce deadlines.
     signal.signal(signal.SIGTERM, _stopped)
     signal.signal(signal.SIGALRM, _stopped)
     remaining = (

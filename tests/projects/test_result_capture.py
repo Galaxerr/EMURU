@@ -175,7 +175,6 @@ def test_atomic_capture_rollback_and_concurrent_reuse(proposal_scope, monkeypatc
             "SELECT generation,state FROM project_result_captures ORDER BY generation"
         ).fetchall() == [(1, "closed"), (2, "active")]
     assert (vault / path).read_text() == before
-    # A newer formatter must be retained, never silently interpreted or migrated.
     with m.journal(home) as db:
         db.execute("UPDATE project_result_captures SET formatter_version=2")
         db.commit()
