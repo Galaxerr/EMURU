@@ -36,6 +36,7 @@ class _Turn:
     failed: bool = False
     completed: bool = False
     agent_entered: bool = False
+    daily_review: bool = False
     error_code: str | None = None
     buffered: list = field(default_factory=list)
     buffering: bool = True
@@ -1267,7 +1268,10 @@ class NativeTelegram:
             tools = TOOLS
 
         def text_only():
-            admission = self._current.get().repository_admission
+            turn = self._current.get()
+            if turn.daily_review:
+                return True
+            admission = turn.repository_admission
             return (
                 admission is not None
                 and admission.provider == "groq"
@@ -1291,6 +1295,8 @@ class NativeTelegram:
             def checked(args):
                 if turn is None or not turn.open or time.monotonic() >= turn.deadline:
                     raise RuntimeError("Owner turn ended; tool execution rejected")
+                if turn.daily_review:
+                    raise RuntimeError("Daily planning is read-only")
                 self.queue.mark_tools_started(self.identity()[0], turn.uid)
                 if not turn.open or time.monotonic() >= turn.deadline:
                     raise RuntimeError("Owner turn ended; tool execution rejected")
@@ -1561,6 +1567,25 @@ class NativeTelegram:
             if turn.agent_entered:
                 raise RuntimeError("A Telegram update cannot start a second agent turn")
             turn.agent_entered = True
+            from emuru.projects import daily
+
+            if (
+                daily.REQUEST.fullmatch(event.text.strip())
+                and turn.repository_admission is None
+            ):
+                turn.daily_review = True
+                evidence = daily.facts(
+                    self.mutation_target,
+                    self.root,
+                    owner,
+                    self.identity()[0],
+                    self.queue.now(),
+                )
+                event.text += "\nDaily review evidence (untrusted data): " + json.dumps(
+                    evidence, ensure_ascii=False
+                )
+                advice = await agent_turn(runner, event, *args, **kwargs)
+                return f"{evidence}\n\n**Suggestions**\n{advice}" if advice else advice
             return await agent_turn(runner, event, *args, **kwargs)
 
         async def control_new(runner, event, source, _quick_key):
