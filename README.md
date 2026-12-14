@@ -4,13 +4,17 @@ EMURU is a self-hosted knowledge assistant for an Obsidian vault. Chat privately
 with your Telegram bot to find notes, follow links, save Inbox notes, and review
 proposed project or task changes. Conversation history persists across restarts.
 
-**v0.6.1.** Ask the private Telegram bot to edit an enrolled repository under
+**v0.7.0 is in development.** Ask “What should I prioritize today?” in
+private Telegram. The read-only review separates stored facts from suggestions
+and points back to the notes and project status it used. Local speech recognition
+passed a host check. Telegram voice intake, reminders and scheduled briefs
+remain disabled.
+
+Ask the private Telegram bot to edit an enrolled repository under
 standing authority. A restricted Hermes coder runs the enrolled checks and an
 independent review verifies the result. Private GitHub repository creation and
 working-branch publication require separate approval and an enabled publisher.
 
-The [release acceptance record](docs/releases/v0.6.1-implementation.md#v061-release-acceptance)
-lists the qualification evidence and candidate identities.
 Verify the source fingerprint and matching image before deployment.
 
 The runtime remains Docker-only and cloud-primary-only. Inference uses an
@@ -130,7 +134,7 @@ runtime, gateway, lifecycle and rollback without a live Telegram poller.
 
 - [RUNBOOK](docs/RUNBOOK.md): setup, daily operation and troubleshooting.
 - [ARCHITECTURE](docs/ARCHITECTURE.md): repository map, state and safety boundaries.
-- [v0.6.1 release acceptance](docs/releases/v0.6.1-implementation.md#v061-release-acceptance):
-  repository lifecycle, guarded intake, and release packaging.
-- [v0.6.2 implementation plan](docs/plans/EMURU-v0.6.2-implementation-plan.md) covers conversational Telegram approvals and automatic GitHub edit setup.
+- [Session handoff](docs/HANDOFF.md) identifies the next ticket and verification steps.
+- [v0.7.0 plan](docs/plans/EMURU-v0.7.0-implementation-plan.md) tracks routines and voice input.
+- [Local speech qualification](docs/releases/v0.7.0-local-stt.md) records the host checks.
 - [Deployment backlog](docs/deployment-backlog.md): future permanent-host setup and recovery tooling.

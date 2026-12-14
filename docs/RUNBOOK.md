@@ -5,10 +5,19 @@ runtime; host scripts are operator tools. For capabilities and credentials, star
 with [README](../README.md). Permanent-host certification is tracked separately in
 [the deployment backlog](deployment-backlog.md).
 
-Current release candidate is **v0.6.1**. Repository execution and publication
-are opt-in. See the [release acceptance record](releases/v0.6.1-implementation.md#v061-release-acceptance)
-for qualified identities and deployment prerequisites. Verify the matching
-source and image before deploying this checkout.
+**v0.7.0 is in development.** Repository execution and publication remain
+opt-in. Verify the matching source and image before deploying this checkout.
+
+## Review the day
+
+Send “What should I prioritize today?” as private Telegram text. Check the
+references under **Stored facts** before acting on **Suggestions**. An
+unavailable source leaves a gap in the review. Retry after restoring access.
+The review does not change task state or schedule a message.
+
+[Host qualification](releases/v0.7.0-local-stt.md) covered local transcription
+in a disposable profile. Continue using text. Voice intake, one-shot reminders
+and scheduled briefs are pending in the [plan](plans/EMURU-v0.7.0-implementation-plan.md).
 
 ## GitHub App identity qualification
 
@@ -219,9 +228,7 @@ histories, vault bindings and deployment metadata. If state already exists, use
    Add `--provider gemini` or `--provider openai-api` for another primary provider.
    Groq is the picker's development candidate default. Use
    `--provider groq --primary openai/gpt-oss-120b`; use `--provider ollama`
-   explicitly for the previous cloud route. See the bounded qualification and
-   remaining limits in [release acceptance](releases/v0.6.1-implementation.md#v060-acceptance-record).
-   Keep the
+   explicitly for the previous cloud route. Keep the
    key exclusively in the owner-owned mode-0600 workspace `.env`. Groq launch
    uses a temporary mode-0600 secret on verified `/dev/shm` tmpfs, mounted only
    into LiteLLM and removed afterward; it never copies the key into deployment
@@ -700,9 +707,7 @@ uv run --frozen python scripts/hermes/container-check.py
 It requires Docker, pinned infrastructure images and a built acceptance image
 (`emuru:latest` or `EMURU_TEST_IMAGE`); see [CI](../.github/workflows/ci.yml) for preparation.
 It owns the native suite and wake/update/rollback drill; do not also run `wake-check.py`
-in the same pass. Live provider checks are opt-in. See the
-[release acceptance record](releases/v0.6.1-implementation.md#v060-acceptance-record) for qualification and
-candidate identities.
+in the same pass. Live provider checks are opt-in.
 MCP integration tests need local socket IPC; sandbox `EPERM` requires a permitted
 rerun, not increased timeouts or skipped tests.
 

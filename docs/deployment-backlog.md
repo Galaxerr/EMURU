@@ -1,8 +1,8 @@
 # Permanent-host deployment backlog
 
-Updated for v0.6.0 / M9. Technical qualification and owner acceptance
-are recorded in the [release acceptance record](releases/v0.6.1-implementation.md#v060-acceptance-record).
-Permanent-host certification remains a separate milestone.
+Permanent-host certification remains separate from [v0.7.0 development](plans/EMURU-v0.7.0-implementation-plan.md).
+The [speech check](releases/v0.7.0-local-stt.md) used a disposable host profile.
+Deployment still requires verification of the deployed image and its runtime.
 The temporary laptop does not require production certification. These
 items are out of scope for development acceptance, not failed tests or waived
 security mechanisms. No infrastructure or additional rollback image is requested

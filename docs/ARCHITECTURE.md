@@ -4,9 +4,14 @@ EMURU runs a pinned Hermes agent in Docker, exposes constrained vault tools over
 stdio MCP, and accepts owner-private Telegram text. Markdown is durable knowledge;
 native sessions are conversation history. Neither trains model weights.
 
-Current milestone is **v0.6.0 / M9**. The
-[release acceptance record](releases/v0.6.1-implementation.md#v060-acceptance-record) lists the technical
-and live results, the owner's acceptance, and the qualified source and image.
+The [v0.7.0 work](plans/EMURU-v0.7.0-implementation-plan.md) adds on-demand
+planning to the existing text path. [Daily review](../src/emuru/projects/daily.py)
+reads current vault evidence and project status. The assistant cites stored
+facts separately from suggested priorities. A review does not modify notes.
+
+[Local transcription](releases/v0.7.0-local-stt.md) passed in an isolated
+Hermes profile. The production adapter still excludes voice input. General
+agent access to STT and cron remains disabled.
 
 ```text
 Telegram owner → native adapter → durable queue/worker → Hermes
@@ -49,8 +54,7 @@ when their Docker client dies. No model capability is qualified by this mileston
 
 The inherited M4 coding path is qualified on disposable data. Native Hermes
 inference exposes exactly `coder_read`, `coder_write` and `coder_check`. A separate
-trusted host dispatcher controls disposable offline check containers. Approval does not establish runtime security or compatibility. The
-[release acceptance record](releases/v0.6.1-implementation.md#acceptance-criteria) records actual evidence.
+trusted host dispatcher controls disposable offline check containers. Approval does not establish runtime security or compatibility.
 
 The controller exports approved committed UTF-8 files under their original paths.
 The task workspace has no Git metadata, branch, commit or task HEAD. Mediated
@@ -270,6 +274,5 @@ README-only edits change image provenance even when runtime code is unchanged.
 Re-verify the image/source pair for a future build or deployment; do not relabel an
 old image. Keep private runtime state, histories, credentials and real notes out of Git.
 
-The [v0.6.0 acceptance record](releases/v0.6.1-implementation.md#v060-acceptance-record) records the release gates.
 Permanent-host setup, encrypted backup/restore, migration, operational recovery,
 cutover and reboot evidence belong to the [deployment backlog](deployment-backlog.md).
