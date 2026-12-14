@@ -18,7 +18,8 @@ def test_daily_review_and_advice(boundary, tmp_path, monkeypatch):
     policy = home / "mutation-policy.json"
     policy.write_text('{"enabled":false,"roots":["10_Projects"]}')
     policy.chmod(0o600)
-    vault = shutil.copytree(Path("tests/fixtures/hermes-vault"), tmp_path / "vault")
+    fixture = Path(__file__).resolve().parents[1] / "fixtures/hermes-vault"
+    vault = shutil.copytree(fixture, tmp_path / "vault")
     b.execution.mutation_target = home, vault
     path = vault / "10_Projects/Daily-briefing.md"
     path.write_text(

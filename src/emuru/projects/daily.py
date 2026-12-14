@@ -7,7 +7,6 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from emuru.projects import board
-from emuru.vault import indexer
 
 REQUEST = re.compile(
     r"(?:please )?(?:plan my day|brief me for today|advice for today|"
@@ -29,10 +28,12 @@ def facts(target, root, owner, bot, timestamp):
     if not target:
         return missing
     try:
+        from emuru.vault import indexer
+
         home, vault = target
         notes, failed = indexer._parse_snapshot(vault, indexer._snapshot(vault))
         unavailable.extend(failed)
-    except (OSError, ValueError):
+    except (ImportError, OSError, ValueError):
         return missing
 
     items = {}
