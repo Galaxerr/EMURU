@@ -2840,3 +2840,55 @@ def test_reviewed_working_branch_preview_and_exact_owner_approval(
         assert [data.get("text") for _, data in b.network].count(success) == 1
 
     asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def voice(uid=1):
+    payload = raw(uid)
+    del payload["message"]["text"]
+    payload["message"]["voice"] = {"file_id": "clip"}
+    return payload
+
+
+@pytest.mark.parametrize(
+    "speech",
+    ["hello", None, " ", "x" * 8001, "/stop", "I accept"],
+    ids=["read", "failure", "silent", "long", "control", "approval"],
+)
+def test_voice_worker(boundary, speech):
+    b = boundary
+
+    async def transcribe(file_id):
+        await b.bot._post("getFile", {"file_id": file_id})
+        return speech
+
+    b.execution._transcribe = transcribe
+
+    async def check():
+        payload = voice()
+        for key in (
+            "audio",
+            "document",
+            "text",
+            "forward_origin",
+            "caption",
+            "reply_to_message",
+        ):
+            assert b.queue.stage(
+                7, [{**payload, "message": {**payload["message"], key: "extra"}}]
+            ) == [None]
+        b.bot.batch = [NS(to_json=lambda: json.dumps(payload))] * 2
+        await b.bot.get_updates()
+        assert not b.network
+        b.queue.recover(receive=True)
+        assert await b.bridge.once()
+        assert b.queue.status() == {"completed": 1}
+        assert b.effects == (["hello"] if speech == "hello" else [])
+        assert [d for e, d in b.network if e == "getFile"] == [{"file_id": "clip"}]
+        if not b.effects:
+            assert "type" in b.network[-1][1]["text"]
+        await b.bot.get_updates()
+        assert not await b.bridge.once()
+        with pytest.raises(RuntimeError):
+            await b.bot._post("getFile", {"file_id": "clip"})
+
+    asyncio.run(check())

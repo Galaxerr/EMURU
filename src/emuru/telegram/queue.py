@@ -362,7 +362,7 @@ def load_telegram_settings(path: Path) -> dict:
     fixed = {
         "transport": "polling",
         "private_chat_only": True,
-        "text_only": True,
+        "private_voice": True,
         "max_active_turns": 1,
         "allowed_commands": [
             "start",
@@ -403,7 +403,7 @@ class QueueFull(RuntimeError):
 
 
 def admit_update(update, owner_id, settings, now, bot_username="", bot_id=None):
-    """Normalize owner text or proposal buttons before any Hermes handler."""
+    """Normalize owner text, voice or proposal buttons before any Hermes handler."""
     if type(owner_id) is not int or owner_id <= 0:
         raise ValueError("A single positive owner ID is required")
     if type(update) is not dict or type(update.get("update_id")) is not int:
@@ -477,10 +477,7 @@ def admit_update(update, owner_id, settings, now, bot_username="", bot_id=None):
         return None
     text, date, mid = msg.get("text"), msg.get("date"), msg.get("message_id")
     if (
-        type(text) is not str
-        or not text.strip()
-        or len(text) > settings["max_input_chars"]
-        or type(mid) is not int
+        type(mid) is not int
         or mid <= 0
         or type(date) is not int
         or not -300 <= now - date <= settings["max_message_age_seconds"]
@@ -493,6 +490,31 @@ def admit_update(update, owner_id, settings, now, bot_username="", bot_id=None):
         "supergroup_chat_created",
     }
     if any(msg.get(flag, False) is not False for flag in service_flags):
+        return None
+    if "voice" in msg:
+        voice = msg["voice"]
+        file_id = voice.get("file_id") if isinstance(voice, dict) else None
+        if (
+            not settings["private_voice"]
+            or type(bot_id) is not int
+            or bot_id <= 0
+            or set(msg)
+            - service_flags
+            - {"message_id", "date", "chat", "from", "voice", "has_protected_content"}
+            or not isinstance(file_id, str)
+            or not re.fullmatch(r"[a-zA-Z0-9_-]{1,512}", file_id)
+        ):
+            return None
+        # Reserved queue encoding. /voice is never an admitted text command.
+        return {
+            "update_id": update["update_id"],
+            "message": {**msg, "text": "/voice " + file_id},
+        }
+    if (
+        type(text) is not str
+        or not text.strip()
+        or len(text) > settings["max_input_chars"]
+    ):
         return None
     permitted = {
         "message_id",
@@ -638,8 +660,11 @@ def as_update(row):
             "date": row["message_date"],
             "chat": {"id": row["chat_id"], "type": "private"},
             "from": {"id": row["user_id"], "is_bot": False, "first_name": "Owner"},
-            "text": text,
-            "entities": entities,
+            **(
+                {"voice": {"file_id": text[7:]}}
+                if text.startswith("/voice ")
+                else {"text": text, "entities": entities}
+            ),
         },
     }
 

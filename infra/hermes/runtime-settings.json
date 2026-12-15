@@ -1,4 +1,5 @@
 {
+  "stt.provider": "local",
   "agent.max_turns": 12,
   "agent.api_max_retries": 0,
   "agent.auto_recovery_cycles": 0,

@@ -10,6 +10,7 @@ import os
 import re
 import signal
 import subprocess
+import tempfile
 import time
 import traceback
 from contextlib import contextmanager
@@ -37,6 +38,8 @@ class _Turn:
     completed: bool = False
     agent_entered: bool = False
     daily_review: bool = False
+    voice_file: str | None = None
+    voice: bool = False
     error_code: str | None = None
     buffered: list = field(default_factory=list)
     buffering: bool = True
@@ -267,6 +270,10 @@ class NativeTelegram:
 
     def route(self, payload):
         app = self._app
+        if "voice" in payload["message"]:
+            message = payload["message"].copy()
+            del message["voice"]
+            payload = {**payload, "message": {**message, "text": "Voice note"}}
         update = self._update.de_json(payload, app.bot)
         kind = (
             self._message_type.COMMAND
@@ -517,10 +524,53 @@ class NativeTelegram:
             if await present(self, row, prompt, patch=patch) is not None:
                 mutations.record_preview(home, identity, digest, complete=True)
 
+    async def _transcribe(self, file_id):
+        from tools import transcription_tools as stt
+
+        config = stt._load_stt_config()
+        if config.get("provider") != "local" or stt._get_provider(config) != "local":
+            return None
+        clip = await self._app.bot.get_file(file_id)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "voice.ogg"
+            await clip.download_to_drive(custom_path=path)
+            text, _ = await self._runner._transcribe_one_clip(
+                str(path),
+                lambda path, *_: stt.transcribe_audio_local_fallback(path),
+                lambda _: {"success": False},
+            )
+            return text
+
     async def execute(self, payload, session_key):
         self._active_task = asyncio.current_task()
         try:
             async with asyncio.timeout(self.turn_timeout):
+                message = payload["message"]
+                if "voice" in message:
+                    from emuru.telegram.repository_conversation import decision
+
+                    with self._turn_scope(
+                        payload["update_id"], session_key, notice=True
+                    ) as turn:
+                        turn.voice_file = message.pop("voice")["file_id"]
+                        try:
+                            text = await self._transcribe(turn.voice_file)
+                        except Exception:  # noqa: BLE001
+                            text = None
+                        if (
+                            not text
+                            or not text.strip()
+                            or len(text) > self.queue.settings["max_input_chars"]
+                            or text.lstrip().startswith("/")
+                            or decision(text)[0]
+                        ):
+                            await self._app.bot.send_message(
+                                chat_id=self.queue.owner_id,
+                                text="Please type your request or retry the voice note.",
+                            )
+                            return TurnResult(True)
+                        message.update(text=text, entities=[])
+                    return await self._execute_native(payload, session_key, voice=True)
                 return await self._execute(payload, session_key)
         except TimeoutError:
             return TurnResult(False, "turn_timeout", interrupted=True)
@@ -1067,9 +1117,12 @@ class NativeTelegram:
                 db.execute("DELETE FROM active_request WHERE request_id=?", (identity,))
                 db.commit()
 
-    async def _execute_native(self, payload, session_key, *, admission=None):
+    async def _execute_native(
+        self, payload, session_key, *, admission=None, voice=False
+    ):
         app, adapter = self._app, self._app.adapter
         with self._turn_scope(payload["update_id"], session_key) as turn:
+            turn.voice = voice
             turn.repository_admission = admission
             try:
                 self._receipts._load_receipts(adapter, app.bot.id)
@@ -1085,7 +1138,7 @@ class NativeTelegram:
                         "Native Telegram handler did not complete a turn"
                     )
                 previews = []
-                if self.mutation_target is not None:
+                if self.mutation_target is not None and not voice:
                     from emuru.vault import mutations
 
                     home, vault = self.mutation_target
@@ -1269,7 +1322,7 @@ class NativeTelegram:
 
         def text_only():
             turn = self._current.get()
-            if turn.daily_review:
+            if turn.daily_review or turn.voice:
                 return True
             admission = turn.repository_admission
             return (
@@ -1295,7 +1348,7 @@ class NativeTelegram:
             def checked(args):
                 if turn is None or not turn.open or time.monotonic() >= turn.deadline:
                     raise RuntimeError("Owner turn ended; tool execution rejected")
-                if turn.daily_review:
+                if turn.daily_review or turn.voice:
                     raise RuntimeError("Daily planning is read-only")
                 self.queue.mark_tools_started(self.identity()[0], turn.uid)
                 if not turn.open or time.monotonic() >= turn.deadline:
@@ -1709,6 +1762,19 @@ class NativeTelegram:
                     if (cmd.get("command") if isinstance(cmd, dict) else cmd.command)
                     in policy["allowed_commands"]
                 ]
+            if endpoint == "getFile":
+                turn = self._current.get()
+                if (
+                    turn
+                    and turn.open
+                    and turn.voice_file
+                    and bot is self._app.bot
+                    and time.monotonic() < turn.deadline
+                    and data == {"file_id": turn.voice_file}
+                ):
+                    turn.voice_file = None
+                    return await post(bot, endpoint, data, *args, **kwargs)
+                raise RuntimeError("Unclaimed voice file")
             if endpoint not in safe_global:
                 turn = self._current.get()
                 if (

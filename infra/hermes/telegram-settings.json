@@ -1,7 +1,7 @@
 {
   "transport": "polling",
   "private_chat_only": true,
-  "text_only": true,
+  "private_voice": true,
   "max_message_age_seconds": 86400,
   "max_input_chars": 8000,
   "max_pending_updates": 1000,
