@@ -13,8 +13,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from emuru.vault.mutations import (
     directory as open_directory,
 )
@@ -24,6 +22,11 @@ from emuru.vault.mutations import (
     regular,
     writer_lock,
 )
+
+try:
+    import yaml
+except ModuleNotFoundError:
+    import hermes_yaml as yaml
 
 INDEXABLE_ROOTS = (
     "00_Inbox",

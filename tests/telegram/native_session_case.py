@@ -556,7 +556,7 @@ async def check_notices(run, adapter, execution, sent, verify_routines, sample):
             (vault / "00_Inbox").mkdir(parents=True)
             execution.mutation_target = home, vault
             note = vault / "00_Inbox/Day.md"
-            note.write_text("- [ ] Old task")
+            note.write_text("---\ntags: [daily]\n---\n- [ ] Old task")
             assert "Old task" in daily.facts(
                 execution.mutation_target, execution.root, 42, 7, now.timestamp()
             )
