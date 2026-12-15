@@ -2,8 +2,8 @@
 
 **In progress.** Ticket 01 added read-only planning with [offline coverage](../../tests/telegram/test_daily_planning.py).
 Ticket 02 passed [native host qualification](../releases/v0.7.0-local-stt.md).
-Voice admission, voice project requests, cron recovery, delivery, reminders,
-scheduled briefs and release acceptance remain open. See the [handoff](../HANDOFF.md).
+Tickets 03 and 04 added private voice intake and typed approval for project proposals.
+Ticket 05 blocks unattended delivery, reminders and scheduled briefs. See the [recovery findings](#recovery-findings).
 
 ## Destination
 
@@ -53,6 +53,21 @@ An occurrence belongs to the Rome calendar date of its original due instant. Rec
 First test whether supported job operations can recover an eligible reminder before Hermes retires it. Evaluate `list_jobs` and `trigger_job` before the first due scan using the existing gateway launch path. Preserve original due time and exclude cancelled, paused, claimed, completed and uncertain runs. A manual trigger changes `next_run_at` and lacks a scheduled occurrence key. Prove deduplication, including a crash during recovery. Check resume without process restart as well.
 
 Use an isolated Hermes profile, controlled clock and fake delivery. Exercise the table for both job types, both Rome daylight-saving transitions, cancellation and pending delivery across midnight. If no supported path passes, block unattended rollout and report the exact unsupported case. Do not patch Hermes internals, edit its store directly or add a scheduler.
+
+### Recovery findings
+
+**Ticket 05 blocked, 2026-12-15.** Disposable profiles at the pinned revision used a controlled clock, persisted native jobs and fake delivery. `HERMES_TIMEZONE=Europe/Rome` took precedence over profile UTC. The probe ran 20 cases, combining process restart and in-process resume with both 2027 Rome clock changes (March 28 and October 31) and five scan times. The probe exited 0 because it reproduced the failures below.
+
+| Rome scan | Native result |
+| --- | --- |
+| 09:59 | Today's reminder waited. The brief selected the slot from two days earlier. |
+| 10:00 | The reminder was due. The brief still selected the old slot. |
+| 16:00 and 23:59 | The scan retired today's unclaimed 10:00 reminder. The brief selected the old slot. |
+| 00:01 | Yesterday's 23:59 reminder was due. A queued prior-day brief reached fake delivery once. |
+
+To reproduce, create a one-shot and `0 10 * * *` two days before each scan. Compare `list_jobs()` before the first `get_due_jobs()` with the returned dispatch snapshots and remaining jobs. Paused and cancelled controls stayed out of dispatch. A second scan excluded claimed reminders. Calling `trigger_job` on a second eligible reminder before scanning replaced its due time with the trigger time and left `_scheduled_instant` empty. A separate process-exit probe after trigger and again during delivery preserved that missing identity in the execution record. Two restarts reported the abandoned send as unknown without replay.
+
+The gateway supplies a drain check to the in-process ticker. The first due scan after resume can retire the reminder before any launch-time recovery runs. No supported pre-scan recovery was established. Keep 06–08 blocked until native recovery preserves eligible dates and occurrence identity on resume and restart.
 
 ## Enable owner delivery
 
