@@ -1,4 +1,4 @@
-2026-12-15 14:02 UTC
+2026-12-15 14:18 UTC
 
 # EMURU session handoff
 
@@ -21,13 +21,25 @@ is missing, recover the original ticket before implementing it.
 | 04 · Voice project proposals | `1ea712c`, [runtime tests](../tests/telegram/test_telegram_runtime.py) |
 | 05 · Cron recovery passed offline | [controlled results](plans/EMURU-v0.7.0-implementation-plan.md#recovery-findings) |
 | 06 · Guarded owner delivery passed offline | [Native one-shots](../tests/telegram/native_session_case.py), `scripts/hermes/telegram.sh --runtime-check` |
-| 07 · Conversational reminders passed offline | [Native Telegram and restart cases](../tests/telegram/native_session_case.py) |
+| 07 · Conversational reminders passed offline | `e5afa65`, [Native Telegram and restart cases](../tests/telegram/native_session_case.py) |
+| 08 · Daily brief passed offline | `e62d3f3`, message length fix `df31283`, [native delivery](../tests/telegram/native_session_case.py) |
 
 ## 09 · Release decision — NO-GO
 
-Continue with 08 on pinned Hermes `7157422`. Reuse `routine_store()` and
-extend the reminder-only delivery checks for the scheduled brief.
-No live profile was changed.
+Live qualification requires separate authorization. No live profile changed.
+Verify a private owner voice request with local `faster-whisper`, no cloud
+fallback, equivalent text behavior, typed approval and one project or task
+effect. Check owner and approval restrictions. Verify reminder creation,
+listing, cancellation and delivery. Observe one 10:00 Europe/Rome brief
+with all four categories, cited **Stored facts** and separate **Suggestions**.
+
+### Controlled results
+
+On Hermes `7157422`, two scheduler starts retained one `0 10 * * *` job.
+Fake Telegram received one late brief with fresh tasks, commitments, next
+actions and blockers after a note changed. The note stayed unchanged.
+Scheduled suggestions use local guidance. Long briefs omit whole entries
+to fit one message. On-demand planning remains independent.
 
 Try “Remind me tomorrow at 16:00 to call Sam”, “List my reminders” and
 “Cancel reminder ID” using the listed ID. Times use Europe/Rome. Voice
@@ -37,10 +49,15 @@ cancellation across restarts passed the 20-case recovery matrix.
 Voice intake and revision-bound typed approval passed offline tests with fake
 Telegram and transcription. Two process restarts after each of a completed and
 an abandoned fake delivery produced no duplicate sends. The abandoned send
-remained unknown. Live voice, reminders, scheduled briefs and the integrated
-delivery matrix remain unverified. No live qualification was authorized.
+remained unknown. The restart and resume matrix checked the delivery guard for
+both routines across both 2027 Rome clock changes. At 09:59 the brief
+waited for 10:00. At 16:00 and 23:59 it ran once, marked late. At 00:01
+the prior reminder and queued brief were suppressed. Cancellation and
+confirmed sends survived restart without replay.
 
-Offline checks for ticket 07 reminders on 2026-12-15 all exited 0.
+Offline verification on 2026-12-15 used the managed Hermes interpreter
+and pinned checkout for the [matrix](plans/EMURU-v0.7.0-implementation-plan.md#recovery-findings).
+All commands exited 0 with no failing assertions.
 
 | Command | Result |
 | --- | --- |
@@ -48,6 +65,8 @@ Offline checks for ticket 07 reminders on 2026-12-15 all exited 0.
 | `uv run --frozen ruff check .` | Passed |
 | `uv run --frozen ruff format --check .` | 213 files formatted correctly |
 | `uv run --frozen python scripts/hermes/telegram.py --offline` | Queue and policy passed |
+| `scripts/hermes/telegram.sh --runtime-check` | Native guards and fake Telegram passed |
+| `"$HERMES_PYTHON" -I tests/telegram/native_session_case.py "$HERMES_SOURCE"` | 20 cases and interrupted delivery passed |
 
 ## Verification and operational limits
 
