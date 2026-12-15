@@ -33,7 +33,7 @@ class _Turn:
     repository_admission: object = None
     session_key: str | None = None
     notice: bool = False
-    reminder: tuple | None = None
+    routine: tuple | None = None
     open: bool = True
     failed: bool = False
     completed: bool = False
@@ -213,9 +213,27 @@ class NativeTelegram:
     async def _routine_notice(self, job, late):
         await self.worker.require_consumer()
         self.worker.ensure_accepting()
-        text = ("Late reminder: " if late else "") + job["prompt"]
+        if job["name"] == "brief":
+            import hermes_time
+
+            from emuru.projects import daily
+
+            evidence = await asyncio.to_thread(
+                daily.facts,
+                self.mutation_target,
+                self.root,
+                self.queue.owner_id,
+                self.identity()[0],
+                hermes_time.now().timestamp(),
+            )
+            text = ("Late daily brief\n" if late else "") + daily.render(
+                evidence,
+                "Check upcoming commitments and blockers before choosing a next action.",
+            )
+        else:
+            text = ("Late reminder: " if late else "") + job["prompt"]
         with self._turn_scope(0, notice=True) as turn:
-            turn.reminder = job, text
+            turn.routine = job, text
             await self._app.bot.send_message(
                 chat_id=self.queue.owner_id, text=text, parse_mode=None
             )
@@ -1699,7 +1717,7 @@ class NativeTelegram:
                     evidence, ensure_ascii=False
                 )
                 advice = await agent_turn(runner, event, *args, **kwargs)
-                return f"{evidence}\n\n**Suggestions**\n{advice}" if advice else advice
+                return daily.render(evidence, advice)
             return await agent_turn(runner, event, *args, **kwargs)
 
         async def control_new(runner, event, source, _quick_key):
@@ -1856,10 +1874,10 @@ class NativeTelegram:
                     and not turn.notice
                 ):
                     raise RuntimeError("Telegram egress rejected")
-                if turn.reminder:
-                    from emuru.hermes.routines import eligible_reminder
+                if turn.routine:
+                    from emuru.hermes.routines import eligible_routine
 
-                    job, text = turn.reminder
+                    job, text = turn.routine
                     turn.open = False
                     if (
                         endpoint != "sendMessage"
@@ -1876,7 +1894,7 @@ class NativeTelegram:
                                 "message_thread_id",
                             )
                         )
-                        or not eligible_reminder(
+                        or not eligible_routine(
                             job, self.queue.path.parent.parent, bot.id, owner
                         )
                     ):

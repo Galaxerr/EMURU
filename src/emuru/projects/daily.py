@@ -18,6 +18,10 @@ REQUEST = re.compile(
 ROME = ZoneInfo("Europe/Rome")
 
 
+def render(evidence, advice):
+    return f"{evidence}\n\n**Suggestions**\n{advice}" if advice else advice
+
+
 def facts(target, root, owner, bot, timestamp):
     now = datetime.fromtimestamp(timestamp, UTC)
     today = now.astimezone(ROME).date()

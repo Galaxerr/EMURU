@@ -111,7 +111,22 @@ def _due_today(due, now):
     return due.date() == now.date() and due.timestamp() <= now.timestamp()
 
 
-def eligible_reminder(job, home, bot, owner):
+BRIEF = "0 10 * * *"
+
+
+def _brief(job):
+    return (
+        job["name"] == job["prompt"] == "brief"
+        and job["schedule"]["kind"] == "cron"
+        and job["schedule"]["expr"] == BRIEF
+    )
+
+
+def _slot(now):
+    return now.replace(hour=10, minute=0, second=0, microsecond=0)
+
+
+def eligible_routine(job, home, bot, owner):
     now = hermes_time.now()
     current = jobs.get_job(job["id"])
     return (
@@ -120,16 +135,21 @@ def eligible_reminder(job, home, bot, owner):
         and str(now.tzinfo) == "Europe/Rome"
         and current
         and jobs.is_job_runnable(current)
-        and current["name"] == "reminder"
+        and current["name"] == job["name"]
         and current["deliver"] == "local"
         and current["origin"]
         == {"platform": "telegram", "chat_id": owner, "bot_id": bot}
         and current["prompt"] == job["prompt"]
         and current.get("fire_claim")
         and current["fire_claim"] == job["fire_claim"]
-        and current["schedule"]["kind"] == "once"
-        and scheduled_instant(current["schedule"]["run_at"])
-        == job["_scheduled_instant"]
+        and (
+            _brief(current)
+            and scheduled_instant(_slot(now).isoformat()) == job["_scheduled_instant"]
+            or current["name"] == "reminder"
+            and current["schedule"]["kind"] == "once"
+            and scheduled_instant(current["schedule"]["run_at"])
+            == job["_scheduled_instant"]
+        )
         and _due_today(
             datetime.fromisoformat(job["_scheduled_instant"]).astimezone(now.tzinfo),
             now,
@@ -155,6 +175,21 @@ class Routines(InProcessCronScheduler):
                 return super().start(stop_event, can_dispatch=can_dispatch, **kwargs)
 
             self.origin, notice = adapter.emuru_notice
+            with routine_store():
+                if not any(
+                    _brief(job) and job.get("origin") == self.origin
+                    for job in jobs.list_jobs(include_disabled=True)
+                ):
+                    job = jobs.create_job(
+                        "brief",
+                        BRIEF,
+                        name="brief",
+                        deliver="local",
+                        origin=self.origin,
+                    )
+                    jobs.update_job(
+                        job["id"], {"next_run_at": _slot(hermes_time.now()).isoformat()}
+                    )
 
             def send(job, late):
                 future = asyncio.run_coroutine_threadsafe(
@@ -221,16 +256,16 @@ class Routines(InProcessCronScheduler):
             if (
                 not jobs.is_job_runnable(job)
                 or self.origin
-                and (job.get("origin") != self.origin or job["name"] != "reminder")
+                and job.get("origin") != self.origin
                 or job.get("run_claim")
                 or job.get("manual_run_at")
                 or job.get("deliver") != "local"
             ):
                 continue
             due = datetime.fromisoformat(job["next_run_at"]).astimezone(now.tzinfo)
-            if job["name"] == "brief" and job["schedule"].get("expr") == "0 10 * * *":
+            if _brief(job):
                 if due.date() < now.date():
-                    due = now.replace(hour=10, minute=0, second=0, microsecond=0)
+                    due = _slot(now)
                     jobs.update_job(key, {"next_run_at": due.isoformat()})
             elif (
                 job["name"] != "reminder"

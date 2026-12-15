@@ -477,6 +477,7 @@ async def check_notices(run, adapter, execution, sent, verify_routines, sample):
 
     from emuru.deployment import install_routines
     from emuru.hermes.routines import Routines, routine_store
+    from emuru.projects import daily
 
     home = get_hermes_home() / "profiles/emuru"
     home.mkdir(parents=True, exist_ok=True)
@@ -551,9 +552,23 @@ async def check_notices(run, adapter, execution, sent, verify_routines, sample):
                         deliver="local",
                         origin=target,
                     )
-                jobs.create_job(
-                    "brief", "0 10 * * *", name="brief", deliver="local", origin=origin
-                )
+            vault = home / "vault"
+            (vault / "00_Inbox").mkdir(parents=True)
+            execution.mutation_target = home, vault
+            note = vault / "00_Inbox/Day.md"
+            note.write_text("- [ ] Old task")
+            assert "Old task" in daily.facts(
+                execution.mutation_target, execution.root, 42, 7, now.timestamp()
+            )
+            content = """- [ ] New task
+## Commitments
+- 2027-03-28T17:00 Meet Sam
+## Next actions
+- Book room
+## Blockers
+- Missing key
+"""
+            note.write_text(content)
             pending = await ask("list reminders")
             assert pending.count("/delete *literal*") == 1
             assert not any(
@@ -600,6 +615,21 @@ async def check_notices(run, adapter, execution, sent, verify_routines, sample):
                     )
             assert "No pending" in await ask("list reminders")
             assert attempts == [1]
+            execution.mutation_target = None
+            with routine_store():
+                briefs = [j for j in jobs.list_jobs() if j["name"] == "brief"]
+                assert (
+                    len(briefs) == 1 and briefs[0]["schedule"]["expr"] == "0 10 * * *"
+                )
+            (brief,) = [text for text in sent[2:] if "**Stored facts**" in text]
+            facts, advice = brief.split("**Suggestions**")
+            assert (
+                facts.startswith("Late") and "Old task" not in facts and advice.strip()
+            )
+            for item in ("New task", "Meet Sam", "Book room", "Missing key"):
+                assert item + " (00_Inbox/Day.md" in facts, facts
+            assert note.read_text() == content
+            sent.remove(brief)
             assert sorted(sent[2:]) == ["/delete *literal*", "Late reminder: late"], (
                 sent[2:]
             )
@@ -614,7 +644,12 @@ def check_routines(day, at, stage):
     from cron import delivery_queue, executions, jobs
     from hermes_constants import get_hermes_home
 
-    from emuru.hermes.routines import Routines, reminder_request, routine_store
+    from emuru.hermes.routines import (
+        Routines,
+        eligible_routine,
+        reminder_request,
+        routine_store,
+    )
 
     home = get_hermes_home()
     assert home.parent.parent.name.startswith("emuru-cron-")
@@ -629,19 +664,23 @@ def check_routines(day, at, stage):
     jobs._hermes_now = executions._hermes_now = delivery_queue._hermes_now = (
         hermes_time.now
     )
+    origin = {"platform": "telegram", "chat_id": 42, "bot_id": 7}
     early = due - timedelta(hours=1)
     if stage in ("create", "resume", "crash"):
         with routine_store():
 
             def reminder(when):
                 return jobs.create_job(
-                    "literal", when.isoformat(), name="reminder", deliver="local"
+                    "literal",
+                    when.isoformat(),
+                    name="reminder",
+                    deliver="local",
+                    origin=origin,
                 )["id"]
 
             reminder(due if at != "00:01" else today - timedelta(minutes=1))
             reminder(due + timedelta(days=1))
             jobs.pause_job(reminder(due))
-            origin = {"platform": "telegram", "chat_id": 42, "bot_id": 7}
             key = jobs.create_job(
                 "cancel me",
                 due.isoformat(),
@@ -650,7 +689,7 @@ def check_routines(day, at, stage):
                 origin=origin,
             )["id"]
             brief = jobs.create_job(
-                "brief", "0 10 * * *", name="brief", deliver="local"
+                "brief", "0 10 * * *", name="brief", deliver="local", origin=origin
             )
             if at == "09:59":
                 reminder(early)
@@ -663,7 +702,7 @@ def check_routines(day, at, stage):
                     source="cron",
                     scheduled_instant=brief["_scheduled_instant"],
                 )
-                delivery_queue.enqueue(run["id"], brief, "old")
+                delivery_queue.enqueue(run["id"], brief, brief["prompt"])
             else:
                 clock = early
                 assert jobs.claim_job_for_fire(held)
@@ -674,6 +713,7 @@ def check_routines(day, at, stage):
     sent = []
 
     def send(job, late):
+        assert eligible_routine(job, home, 7, 42)
         if stage == "crash" and job["name"] == "brief":
             os._exit(73)
         sent.append(
