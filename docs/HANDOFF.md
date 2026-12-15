@@ -1,4 +1,4 @@
-2026-12-15 14:18 UTC
+2026-12-15 19:11 UTC
 
 # EMURU session handoff
 
@@ -68,6 +68,15 @@ All commands exited 0 with no failing assertions.
 | `scripts/hermes/telegram.sh --runtime-check` | Native guards and fake Telegram passed |
 | `"$HERMES_PYTHON" -I tests/telegram/native_session_case.py "$HERMES_SOURCE"` | 20 cases and interrupted delivery passed |
 
+### Local CI at `b0e9a2e`
+
+All eight jobs passed (exit 0). CI pytest reported 1,339 passed, 43 skipped
+and 120 subtests passed. The native Telegram fixture now reads a task from
+a note with YAML frontmatter. The Hermes container lacks PyYAML, so the
+indexer uses the bundled Hermes parser there. Earlier runs also exposed
+a missing `origin/master` base and five rejected comments. Keep the checkout
+unchanged between image build and verification to preserve the source hash.
+
 ## Verification and operational limits
 
 - The last host run used Hermes' managed environment. Check the interpreter
@@ -75,8 +84,9 @@ All commands exited 0 with no failing assertions.
 - Ticket 02 permission covered that installation and disposable qualification.
   Obtain separate authorization for further installs, live checks or paid calls.
 - Use focused pytest cases and the [runbook](RUNBOOK.md#run-tests). For CI
-  reproduction, use the repository workflow with `act push --pull=false
-  --action-offline-mode --concurrent-jobs 1 --env-file /dev/null --secret-file /dev/null`
+  reproduction, use the repository workflow with
+  `act push -P ubuntu-latest=catthehacker/ubuntu:act-latest --pull=false
+  --action-offline-mode --concurrent-jobs 1 --env-file /dev/null --secret-file /dev/null --artifact-server-port 34568`
   when the runner image and actions are cached. Check lint and formatting before
   pushing. Stage only the requested work and commit follow-up fixes separately.
 - README edits affect image provenance. Verify the source and image pair
