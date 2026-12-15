@@ -1,4 +1,4 @@
-2026-12-15 12:03 UTC
+2026-12-15 13:24 UTC
 
 # EMURU session handoff
 
@@ -23,10 +23,11 @@ is missing, recover the original ticket before implementing it.
 
 ## 09 · Release decision — NO-GO
 
-Tickets 06–08 depend on a supported recovery path. Resume can retire an eligible
-reminder before EMURU can recover it. Keep unattended delivery disabled.
-Reopen 05 when a supported native path can preserve the original occurrence
-before every due scan. Repeat the restart and resume matrix before enabling delivery.
+Keep 06–08 and unattended delivery blocked. Hermes candidate `36ee1cdf`
+recovered late reminders but failed 12 of 20 controlled delivery cases.
+Track [Hermes #170451](https://github.com/NousResearch/hermes-agent/issues/170451)
+and repeat the matrix when today's brief retains its own scheduled instant.
+The pin remains `7157422`.
 
 Voice intake and revision-bound typed approval passed offline tests with fake
 Telegram and transcription. Two process restarts after each of a completed and
