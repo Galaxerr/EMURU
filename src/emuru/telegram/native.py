@@ -1796,7 +1796,7 @@ class NativeTelegram:
                 ):
                     turn.voice_file = None
                     return await post(bot, endpoint, data, *args, **kwargs)
-                raise RuntimeError("Unclaimed voice file")
+                raise RuntimeError("Telegram egress rejected: unclaimed voice file")
             if endpoint not in safe_global:
                 turn = self._current.get()
                 if (
