@@ -10,11 +10,15 @@ from cron import delivery_queue, executions, jobs
 from cron.occurrences import scheduled_instant
 from cron.scheduler_provider import InProcessCronScheduler
 
+from emuru.hermes.profile import no_symlinks
+
 
 @contextmanager
 def routine_store():
     """Keep the gateway's generic due scan and delivery drain out of owner routines."""
     home = hermes.get_hermes_home() / "emuru-routines"
+    no_symlinks(home / "cron")
+    home.mkdir(mode=0o700, exist_ok=True)
     token = hermes.set_hermes_home_override(home)
     try:
         with jobs.use_cron_store(home):
