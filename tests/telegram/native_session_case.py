@@ -462,3 +462,137 @@ async def check_mutations(adapter, execution, directory):
     await request(120, "a", button=accepted)
     assert (vault / accepted["path"]).read_text() == accepted["content"]
     execution.mutation_target = None
+
+
+def check_routines(day, at, stage):
+    from datetime import datetime, timedelta
+    from threading import Event
+
+    import hermes_time
+    from cron import delivery_queue, executions, jobs
+    from hermes_constants import get_hermes_home
+
+    from emuru.hermes.routines import Routines, routine_store
+
+    home = get_hermes_home()
+    assert home.name.startswith("emuru-cron-")
+    (home / "config.yaml").write_text("timezone: UTC\n")
+    zone = hermes_time.now().tzinfo
+    assert str(zone) == "Europe/Rome"
+    today = datetime.fromisoformat(day).replace(tzinfo=zone)
+    due = today.replace(hour=10)
+    clock = today - timedelta(days=2)
+    hermes_time.now = lambda: clock
+    jobs._hermes_now = executions._hermes_now = delivery_queue._hermes_now = (
+        hermes_time.now
+    )
+    early = due - timedelta(hours=1)
+    if stage in ("create", "resume", "crash"):
+        with routine_store():
+
+            def reminder(when):
+                return jobs.create_job(
+                    "literal", when.isoformat(), name="reminder", deliver="local"
+                )["id"]
+
+            reminder(due if at != "00:01" else today - timedelta(minutes=1))
+            reminder(due + timedelta(days=1))
+            jobs.pause_job(reminder(due))
+            jobs.remove_job(reminder(due))
+            brief = jobs.create_job(
+                "brief", "0 10 * * *", name="brief", deliver="local"
+            )
+            if at == "09:59":
+                reminder(early)
+            held = reminder(early)
+            if at == "00:01":
+                clock = due - timedelta(days=1)
+                brief = jobs.claim_job_for_fire(brief["id"], return_job=True)
+                run = executions.create_execution(
+                    brief["id"],
+                    source="cron",
+                    scheduled_instant=brief["_scheduled_instant"],
+                )
+                delivery_queue.enqueue(run["id"], brief, "old")
+            else:
+                clock = early
+                assert jobs.claim_job_for_fire(held)
+        if stage == "create":
+            return
+
+    sent = []
+
+    def send(job, late):
+        if stage == "crash" and job["name"] == "brief":
+            os._exit(73)
+        sent.append(
+            (job["name"], datetime.fromisoformat(job["_scheduled_instant"]), late)
+        )
+
+    def tick():
+        stop = Event()
+        stop.wait = lambda timeout: stop.set()
+        Routines(send).start(stop)
+        assert not jobs.get_ticker_last_error()
+        assert not jobs.list_jobs() and not delivery_queue.queue_path().exists()
+
+    clock = datetime.fromisoformat(day + "T" + at).replace(tzinfo=zone)
+    if at == "09:59":
+        tick()
+        assert sent == ([] if stage == "repeat" else [("reminder", early, True)])
+        sent.clear()
+        clock = due
+    tick()
+    tick()
+    expected = (
+        []
+        if at == "00:01" or stage in ("repeat", "recover")
+        else [(name, due, clock > due) for name in ("brief", "reminder")]
+    )
+    assert sorted(sent) == expected, (day, at, stage, sent)
+    with routine_store():
+        if stage == "recover":
+            brief = next(j for j in jobs.list_jobs() if j["name"] == "brief")
+            run = brief["latest_execution"]
+            assert (
+                run["status"]
+                == delivery_queue.get_status(run["id"])["status"]
+                == "unknown"
+            )
+        assert any(
+            j["next_run_at"] == (due + timedelta(days=1)).isoformat()
+            and j["name"] == "reminder"
+            for j in jobs.list_jobs()
+        )
+
+
+if __name__ == "__main__":
+    import os
+    import subprocess
+    import sys
+    import tempfile
+
+    if len(sys.argv) == 2:
+
+        def exercise(day, at, *stages):
+            with tempfile.TemporaryDirectory(prefix="emuru-cron-") as home:
+                for stage in stages:
+                    result = subprocess.run(
+                        [sys.executable, "-I", *sys.argv, day, at, stage],
+                        check=False,
+                        env=dict(
+                            os.environ, HERMES_HOME=home, HERMES_TIMEZONE="Europe/Rome"
+                        ),
+                    )
+                    assert result.returncode == (73 if stage == "crash" else 0), stage
+
+        exercise("2027-03-28", "16:00", "crash", "recover", "recover")
+        for day in ("2027-03-28", "2027-10-31"):
+            for mode in ("resume", "restart"):
+                for at in ("09:59", "10:00", "16:00", "23:59", "00:01"):
+                    stages = ["resume"] if mode == "resume" else ["create", "scan"]
+                    exercise(day, at, *stages, "repeat")
+                    print(day, mode, at, "passed")
+    else:
+        sys.path[:0] = [sys.argv[1], str(Path(__file__).resolve().parents[2] / "src")]
+        check_routines(*sys.argv[2:])

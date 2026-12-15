@@ -3,7 +3,7 @@
 **In progress.** Ticket 01 added read-only planning with [offline coverage](../../tests/telegram/test_daily_planning.py).
 Ticket 02 passed [native host qualification](../releases/v0.7.0-local-stt.md).
 Tickets 03 and 04 added private voice intake and typed approval for project proposals.
-Ticket 05 blocks unattended delivery, reminders and scheduled briefs. See the [recovery findings](#recovery-findings).
+Ticket 05 passed controlled recovery on pinned Hermes. Ticket 06 owns gateway activation and guarded owner delivery. See the [recovery findings](#recovery-findings).
 
 ## Destination
 
@@ -48,15 +48,23 @@ An occurrence belongs to the Rome calendar date of its original due instant. Rec
 | Second restart after confirmed delivery | No repeat. |
 | Crash with unknown send outcome | Report uncertainty. No blind resend. |
 
-**Compatibility gate** — Pinned Hermes `7157422022ff06f3e632d1dd394ee1253b17ad37` retires unclaimed one-shots over 120 seconds late in `cron/jobs.py`. Recurring `cron.catch_up_missed` does not enforce calendar dates. Configuration alone is insufficient.
-
-First test whether supported job operations can recover an eligible reminder before Hermes retires it. Evaluate `list_jobs` and `trigger_job` before the first due scan using the existing gateway launch path. Preserve original due time and exclude cancelled, paused, claimed, completed and uncertain runs. A manual trigger changes `next_run_at` and lacks a scheduled occurrence key. Prove deduplication, including a crash during recovery. Check resume without process restart as well.
-
-Use an isolated Hermes profile, controlled clock and fake delivery. Exercise the table for both job types, both Rome daylight-saving transitions, cancellation and pending delivery across midnight. If no supported path passes, block unattended rollout and report the exact unsupported case. Do not patch Hermes internals, edit its store directly or add a scheduler.
-
 ### Recovery findings
 
-**Ticket 05 blocked, 2026-12-15.** Disposable profiles at the pinned revision used a controlled clock, persisted native jobs and fake delivery. `HERMES_TIMEZONE=Europe/Rome` took precedence over profile UTC. The probe ran 20 cases, combining process restart and in-process resume with both 2027 Rome clock changes (March 28 and October 31) and five scan times. The probe exited 0 because it reproduced the failures below.
+**Ticket 05 passed offline on 2026-12-15.** [Routines](../../src/emuru/hermes/routines.py) uses the pinned Hermes in-process ticker. Inside its dispatch gate, `routine_store()` scopes Hermes jobs, executions and deliveries to `emuru-routines` under the profile. This prevents the ordinary due scan from retiring late reminders and the independent gateway drain from bypassing the date check. Use this same scope for creation, listing and cancellation.
+
+The provider moves an older daily slot to today's 10:00 with `update_job`. It claims eligible jobs with `claim_job_for_fire` and carries the returned scheduled instant through execution and delivery. Delivery rechecks the claim, runnable state and Rome date. An interrupted send stays unknown. Ticket 06 must bind the provider to a verified owner notice and ensure the effective clock inside the scope is `Europe/Rome`.
+
+Run the [native matrix](../../tests/telegram/native_session_case.py) with the pinned Hermes interpreter and source checkout.
+
+```sh
+"$HERMES_PYTHON" -I tests/telegram/native_session_case.py "$HERMES_SOURCE"
+```
+
+All 20 cases passed with fake delivery. Each scan time above plus 10:00 ran on resume and restart across March 28 and October 31, 2027. The test also covers environment timezone precedence over UTC, future and overdue reminders, paused, cancelled and claimed jobs, a queued brief across midnight and repeated ticks. After a forced exit during a send, two restarts preserved unknown execution and delivery outcomes without replay.
+
+### Native baseline before managed recovery
+
+Disposable profiles at the pinned revision used a controlled clock, persisted native jobs and fake delivery. `HERMES_TIMEZONE=Europe/Rome` took precedence over profile UTC. The probe ran 20 cases, combining process restart and in-process resume with both 2027 Rome clock changes (March 28 and October 31) and five scan times. The probe exited 0 because it reproduced the failures below.
 
 | Rome scan | Native result |
 | --- | --- |
@@ -67,7 +75,7 @@ Use an isolated Hermes profile, controlled clock and fake delivery. Exercise the
 
 To reproduce, create a one-shot and `0 10 * * *` two days before each scan. Compare `list_jobs()` before the first `get_due_jobs()` with the returned dispatch snapshots and remaining jobs. Paused and cancelled controls stayed out of dispatch. A second scan excluded claimed reminders. Calling `trigger_job` on a second eligible reminder before scanning replaced its due time with the trigger time and left `_scheduled_instant` empty. A separate process-exit probe after trigger and again during delivery preserved that missing identity in the execution record. Two restarts reported the abandoned send as unknown without replay.
 
-The gateway supplies a drain check to the in-process ticker. The first due scan after resume can retire the reminder before any launch-time recovery runs. No supported pre-scan recovery was established. Keep 06–08 blocked until native recovery preserves eligible dates and occurrence identity on resume and restart.
+The gateway supplies a drain check to the in-process ticker. The first due scan after resume can retire the reminder before any launch-time recovery runs. The managed provider isolates these jobs from that scan.
 
 ### Upgrade probe · 2026-12-15
 
