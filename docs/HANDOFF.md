@@ -1,4 +1,4 @@
-2026-12-14 18:25 UTC
+2026-12-15 12:03 UTC
 
 # EMURU session handoff
 
@@ -17,12 +17,31 @@ is missing, recover the original ticket before implementing it.
 | --- | --- |
 | 01 · On-demand planning | `d5c2c4a`, CI fix `ba69851`, [offline tests](../tests/telegram/test_daily_planning.py) |
 | 02 · Local transcription | `e0b0be9`, [host qualification](releases/v0.7.0-local-stt.md) |
+| 03 · Private owner voice | `eebb068`, egress diagnostic fix `e6fe9b0` |
+| 04 · Voice project proposals | `1ea712c`, [runtime tests](../tests/telegram/test_telegram_runtime.py) |
+| 05 · Cron recovery blocked | `28189a9`, [controlled results](plans/EMURU-v0.7.0-implementation-plan.md#recovery-findings) |
 
-The next voice ticket is `issues/03-voice-admission.md` under the local spec
-directory. It has not started. Wait for the owner's ticket selection and
-follow the planning rules in AGENTS.md. Read [ADR 0002](adr/0002-keep-native-hermes-within-the-owner-boundary.md)
-and [ADR 0003](adr/0003-stage-telegram-input-before-native-dispatch.md) before
-touching admission. Keep speech outside approval and control paths.
+## 09 · Release decision — NO-GO
+
+Tickets 06–08 depend on a supported recovery path. Resume can retire an eligible
+reminder before EMURU can recover it. Keep unattended delivery disabled.
+Reopen 05 when a supported native path can preserve the original occurrence
+before every due scan. Repeat the restart and resume matrix before enabling delivery.
+
+Voice intake and revision-bound typed approval passed offline tests with fake
+Telegram and transcription. Two process restarts after each of a completed and
+an abandoned fake delivery produced no duplicate sends. The abandoned send
+remained unknown. Live voice, reminders, scheduled briefs and the integrated
+delivery matrix remain unverified. No live qualification was authorized.
+
+Offline checks at `28189a9` on 2026-12-15 all exited 0.
+
+| Command | Result |
+| --- | --- |
+| `uv run --frozen pytest -q` | 1,370 passed, 10 skipped, 120 subtests passed |
+| `uv run --frozen ruff check .` | Passed |
+| `uv run --frozen ruff format --check .` | 212 files formatted correctly |
+| `uv run --frozen python scripts/hermes/telegram.py --offline` | Queue and policy passed |
 
 ## Verification and operational limits
 
