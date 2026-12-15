@@ -41,6 +41,7 @@ def test_ingress_progress_includes_filtered_status_and_duplicate_updates(boundar
 @pytest.mark.parametrize(
     "decision",
     [
+        "voice_accept",
         "button_accept",
         "text_accept",
         "button_reject",
@@ -118,8 +119,18 @@ def test_single_proposal_message_revision_and_decisions(boundary, tmp_path, deci
         )
 
     async def check():
-        payload = raw(1, "create project at 10_Projects/new.md")
-        payload["message"]["link_preview_options"] = {"is_disabled": True}
+        request_text = "create project at 10_Projects/new.md"
+        spoken = decision == "voice_accept"
+        if spoken:
+
+            async def transcribe(file_id):
+                return request_text
+
+            b.execution._transcribe = transcribe
+            payload = voice()
+        else:
+            payload = raw(1, request_text)
+            payload["message"]["link_preview_options"] = {"is_disabled": True}
         await request(payload)
         first = previews[0]
         messages = [
@@ -133,6 +144,39 @@ def test_single_proposal_message_revision_and_decisions(boundary, tmp_path, deci
             "# Original" in card or b"# Original" in message["document"]
         ) and "Apply these exact changes?" in card
         buttons = message["reply_markup"]["inline_keyboard"][0]
+        if spoken:
+            assert "type" in card
+            b.queue.recover(receive=True)
+            assert b.queue.stage(7, [payload]) == ["completed"]
+            first_voice_delivery = b.bot.proposal_message_id
+            forged = callback_update(2, "", "")
+            forged["callback_query"]["message"]["message_id"] = (
+                b.bot.proposal_message_id
+            )
+            forged["callback_query"]["data"] = buttons[-1]["callback_data"].replace(
+                ":r:", ":a:"
+            )
+            await request(forged)
+            await request(raw(3, "I accept"))
+            assert not (vault / first["path"]).exists()
+            await request(raw(4, "Change the goal"))
+            latest = b.bot.proposal_message_id
+            confirm = raw(5, "I accept")
+            confirm["message"]["reply_to_message"] = {
+                "message_id": first_voice_delivery,
+                "chat": {"id": 42, "type": "private"},
+                "from": {"id": 7, "is_bot": True},
+                "text": card,
+            }
+            await request(confirm)
+            assert not (vault / first["path"]).exists()
+            confirm["update_id"] = 6
+            confirm["message"]["reply_to_message"]["message_id"] = latest
+            await request(confirm)
+            assert (vault / first["path"]).read_text() == "# Revised"
+            assert b.queue.stage(7, [confirm]) == ["completed"]
+            assert not await b.bridge.once()
+            return
         assert [button["text"] for button in buttons] == ["Accept", "Decline"]
         first_delivery = b.bot.proposal_message_id
         assert all(len(button["callback_data"].encode()) <= 64 for button in buttons)
@@ -1233,6 +1277,14 @@ def test_tool_guard_blocks_late_calls_and_records_before_effect(boundary):
             agent, None, None, execute=lambda args: calls.append("write")
         )
         assert b.queue.terminal_notice(7, 1).startswith("I couldn’t finish")
+        turn.voice = True
+        with pytest.raises(RuntimeError, match="Voice"):
+            executor._dispatch_authorized_once(
+                agent,
+                None,
+                NS(name="mcp__vault__vault_write"),
+                execute=lambda args: calls.append("write"),
+            )
         turn.completed = True
     with pytest.raises(RuntimeError, match="tool execution rejected"):
         executor._dispatch_authorized_once(

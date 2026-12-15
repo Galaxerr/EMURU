@@ -52,7 +52,7 @@ def boundary(tmp_path, policy, runtime, monkeypatch):
         def __init__(self, payload):
             self.payload = payload
             self.update_id = payload["update_id"]
-            self.message = NS(text=payload["message"]["text"])
+            self.message = NS(text=payload["message"].get("text"))
 
         def to_json(self):
             return json.dumps(self.payload)

@@ -420,6 +420,8 @@ def journal(home: Path, *, capture_upgrade=False):
                         owner TEXT NOT NULL, bot TEXT NOT NULL, vault TEXT NOT NULL,
                         update_id TEXT NOT NULL, request_id TEXT NOT NULL REFERENCES owner_requests(id),
                         PRIMARY KEY(owner,bot,vault,update_id));
+                    CREATE TABLE IF NOT EXISTS voice_requests (
+                        request_id TEXT PRIMARY KEY REFERENCES owner_requests(id));
                     CREATE TABLE IF NOT EXISTS project_note_requests (
                         request_id TEXT PRIMARY KEY REFERENCES owner_requests(id),
                         repository_name TEXT NOT NULL);
@@ -619,6 +621,19 @@ def begin_request(home, vault_root, owner, bot, update_id, text, *, fresh=False)
         return identity, previous is not None
 
 
+def voice_proposal(home, proposal):
+    with journal(home) as db:
+        return (
+            db.execute(
+                """SELECT 1 FROM voice_requests WHERE request_id IN (
+            SELECT request_id FROM proposal_bindings WHERE proposal_id=?
+            UNION SELECT request_id FROM revision_requests WHERE proposal_id=?)""",
+                (proposal, proposal),
+            ).fetchone()
+            is not None
+        )
+
+
 def finish_request(home, identity):
     with journal(home) as db:
         db.execute(
@@ -629,8 +644,10 @@ def finish_request(home, identity):
         db.commit()
 
 
-def activate_request(home, identity, queue_path, bot, update_id):
+def activate_request(home, identity, queue_path, bot, update_id, *, voice=False):
     with journal(home) as db:
+        if voice:
+            db.execute("INSERT OR IGNORE INTO voice_requests VALUES(?)", (identity,))
         db.execute(
             "INSERT OR REPLACE INTO active_request VALUES(1,?,?,?,?)",
             (identity, str(Path(queue_path).absolute()), bot, update_id),

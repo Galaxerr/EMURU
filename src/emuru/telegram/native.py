@@ -490,6 +490,8 @@ class NativeTelegram:
             patch = mutations.preview_diff(home, vault, preview)
             update = self._current.get().uid
             note = {"proposal": identity, "digest": digest, "name": preview["path"]}
+            if mutations.voice_proposal(home, identity):
+                note["voice"] = True
             row = prepare(
                 self.queue,
                 self.identity()[0],
@@ -521,6 +523,8 @@ class NativeTelegram:
                 f"Apply these exact changes?\nNote: {preview['path']}\n"
                 "Pause other vault writers before accepting."
             )
+            if note.get("voice"):
+                prompt += "\nReply to this preview and type “I accept” to approve."
             if await present(self, row, prompt, patch=patch) is not None:
                 mutations.record_preview(home, identity, digest, complete=True)
 
@@ -570,7 +574,7 @@ class NativeTelegram:
                             )
                             return TurnResult(True)
                         message.update(text=text, entities=[])
-                    return await self._execute_native(payload, session_key, voice=True)
+                    return await self._execute(payload, session_key, voice=True)
                 return await self._execute(payload, session_key)
         except TimeoutError:
             return TurnResult(False, "turn_timeout", interrupted=True)
@@ -679,7 +683,7 @@ class NativeTelegram:
             await self._app.bot.send_message(chat_id=owner, text=result)
         return TurnResult(committed, None if committed else "queue_database_error")
 
-    async def _execute(self, payload, session_key):
+    async def _execute(self, payload, session_key, *, voice=False):
         from emuru.vault import mutations
 
         text = payload["message"]["text"]
@@ -692,7 +696,7 @@ class NativeTelegram:
             qualified_response,
         )
 
-        handled = await handle(self, payload, session_key)
+        handled = False if voice else await handle(self, payload, session_key)
         if isinstance(handled, str):
             text = handled
             payload = {**payload, "message": {**payload["message"], "text": text}}
@@ -715,7 +719,7 @@ class NativeTelegram:
                         text="Broader vault writes are disabled.",
                     )
                 return TurnResult(True)
-            return await self._execute_native(payload, session_key)
+            return await self._execute_native(payload, session_key, voice=voice)
         home, vault = self.mutation_target
         uid, bot, owner = payload["update_id"], self.identity()[0], self.queue.owner_id
         if (
@@ -809,7 +813,9 @@ class NativeTelegram:
             or repository_capture_command
             or (command.startswith("/") and command not in controls),
         )
-        mutations.activate_request(home, identity, self.queue.path, bot, uid)
+        mutations.activate_request(
+            home, identity, self.queue.path, bot, uid, voice=voice
+        )
         try:
             mutations.authenticated_request(home, vault)
             if (
@@ -1004,6 +1010,12 @@ class NativeTelegram:
                                     raise ValueError(
                                         "Proposal changed; use its latest preview."
                                     )
+                                if mutations.voice_proposal(home, fields[1]) and not (
+                                    self.queue.approval_reply(bot, uid) and handled
+                                ):
+                                    raise ValueError(
+                                        "Reply to the latest preview with typed approval."
+                                    )
                                 receipt = await self._operator(
                                     "apply",
                                     fields[1],
@@ -1102,6 +1114,7 @@ class NativeTelegram:
                     payload,
                     session_key,
                     **({"admission": admission} if admission else {}),
+                    **({"voice": True} if voice else {}),
                 )
             finally:
                 self._revision_context.reset(token)
@@ -1138,7 +1151,7 @@ class NativeTelegram:
                         "Native Telegram handler did not complete a turn"
                     )
                 previews = []
-                if self.mutation_target is not None and not voice:
+                if self.mutation_target is not None:
                     from emuru.vault import mutations
 
                     home, vault = self.mutation_target
@@ -1322,7 +1335,7 @@ class NativeTelegram:
 
         def text_only():
             turn = self._current.get()
-            if turn.daily_review or turn.voice:
+            if turn.daily_review:
                 return True
             admission = turn.repository_admission
             return (
@@ -1348,8 +1361,17 @@ class NativeTelegram:
             def checked(args):
                 if turn is None or not turn.open or time.monotonic() >= turn.deadline:
                     raise RuntimeError("Owner turn ended; tool execution rejected")
-                if turn.daily_review or turn.voice:
+                if turn.daily_review:
                     raise RuntimeError("Daily planning is read-only")
+                if turn.voice and ref.name not in {
+                    "mcp__vault__vault_map",
+                    "mcp__vault__vault_open",
+                    "mcp__vault__vault_neighbors",
+                    "mcp__vault__vault_search",
+                    "mcp__vault__vault_proposal_status",
+                    "mcp__vault__vault_propose",
+                }:
+                    raise RuntimeError("Voice permits only vault reads and proposals")
                 self.queue.mark_tools_started(self.identity()[0], turn.uid)
                 if not turn.open or time.monotonic() >= turn.deadline:
                     raise RuntimeError("Owner turn ended; tool execution rejected")
