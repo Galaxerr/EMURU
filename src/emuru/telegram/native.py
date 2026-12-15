@@ -33,6 +33,7 @@ class _Turn:
     repository_admission: object = None
     session_key: str | None = None
     notice: bool = False
+    reminder: tuple | None = None
     open: bool = True
     failed: bool = False
     completed: bool = False
@@ -208,6 +209,16 @@ class NativeTelegram:
         if self._app is None:
             raise HealthError("consumer_not_running")
         return self._app.bot.id, self._app.bot.username or ""
+
+    async def _routine_notice(self, job, late):
+        await self.worker.require_consumer()
+        self.worker.ensure_accepting()
+        text = ("Late reminder: " if late else "") + job["prompt"]
+        with self._turn_scope(0, notice=True) as turn:
+            turn.reminder = job, text
+            await self._app.bot.send_message(
+                chat_id=self.queue.owner_id, text=text, parse_mode=None
+            )
 
     async def _deliver_receipts(self, bot):
         from emuru.telegram.repository_conversation import note_request
@@ -1579,6 +1590,14 @@ class NativeTelegram:
                 if result:
                     self._attach(adapter._app)
                     self.worker.start()
+                    adapter.emuru_notice = (
+                        {
+                            "platform": "telegram",
+                            "chat_id": owner,
+                            "bot_id": self.identity()[0],
+                        },
+                        self._routine_notice,
+                    )
                 return result
 
             async def guarded_disconnect(adapter, *args, **kwargs):
@@ -1817,6 +1836,31 @@ class NativeTelegram:
                     and not turn.notice
                 ):
                     raise RuntimeError("Telegram egress rejected")
+                if turn.reminder:
+                    from emuru.hermes.routines import eligible_reminder
+
+                    job, text = turn.reminder
+                    turn.open = False
+                    if (
+                        endpoint != "sendMessage"
+                        or bot is not self._app.bot
+                        or bot.id != self.worker._bot_id
+                        or data.get("text") != text
+                        or any(
+                            data.get(key) is not None
+                            for key in (
+                                "parse_mode",
+                                "entities",
+                                "business_connection_id",
+                                "direct_messages_topic_id",
+                                "message_thread_id",
+                            )
+                        )
+                        or not eligible_reminder(
+                            job, self.queue.path.parent.parent, bot.id, owner
+                        )
+                    ):
+                        raise RuntimeError("Scheduled Telegram egress rejected")
                 if (
                     self.mutation_target is not None
                     and not turn.notice

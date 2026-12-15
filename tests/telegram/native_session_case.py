@@ -464,6 +464,97 @@ async def check_mutations(adapter, execution, directory):
     execution.mutation_target = None
 
 
+async def check_notices(run, adapter, execution, sent, verify_routines):
+    import asyncio
+    import os
+    from datetime import timedelta
+    from threading import Event
+
+    import hermes_time
+    from cron import jobs
+    from cron.scheduler_provider import resolve_cron_scheduler
+    from hermes_constants import get_hermes_home
+
+    from emuru.deployment import install_routines
+    from emuru.hermes.routines import Routines, routine_store
+
+    home = get_hermes_home() / "profiles/emuru"
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text(
+        "timezone: Europe/Rome\ncron:\n  provider: emuru_routines\n"
+    )
+    install_routines(home, apply=True)
+    origin = {"platform": "telegram", "chat_id": 42, "bot_id": 7}
+    with (
+        patch.dict(
+            os.environ, HERMES_HOME=str(home), EMURU_HERMES_PROFILE_HOME=str(home)
+        ),
+        patch.object(execution.queue, "path", home / "emuru-telegram/queue.sqlite3"),
+    ):
+        verify_routines()
+        now = hermes_time.now().replace(hour=16, minute=0, second=0, microsecond=0)
+        with (
+            patch.object(hermes_time, "now", lambda: now),
+            patch.object(jobs, "_hermes_now", lambda: now),
+        ):
+            with (
+                routine_store(),
+                patch.object(jobs, "_hermes_now", lambda: now - timedelta(days=2)),
+            ):
+                for minutes, text, target in (
+                    (0, "/delete *literal*", origin),
+                    (360, "late", origin),
+                    (1440, "expired", origin),
+                    (0, "foreign", origin | {"chat_id": 43}),
+                    (0, "wrong bot", origin | {"bot_id": 8}),
+                    (0, "unrelated", None),
+                    (0, "midnight", origin),
+                    (0, "rerouted", origin),
+                    (0, "uncertain", origin),
+                ):
+                    jobs.create_job(
+                        text,
+                        (now - timedelta(minutes=minutes)).isoformat(),
+                        name="reminder",
+                        deliver="local",
+                        origin=target,
+                    )
+            bot = type(adapter._app.bot)
+            send = bot.send_message
+            attempts = []
+
+            async def transport(self, **kwargs):
+                if kwargs["text"] == "midnight":
+                    with patch.object(
+                        hermes_time, "now", lambda: now + timedelta(days=1)
+                    ):
+                        return await send(self, **kwargs)
+                if kwargs["text"] == "rerouted":
+                    return await send(self, **kwargs, api_kwargs={"chat_id": 43})
+                if kwargs["text"] == "uncertain":
+                    attempts.append(1)
+                    raise TimeoutError
+                return await send(self, **kwargs)
+
+            with patch.object(bot, "send_message", transport):
+                for _ in range(2):
+                    provider = resolve_cron_scheduler()
+                    assert isinstance(provider, Routines)
+                    stop = Event()
+                    stop.wait = lambda timeout, stop=stop: stop.set()
+                    await asyncio.to_thread(
+                        provider.start,
+                        stop,
+                        adapters={run.Platform.TELEGRAM: adapter},
+                        loop=asyncio.get_running_loop(),
+                    )
+            assert attempts == [1]
+            assert sorted(sent[2:]) == ["/delete *literal*", "Late reminder: late"], (
+                sent[2:]
+            )
+            del sent[2:]
+
+
 def check_routines(day, at, stage):
     from datetime import datetime, timedelta
     from threading import Event

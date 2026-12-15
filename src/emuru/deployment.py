@@ -506,17 +506,24 @@ def install_repository_plugin(root, home, *, apply=False):
     """Provision the reviewed plugin in Hermes's native per-profile discovery directory."""
     name = profile.REPOSITORY_TOOLSET
     source = root / "infra/hermes/plugins" / name
-    target = private_path(home / "plugins" / name)
     files = {
         file: (source / file).read_bytes() for file in ("plugin.yaml", "__init__.py")
     }
+    return _install_plugin(home, name, files, apply)
+
+
+def install_routines(home, *, apply=False):
+    entry = b"from emuru.hermes.routines import Routines as CronScheduler\n"
+    return _install_plugin(home, "emuru_routines", {"__init__.py": entry}, apply)
+
+
+def _install_plugin(home, name, files, apply):
+    target = private_path(home / "plugins" / name)
     missing = []
     for file, content in files.items():
         try:
             if _private_file(target / file) != content:
-                raise ValueError(
-                    "Customized repository intake plugin; explicit review required"
-                )
+                raise ValueError(f"Customized {name} plugin; explicit review required")
         except FileNotFoundError:
             missing.append(file)
     if apply and missing:
@@ -558,6 +565,14 @@ def _sync_profile(root, home, *, apply=False):
     add_dispatch_fence = "dispatch_profiles" not in kanban
     if add_dispatch_fence:
         config.setdefault("kanban", {})["dispatch_profiles"] = []
+    add_routines = False
+    for target, key, setting in (
+        (config, "timezone", "timezone"),
+        (config.setdefault("cron", {}), "provider", "cron.provider"),
+    ):
+        if target.get(key) in (None, ""):
+            target[key] = settings[setting]
+            add_routines = True
     previous = profile.expected_server(root, tools=profile.TOOLS)
     compatible = [{"vault": server}, {"vault": previous}]
     if "vault_proposal_status" in server["tools"]["include"]:
@@ -593,8 +608,10 @@ def _sync_profile(root, home, *, apply=False):
     plugin_changed = requested_intake and install_repository_plugin(
         root, home, apply=apply
     )
+    plugin_changed = install_routines(home, apply=apply) or plugin_changed
     updated = (
-        registered != {"vault": server}
+        add_routines
+        or registered != {"vault": server}
         or add_dispatch_fence
         or previous_intake != requested_intake
     )

@@ -1,5 +1,6 @@
 """Owner routines on the pinned Hermes gateway ticker."""
 
+import asyncio
 import logging
 from contextlib import contextmanager
 from datetime import datetime
@@ -10,7 +11,7 @@ from cron import delivery_queue, executions, jobs
 from cron.occurrences import scheduled_instant
 from cron.scheduler_provider import InProcessCronScheduler
 
-from emuru.hermes.profile import no_symlinks
+from emuru.hermes.profile import no_symlinks, profile_home
 
 
 @contextmanager
@@ -33,14 +34,62 @@ def _due_today(due, now):
     return due.date() == now.date() and due.timestamp() <= now.timestamp()
 
 
+def eligible_reminder(job, home, bot, owner):
+    now = hermes_time.now()
+    current = jobs.get_job(job["id"])
+    return (
+        home == profile_home() == hermes.get_process_hermes_home()
+        and hermes.get_hermes_home() == home / "emuru-routines"
+        and str(now.tzinfo) == "Europe/Rome"
+        and current
+        and jobs.is_job_runnable(current)
+        and current["name"] == "reminder"
+        and current["deliver"] == "local"
+        and current["origin"]
+        == {"platform": "telegram", "chat_id": owner, "bot_id": bot}
+        and current["prompt"] == job["prompt"]
+        and current.get("fire_claim")
+        and current["fire_claim"] == job["fire_claim"]
+        and current["schedule"]["kind"] == "once"
+        and scheduled_instant(current["schedule"]["run_at"])
+        == job["_scheduled_instant"]
+        and _due_today(
+            datetime.fromisoformat(job["_scheduled_instant"]).astimezone(now.tzinfo),
+            now,
+        )
+    )
+
+
 class Routines(InProcessCronScheduler):
     name = "emuru_routines"
 
-    def __init__(self, send):
+    def __init__(self, send=None):
         self.send = send
+        self.origin = None
 
     def start(self, stop_event, *, can_dispatch=None, **kwargs):
         home = hermes.get_hermes_home()
+
+        if self.send is None:
+            from gateway.config import Platform
+
+            adapter = kwargs["adapters"].get(Platform.TELEGRAM)
+            if not hasattr(adapter, "emuru_notice") or home != profile_home():
+                return super().start(stop_event, can_dispatch=can_dispatch, **kwargs)
+
+            self.origin, notice = adapter.emuru_notice
+
+            def send(job, late):
+                future = asyncio.run_coroutine_threadsafe(
+                    notice(job, late), kwargs["loop"]
+                )
+                try:
+                    future.result(timeout=60)
+                except TimeoutError:
+                    future.cancel()
+                    raise RuntimeError("Routine outcome unknown, no retry") from None
+
+            self.send = send
 
         def dispatch():
             if can_dispatch and not can_dispatch():
@@ -65,11 +114,20 @@ class Routines(InProcessCronScheduler):
             if (
                 not held
                 or not current
+                or current.get("origin") != job.get("origin")
+                or current["deliver"] != job["deliver"]
+                or content != current["prompt"]
                 or not jobs.is_job_runnable(current)
                 or not _due_today(due, now)
             ):
                 return "Routine no longer eligible"
-            self.send(job, now.timestamp() - due.timestamp() >= 60)
+            try:
+                self.send(job, now.timestamp() - due.timestamp() >= 60)
+            except Exception:  # noqa: BLE001 - never persist Telegram exception details
+                logging.getLogger(__name__).warning(
+                    "Owner routine unconfirmed, no retry"
+                )
+                return "Owner routine unconfirmed, no retry"
 
     def _recover(self):
         if (
@@ -85,6 +143,8 @@ class Routines(InProcessCronScheduler):
             key = job["id"]
             if (
                 not jobs.is_job_runnable(job)
+                or self.origin
+                and (job.get("origin") != self.origin or job["name"] != "reminder")
                 or job.get("run_claim")
                 or job.get("manual_run_at")
                 or job.get("deliver") != "local"

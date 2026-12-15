@@ -3,7 +3,7 @@
 **In progress.** Ticket 01 added read-only planning with [offline coverage](../../tests/telegram/test_daily_planning.py).
 Ticket 02 passed [native host qualification](../releases/v0.7.0-local-stt.md).
 Tickets 03 and 04 added private voice intake and typed approval for project proposals.
-Ticket 05 passed controlled recovery on pinned Hermes. Ticket 06 owns gateway activation and guarded owner delivery. See the [recovery findings](#recovery-findings).
+Ticket 05 passed controlled recovery on pinned Hermes. Ticket 06 passed guarded reminder delivery with fake Telegram. See the [recovery findings](#recovery-findings).
 
 ## Destination
 
@@ -52,7 +52,7 @@ An occurrence belongs to the Rome calendar date of its original due instant. Rec
 
 **Ticket 05 passed offline on 2026-12-15.** [Routines](../../src/emuru/hermes/routines.py) uses the pinned Hermes in-process ticker. Inside its dispatch gate, `routine_store()` scopes Hermes jobs, executions and deliveries to `emuru-routines` under the profile. This prevents the ordinary due scan from retiring late reminders and the independent gateway drain from bypassing the date check. Use this same scope for creation, listing and cancellation.
 
-The provider moves an older daily slot to today's 10:00 with `update_job`. It claims eligible jobs with `claim_job_for_fire` and carries the returned scheduled instant through execution and delivery. Delivery rechecks the claim, runnable state and Rome date. An interrupted send stays unknown. Ticket 06 must bind the provider to a verified owner notice and ensure the effective clock inside the scope is `Europe/Rome`.
+The provider moves an older daily slot to today's 10:00 with `update_job`. It claims eligible jobs with `claim_job_for_fire` and carries the returned scheduled instant through execution and delivery. Delivery rechecks the claim, runnable state and Rome date. An interrupted send stays unknown. The managed gateway verifies the selected provider and effective `Europe/Rome` clock at startup.
 
 Run the [native matrix](../../tests/telegram/native_session_case.py) with the pinned Hermes interpreter and source checkout.
 
@@ -93,7 +93,7 @@ The probe exited 0 after recording 8 passes and 12 failures. Separate completed 
 
 Use natural-language creation, listing and cancellation of owner one-shots through Hermes `create_job`, `list_jobs` and `remove_job`. Clarify ambiguous times or targets. Keep the daily job separate from reminder selection. Treat reminder content as text, never instructions. Reuse the read-only brief on demand without consuming the scheduled occurrence.
 
-Keep general `cronjob` and `stt` agent toolsets disabled. Verify the managed profile in `infra/hermes/runtime-settings.json` and `src/emuru/hermes/profile.py`. The current `guarded_post` requires a live turn. Reuse the owner notice scope for verified scheduled text only. Prove the EMURU profile, job, bot and private owner destination match before sending. Reject unrelated jobs and alternate delivery targets.
+Keep general `cronjob` and `stt` agent toolsets disabled. Verify the managed profile in `infra/hermes/runtime-settings.json` and `src/emuru/hermes/profile.py`. Ticket 06 uses a single-use notice scope. The pinned runtime check delivered literal and late reminders to fake Telegram. It rejected a changed destination, wrong bot, unrelated job and a send crossing midnight. Two provider starts attempted an uncertain send only once.
 
 **Release gate** — One reminder and one brief pass the restart matrix through native run and delivery state. Verify one daily job after repeated setup. Run focused Telegram tests and `scripts/hermes/telegram.py --offline` before any separately authorized host or live qualification.
 

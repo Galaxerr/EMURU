@@ -94,6 +94,11 @@ def expected_settings(root: Path, *, repository_intake=None):
         raise ProfileError(
             "Keep provider configuration, MCP registration and secrets separate"
         )
+    if (
+        settings.get("timezone") != "Europe/Rome"
+        or settings.get("cron.provider") != "emuru_routines"
+    ):
+        raise ProfileError("Owner routines require the Rome scheduler")
     if settings.get("stt.provider") != "local":
         raise ProfileError("Telegram requires local transcription")
     turns = settings.get("agent.max_turns")

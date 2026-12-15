@@ -39,6 +39,21 @@ def audit_live_profile():
         raise HealthError(error.code) from None
 
 
+def verify_routines():
+    import hermes_time
+    from cron.scheduler_provider import resolve_cron_scheduler
+
+    from emuru.deployment import install_routines
+    from emuru.hermes.routines import Routines
+
+    if (
+        install_routines(profile.profile_home())
+        or str(hermes_time.now().tzinfo) != "Europe/Rome"
+        or not isinstance(resolve_cron_scheduler(), Routines)
+    ):
+        raise HealthError("routine_provider_unavailable")
+
+
 def private_config():
     from gateway.config import Platform, load_gateway_config
 
@@ -101,6 +116,7 @@ def main():
     parser.add_argument("--runtime-check", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
+    os.environ["HERMES_TIMEZONE"] = "Europe/Rome"
     if args.runtime_check:
         runtime_home = tempfile.TemporaryDirectory(prefix="emuru-telegram-native-home-")
         os.environ["HERMES_HOME"] = runtime_home.name
@@ -242,7 +258,15 @@ def main():
                 while queue.status() != {"completed": 2}:
                     await worker.require_consumer()
                     await asyncio.sleep(0.01)
-                await worker.stop()
+                sys.path.insert(0, str(ROOT / "tests/telegram"))
+                import native_session_case as case
+
+                try:
+                    await case.check_notices(
+                        run, adapter, execution, sent, verify_routines
+                    )
+                finally:
+                    await worker.stop()
                 if (
                     calls != ["first", "second"]
                     or len(sent) != 2
@@ -251,9 +275,6 @@ def main():
                     raise RuntimeError(
                         "Native background turn/delivery contract changed"
                     )
-                sys.path.insert(0, str(ROOT / "tests/telegram"))
-                import native_session_case as case
-
                 execution.worker = native.TelegramWorker(queue, execution)
                 await case.check(run, adapter, execution.worker, directory)
                 case.check_tools(execution, directory)
@@ -273,6 +294,7 @@ def main():
         return
     config, owner = private_config()
     audit_live_profile()
+    verify_routines()
     if args.check:
         temporary = tempfile.TemporaryDirectory(prefix="emuru-telegram-check-")
         queue = queue_module.TelegramQueue(

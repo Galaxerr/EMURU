@@ -66,7 +66,15 @@ def test_cli_read_failure_redacts_private_stderr(cli):
     assert "SYNTHETIC_SECRET" not in str(error.value)
 
 
-def test_cli_modes_delegate_to_core_and_audit_has_no_writer(cli, monkeypatch, capsys):
+def test_cli_modes_delegate_to_core_and_audit_has_no_writer(
+    cli, monkeypatch, capsys, tmp_path
+):
+    from emuru.deployment import install_routines
+
+    home = tmp_path / "profiles/emuru"
+    home.mkdir(parents=True)
+    monkeypatch.setenv("EMURU_HERMES_PROFILE_HOME", str(home))
+    install_routines(home, apply=True)
     main = cli["main"]
     for mode in ([], ["--apply"], ["--offline"]):
         monkeypatch.setattr(sys, "argv", ["profile", *mode])
