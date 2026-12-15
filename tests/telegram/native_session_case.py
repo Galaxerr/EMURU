@@ -464,7 +464,7 @@ async def check_mutations(adapter, execution, directory):
     execution.mutation_target = None
 
 
-async def check_notices(run, adapter, execution, sent, verify_routines):
+async def check_notices(run, adapter, execution, sent, verify_routines, sample):
     import asyncio
     import os
     from datetime import timedelta
@@ -479,30 +479,62 @@ async def check_notices(run, adapter, execution, sent, verify_routines):
     from emuru.hermes.routines import Routines, routine_store
 
     home = get_hermes_home() / "profiles/emuru"
-    home.mkdir(parents=True)
+    home.mkdir(parents=True, exist_ok=True)
     (home / "config.yaml").write_text(
         "timezone: Europe/Rome\ncron:\n  provider: emuru_routines\n"
     )
     install_routines(home, apply=True)
     origin = {"platform": "telegram", "chat_id": 42, "bot_id": 7}
-    with (
-        patch.dict(
-            os.environ, HERMES_HOME=str(home), EMURU_HERMES_PROFILE_HOME=str(home)
-        ),
-        patch.object(execution.queue, "path", home / "emuru-telegram/queue.sqlite3"),
+    with patch.dict(
+        os.environ, HERMES_HOME=str(home), EMURU_HERMES_PROFILE_HOME=str(home)
     ):
         verify_routines()
-        now = hermes_time.now().replace(hour=16, minute=0, second=0, microsecond=0)
+        now = hermes_time.now().replace(
+            year=2027, month=3, day=27, hour=16, minute=0, second=0, microsecond=0
+        )
+        uid = 2
+
+        async def ask(text, *, voice=False):
+            nonlocal uid
+            uid += 1
+            message = dict(sample["message"], message_id=uid, text=text)
+            if voice:
+                del message["text"]
+                message["voice"] = {"file_id": "sample"}
+            update = {"update_id": uid, "message": message}
+            async with asyncio.timeout(5):
+                with patch.object(execution, "_transcribe", return_value=text):
+                    execution.worker.stage(7, [update, update], "synthetic")
+                    while execution.queue.status() != {"completed": uid}:
+                        await asyncio.sleep(0.01)
+            return sent.pop()
+
         with (
             patch.object(hermes_time, "now", lambda: now),
             patch.object(jobs, "_hermes_now", lambda: now),
         ):
+            request = "Remind me tomorrow at 16:00 to /delete *literal*"
+            for when in (
+                "",
+                "today at 15:59",
+                "tomorrow at 02:30",
+                "2027-10-31 at 02:30",
+            ):
+                assert "Which" in await ask(f"Remind me {when} to call")
+            confirm = await ask(request, voice=True)
+            assert "No pending" in await ask("List my reminders")
+            assert "2027-03-28 16:00" in await ask(confirm.split(": ", 1)[1])
+            await ask(request)
+            assert "2027-03-28 16:00" in await ask(
+                "Remind me to call tomorrow at 16:00"
+            )
+            assert "Which" in await ask("Cancel my reminder")
+            now += timedelta(days=1)
             with (
                 routine_store(),
                 patch.object(jobs, "_hermes_now", lambda: now - timedelta(days=2)),
             ):
                 for minutes, text, target in (
-                    (0, "/delete *literal*", origin),
                     (360, "late", origin),
                     (1440, "expired", origin),
                     (0, "foreign", origin | {"chat_id": 43}),
@@ -519,6 +551,24 @@ async def check_notices(run, adapter, execution, sent, verify_routines):
                         deliver="local",
                         origin=target,
                     )
+                jobs.create_job(
+                    "brief", "0 10 * * *", name="brief", deliver="local", origin=origin
+                )
+            pending = await ask("list reminders")
+            assert pending.count("/delete *literal*") == 1
+            assert not any(
+                word in pending
+                for word in ("brief", "expired", "foreign", "wrong bot", "unrelated")
+            )
+            key = next(
+                line.split()[0]
+                for line in pending.splitlines()
+                if line.endswith("call")
+            )
+            cancel = f"Cancel reminder {key}"
+            assert cancel in await ask(cancel, voice=True)
+            assert "Cancelled" in await ask(cancel)
+            assert "Which" in await ask(cancel)
             bot = type(adapter._app.bot)
             send = bot.send_message
             attempts = []
@@ -548,6 +598,7 @@ async def check_notices(run, adapter, execution, sent, verify_routines):
                         adapters={run.Platform.TELEGRAM: adapter},
                         loop=asyncio.get_running_loop(),
                     )
+            assert "No pending" in await ask("list reminders")
             assert attempts == [1]
             assert sorted(sent[2:]) == ["/delete *literal*", "Late reminder: late"], (
                 sent[2:]
@@ -563,10 +614,11 @@ def check_routines(day, at, stage):
     from cron import delivery_queue, executions, jobs
     from hermes_constants import get_hermes_home
 
-    from emuru.hermes.routines import Routines, routine_store
+    from emuru.hermes.routines import Routines, reminder_request, routine_store
 
     home = get_hermes_home()
-    assert home.name.startswith("emuru-cron-")
+    assert home.parent.parent.name.startswith("emuru-cron-")
+    home.mkdir(parents=True, exist_ok=True)
     (home / "config.yaml").write_text("timezone: UTC\n")
     zone = hermes_time.now().tzinfo
     assert str(zone) == "Europe/Rome"
@@ -589,7 +641,14 @@ def check_routines(day, at, stage):
             reminder(due if at != "00:01" else today - timedelta(minutes=1))
             reminder(due + timedelta(days=1))
             jobs.pause_job(reminder(due))
-            jobs.remove_job(reminder(due))
+            origin = {"platform": "telegram", "chat_id": 42, "bot_id": 7}
+            key = jobs.create_job(
+                "cancel me",
+                due.isoformat(),
+                name="reminder",
+                deliver="local",
+                origin=origin,
+            )["id"]
             brief = jobs.create_job(
                 "brief", "0 10 * * *", name="brief", deliver="local"
             )
@@ -608,6 +667,7 @@ def check_routines(day, at, stage):
             else:
                 clock = early
                 assert jobs.claim_job_for_fire(held)
+        assert "Cancelled" in reminder_request(f"Cancel reminder {key}", origin, False)
         if stage == "create":
             return
 
@@ -667,12 +727,16 @@ if __name__ == "__main__":
 
         def exercise(day, at, *stages):
             with tempfile.TemporaryDirectory(prefix="emuru-cron-") as home:
+                home = str(Path(home) / "profiles/emuru")
                 for stage in stages:
                     result = subprocess.run(
                         [sys.executable, "-I", *sys.argv, day, at, stage],
                         check=False,
                         env=dict(
-                            os.environ, HERMES_HOME=home, HERMES_TIMEZONE="Europe/Rome"
+                            os.environ,
+                            HERMES_HOME=home,
+                            EMURU_HERMES_PROFILE_HOME=home,
+                            HERMES_TIMEZONE="Europe/Rome",
                         ),
                     )
                     assert result.returncode == (73 if stage == "crash" else 0), stage

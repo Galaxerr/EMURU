@@ -1,4 +1,4 @@
-2026-12-15 13:52 UTC
+2026-12-15 14:02 UTC
 
 # EMURU session handoff
 
@@ -21,13 +21,18 @@ is missing, recover the original ticket before implementing it.
 | 04 · Voice project proposals | `1ea712c`, [runtime tests](../tests/telegram/test_telegram_runtime.py) |
 | 05 · Cron recovery passed offline | [controlled results](plans/EMURU-v0.7.0-implementation-plan.md#recovery-findings) |
 | 06 · Guarded owner delivery passed offline | [Native one-shots](../tests/telegram/native_session_case.py), `scripts/hermes/telegram.sh --runtime-check` |
+| 07 · Conversational reminders passed offline | [Native Telegram and restart cases](../tests/telegram/native_session_case.py) |
 
 ## 09 · Release decision — NO-GO
 
-Continue with 07 on pinned Hermes `7157422`. Create one-shots inside
-`routine_store()` with `name="reminder"`, `deliver="local"` and the verified
-Telegram origin (platform, integer chat_id and bot_id). Ticket 08 owns the
-scheduled brief. No live profile was changed.
+Continue with 08 on pinned Hermes `7157422`. Reuse `routine_store()` and
+extend the reminder-only delivery checks for the scheduled brief.
+No live profile was changed.
+
+Try “Remind me tomorrow at 16:00 to call Sam”, “List my reminders” and
+“Cancel reminder ID” using the listed ID. Times use Europe/Rome. Voice
+changes require typing the exact request shown. Both DST transitions and
+cancellation across restarts passed the 20-case recovery matrix.
 
 Voice intake and revision-bound typed approval passed offline tests with fake
 Telegram and transcription. Two process restarts after each of a completed and
@@ -35,7 +40,7 @@ an abandoned fake delivery produced no duplicate sends. The abandoned send
 remained unknown. Live voice, reminders, scheduled briefs and the integrated
 delivery matrix remain unverified. No live qualification was authorized.
 
-Offline checks for ticket 06 guarded delivery on 2026-12-15 all exited 0.
+Offline checks for ticket 07 reminders on 2026-12-15 all exited 0.
 
 | Command | Result |
 | --- | --- |

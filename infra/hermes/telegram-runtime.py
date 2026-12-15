@@ -165,7 +165,9 @@ def main():
     if args.runtime_check:
         with tempfile.TemporaryDirectory(prefix="emuru-telegram-native-") as directory:
             queue = queue_module.TelegramQueue(
-                Path(directory) / "queue.sqlite3", settings, 42
+                Path(runtime_home.name) / "profiles/emuru/emuru-telegram/queue.sqlite3",
+                settings,
+                42,
             )
             from gateway.config import PlatformConfig
             from gateway.status import flush_runtime_status
@@ -264,15 +266,11 @@ def main():
 
                 try:
                     await case.check_notices(
-                        run, adapter, execution, sent, verify_routines
+                        run, adapter, execution, sent, verify_routines, updates[0]
                     )
                 finally:
                     await worker.stop()
-                if (
-                    calls != ["first", "second"]
-                    or len(sent) != 2
-                    or queue.status() != {"completed": 2}
-                ):
+                if calls != ["first", "second"] or len(sent) != 2:
                     raise RuntimeError(
                         "Native background turn/delivery contract changed"
                     )

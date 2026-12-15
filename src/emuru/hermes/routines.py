@@ -2,8 +2,9 @@
 
 import asyncio
 import logging
+import re
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import hermes_constants as hermes
 import hermes_time
@@ -28,6 +29,82 @@ def routine_store():
             yield
     finally:
         hermes.reset_hermes_home_override(token)
+
+
+def reminder_request(text, origin, voice):
+    home = profile_home()
+    if home != hermes.get_hermes_home() or home != hermes.get_process_hermes_home():
+        raise ValueError("Wrong reminder profile")
+    with routine_store():
+        now = hermes_time.now()
+        pending = {
+            job["id"]: job
+            for job in jobs.list_jobs()
+            if jobs.is_job_runnable(job)
+            and job["name"] == "reminder"
+            and job["deliver"] == "local"
+            and job.get("origin") == origin
+            and job["schedule"]["kind"] == "once"
+            and not job.get("fire_claim")
+            and not job.get("run_claim")
+            and not job.get("manual_run_at")
+            and not job.get("latest_execution")
+            and job.get("next_run_at")
+            and job["next_run_at"][:10] >= now.date().isoformat()
+        }
+        if text.lower().startswith(("list", "show")):
+            return (
+                "\n".join(
+                    f"{key} {job['next_run_at'][:16].replace('T', ' ')} Rome — {job['prompt']}"
+                    for key, job in pending.items()
+                )
+                or "No pending reminders."
+            )
+        if text.lower().startswith("cancel"):
+            key = text.split()[-1]
+            if (
+                re.fullmatch(r"cancel (?:my )?reminder \S+", text, re.IGNORECASE)
+                and key in pending
+            ):
+                if voice:
+                    return f"Type to confirm: Cancel reminder {key}"
+                if jobs.remove_job(key):
+                    return f"Cancelled reminder {key}."
+            return "Which reminder? List reminders, then type ‘Cancel reminder ID’."
+        day_pattern = r"(?P<day>today|tomorrow|\d{4}-\d{2}-\d{2}) "
+        at = r"at (?P<clock>\d{1,2}:\d{2})"
+        flags = re.IGNORECASE | re.DOTALL
+        match = re.fullmatch(
+            f"remind me (?:{day_pattern})?{at} to (?P<text>.+)", text, flags
+        ) or re.fullmatch(f"remind me to (?P<text>.+?) {day_pattern}{at}", text, flags)
+        clarify = "Which future Rome time and message? Try ‘Remind me tomorrow at 16:00 to call Sam’."
+        if not match or not (prompt := match["text"].strip()):
+            return clarify
+        clock = match["clock"]
+        day = (match["day"] or "today").lower()
+        if day in ("today", "tomorrow"):
+            day = str(now.date() + timedelta(days=day == "tomorrow"))
+        try:
+            due = datetime.strptime(f"{day} {clock}", "%Y-%m-%d %H:%M").replace(
+                tzinfo=now.tzinfo
+            )
+        except ValueError:
+            return clarify
+        # Rome gaps and folds both change offset when fold is toggled.
+        if due.utcoffset() != due.replace(fold=1).utcoffset() or due <= now:
+            return clarify
+        if len(prompt) + len("Late reminder: ") > 4096:
+            return "Please shorten the reminder for Telegram."
+        if voice:
+            return f"Type to confirm: Remind me {due:%Y-%m-%d at %H:%M} to {prompt}"
+        if not any(
+            j["prompt"] == prompt and j["next_run_at"] == due.isoformat()
+            for j in pending.values()
+        ):
+            jobs.create_job(
+                prompt, due.isoformat(), name="reminder", deliver="local", origin=origin
+            )
+        return f"Reminder set for {due:%Y-%m-%d %H:%M} Europe/Rome."
 
 
 def _due_today(due, now):

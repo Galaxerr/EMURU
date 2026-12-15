@@ -707,6 +707,26 @@ class NativeTelegram:
             qualified_response,
         )
 
+        if re.match(
+            r"(?:remind me|(?:list|show|cancel) (?:my )?reminders?)\b",
+            text.strip(),
+            re.IGNORECASE,
+        ):
+            from emuru.hermes.routines import reminder_request
+
+            uid = payload["update_id"]
+            origin, _ = self._app.adapter.emuru_notice
+            if not voice and text.lower().strip().startswith(("remind", "cancel")):
+                self.queue.mark_tools_started(self.identity()[0], uid)
+            reply = reminder_request(text.strip(), origin, voice)
+            with self._turn_scope(uid, session_key, notice=True):
+                for start in range(0, len(reply), 4096):
+                    await self._app.bot.send_message(
+                        chat_id=self.queue.owner_id,
+                        text=reply[start : start + 4096],
+                        parse_mode=None,
+                    )
+            return TurnResult(True)
         handled = False if voice else await handle(self, payload, session_key)
         if isinstance(handled, str):
             text = handled
