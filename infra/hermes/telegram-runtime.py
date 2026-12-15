@@ -168,6 +168,7 @@ def main():
                 Path(directory) / "queue.sqlite3", settings, 42
             )
             from gateway.config import PlatformConfig
+            from gateway.status import flush_runtime_status
             from telegram import User
             from telegram.ext import Application
 
@@ -288,6 +289,7 @@ def main():
                 await adapter.disconnect()
 
             asyncio.run(asyncio.wait_for(native_replay(), timeout=30))
+            assert flush_runtime_status()
             queue.close()
         print("Pinned Hermes runtime / native Telegram guard seams: PASS (no network)")
         runtime_home.cleanup()
