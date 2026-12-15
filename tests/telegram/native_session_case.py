@@ -560,7 +560,8 @@ async def check_notices(run, adapter, execution, sent, verify_routines, sample):
             assert "Old task" in daily.facts(
                 execution.mutation_target, execution.root, 42, 7, now.timestamp()
             )
-            content = """- [ ] New task
+            content = (
+                """- [ ] New task
 ## Commitments
 - 2027-03-28T17:00 Meet Sam
 ## Next actions
@@ -568,6 +569,9 @@ async def check_notices(run, adapter, execution, sent, verify_routines, sample):
 ## Blockers
 - Missing key
 """
+                + "- [ ] "
+                + "x" * 4100
+            )
             note.write_text(content)
             pending = await ask("list reminders")
             assert pending.count("/delete *literal*") == 1
@@ -622,6 +626,7 @@ async def check_notices(run, adapter, execution, sent, verify_routines, sample):
                     len(briefs) == 1 and briefs[0]["schedule"]["expr"] == "0 10 * * *"
                 )
             (brief,) = [text for text in sent[2:] if "**Stored facts**" in text]
+            assert len(brief) <= 4096 and "omitted" in brief
             facts, advice = brief.split("**Suggestions**")
             assert (
                 facts.startswith("Late") and "Old task" not in facts and advice.strip()

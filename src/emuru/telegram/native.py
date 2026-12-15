@@ -225,6 +225,7 @@ class NativeTelegram:
                 self.queue.owner_id,
                 self.identity()[0],
                 hermes_time.now().timestamp(),
+                scheduled=True,
             )
             text = ("Late daily brief\n" if late else "") + daily.render(
                 evidence,

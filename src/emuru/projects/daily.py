@@ -22,7 +22,7 @@ def render(evidence, advice):
     return f"{evidence}\n\n**Suggestions**\n{advice}" if advice else advice
 
 
-def facts(target, root, owner, bot, timestamp):
+def facts(target, root, owner, bot, timestamp, *, scheduled=False):
     now = datetime.fromtimestamp(timestamp, UTC)
     today = now.astimezone(ROME).date()
     tasks, commitments, actions, blockers = [], [], [], []
@@ -147,16 +147,27 @@ def facts(target, root, owner, bot, timestamp):
     except (ImportError, OSError, ValueError, sqlite3.Error):
         unavailable.append("project status")
 
-    lines = ["**Stored facts**"]
+    sections = ["**Stored facts**"]
     for title, entries in (
         ("Open tasks", tasks),
         ("Commitments in the next 24 hours", commitments),
         ("Project next actions", actions),
         ("Operational blockers", blockers),
     ):
-        lines.append(title)
-        lines.extend(entries or ["No confirmed matches" if unavailable else "None"])
-    lines.extend(conflicts.values())
+        empty = "No confirmed matches" if unavailable else "None"
+        sections.append("\n".join([title, *(entries or [empty])]))
+    warnings = list(conflicts.values())
     if unavailable:
-        lines.append("Evidence unavailable: " + ", ".join(unavailable))
-    return "\n".join(lines)
+        warnings.append("Evidence unavailable: " + ", ".join(unavailable))
+    if warnings:
+        sections.append("\n".join(warnings))
+    evidence = "\n".join(sections)
+    if scheduled and len(evidence) > 3900:
+        # Reserve space for lateness and advice. Keep citations intact across five sections.
+        evidence = "\n".join(
+            part
+            if len(part) <= 740
+            else part[:740].rpartition("\n")[0] + "\n… more omitted"
+            for part in sections
+        )
+    return evidence
