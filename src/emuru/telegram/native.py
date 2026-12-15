@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import time
 import traceback
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1929,15 +1929,13 @@ class NativeTelegram:
                         "text": data.get("text", ""),
                     }
                 try:
-                    return await post(bot, endpoint, data, *args, **kwargs)
+                    with suppress(Exception):
+                        return await post(bot, endpoint, data, *args, **kwargs)
                 except asyncio.CancelledError:
                     turn.failed |= endpoint != "sendChatAction"
                     raise
-                except Exception:  # noqa: BLE001
-                    turn.failed |= endpoint != "sendChatAction"
-                    raise RuntimeError(
-                        "Telegram egress outcome is uncertain; no retry"
-                    ) from None
+                turn.failed |= endpoint != "sendChatAction"
+                raise RuntimeError("Telegram egress outcome is uncertain; no retry")
             return await post(bot, endpoint, data, *args, **kwargs)
 
         native_factory = Runner._create_adapter

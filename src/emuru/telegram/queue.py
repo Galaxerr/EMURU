@@ -505,7 +505,6 @@ def admit_update(update, owner_id, settings, now, bot_username="", bot_id=None):
             or not re.fullmatch(r"[a-zA-Z0-9_-]{1,512}", file_id)
         ):
             return None
-        # Reserved queue encoding. /voice is never an admitted text command.
         return {
             "update_id": update["update_id"],
             "message": {**msg, "text": "/voice " + file_id},

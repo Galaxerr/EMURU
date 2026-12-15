@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import re
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta
 
 import hermes_constants as hermes
@@ -90,7 +90,6 @@ def reminder_request(text, origin, voice):
             )
         except ValueError:
             return clarify
-        # Rome gaps and folds both change offset when fold is toggled.
         if due.utcoffset() != due.replace(fold=1).utcoffset() or due <= now:
             return clarify
         if len(prompt) + len("Late reminder: ") > 4096:
@@ -233,13 +232,12 @@ class Routines(InProcessCronScheduler):
                 or not _due_today(due, now)
             ):
                 return "Routine no longer eligible"
-            try:
+            with suppress(Exception):
                 self.send(job, now.timestamp() - due.timestamp() >= 60)
-            except Exception:  # noqa: BLE001 - never persist Telegram exception details
-                logging.getLogger(__name__).warning(
-                    "Owner routine unconfirmed, no retry"
-                )
-                return "Owner routine unconfirmed, no retry"
+                return None
+            message = "Owner routine unconfirmed, no retry"
+            logging.getLogger(__name__).warning(message)
+            return message
 
     def _recover(self):
         if (

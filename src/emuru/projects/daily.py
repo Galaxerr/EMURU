@@ -163,7 +163,6 @@ def facts(target, root, owner, bot, timestamp, *, scheduled=False):
         sections.append("\n".join(warnings))
     evidence = "\n".join(sections)
     if scheduled and len(evidence) > 3900:
-        # Reserve space for lateness and advice. Keep citations intact across five sections.
         evidence = "\n".join(
             part
             if len(part) <= 740
