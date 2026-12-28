@@ -4,11 +4,24 @@ EMURU is a self-hosted knowledge assistant for an Obsidian vault. Chat privately
 with your Telegram bot to find notes, follow links, save Inbox notes, and review
 proposed project or task changes. Conversation history persists across restarts.
 
-**v0.7.0 is in development.** Ask “What should I prioritize today?” in
-private Telegram. The read-only review separates stored facts from suggestions
-and points back to the notes and project status it used. Local speech recognition
-passed a host check. Telegram voice intake, reminders and scheduled briefs
-remain disabled.
+**v0.7.0 adds private voice notes, one-shot reminders and a daily brief.**
+Ask “What should I prioritize today?” for a read-only review of open tasks,
+upcoming commitments, project next actions and blockers. The bot cites its
+sources under **Stored facts** and gives advice under **Suggestions**.
+The same review runs daily at 10:00 Europe/Rome. Asking early keeps the
+scheduled brief in place.
+
+- Record a Telegram voice note such as “Create a project note called Orbit
+  with a task to book a room.” Review the preview and type your approval
+  as a reply to the latest version. Spoken approval cannot save a note.
+- Try “Remind me tomorrow at 16:00 to call Sam”, “List my reminders” or
+  “Cancel my reminder to call Sam”. The bot uses Rome time and keeps job
+  IDs internal. For voice changes, type the confirmation the bot shows.
+
+Docker includes local Whisper transcription. Provision the model cache
+before using voice offline. A transcript can reach the selected cloud model.
+See [voice and routine setup](docs/RUNBOOK.md#voice-and-reminders) and
+[qualification limits](docs/releases/v0.7.0-acceptance.md).
 
 Ask the private Telegram bot to edit an enrolled repository under
 standing authority. A restricted Hermes coder runs the enrolled checks and an
@@ -94,13 +107,16 @@ scripts/service/sleep.sh
 ```
 
 Wait for fresh `EMURU READY` before sending work. Only your configured Telegram
-account, in a private text chat, can use the bot. Services do not restart
+account, in a private chat, can use the bot. Services do not restart
 automatically after reboot; inspect status and wake explicitly.
 
 ## Approve changes
 
-Review the complete proposal, then pause Obsidian, synchronization and other vault
-writers before choosing Accept. Reject or reply with edits to change the proposal.
+Pause Obsidian, synchronization and other vault writers before approving.
+For a voice request, type “I accept” in reply to the latest preview.
+Buttons and standalone commands cannot approve a voice proposal.
+For an ordinary text proposal, review the complete preview before choosing
+Accept. Reject or reply with edits to change the proposal.
 For verified-result capture, use the exact preview approval instruction; a fresh
 `capture-new` flow replaces generic revision. Commands for ordinary proposals are
 available when replying or using buttons is inconvenient:
@@ -134,7 +150,8 @@ runtime, gateway, lifecycle and rollback without a live Telegram poller.
 
 - [RUNBOOK](docs/RUNBOOK.md): setup, daily operation and troubleshooting.
 - [ARCHITECTURE](docs/ARCHITECTURE.md): repository map, state and safety boundaries.
-- [Session handoff](docs/HANDOFF.md) identifies the next ticket and verification steps.
-- [v0.7.0 plan](docs/plans/EMURU-v0.7.0-implementation-plan.md) tracks routines and voice input.
+- [Session handoff](docs/HANDOFF.md) covers verification and remaining deployment work.
+- [v0.7.0 implementation](docs/releases/v0.7.0-implementation.md) records all nine tickets and links to the recovery matrix.
+- [Release acceptance](docs/releases/v0.7.0-acceptance.md) separates live evidence from controlled checks.
 - [Local speech qualification](docs/releases/v0.7.0-local-stt.md) records the host checks.
 - [Deployment backlog](docs/deployment-backlog.md): future permanent-host setup and recovery tooling.

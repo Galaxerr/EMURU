@@ -1,9 +1,9 @@
 # EMURU v0.7.0 implementation plan
 
-**In progress.** Ticket 01 added read-only planning with [offline coverage](../../tests/telegram/test_daily_planning.py).
-Ticket 02 passed [native host qualification](../releases/v0.7.0-local-stt.md).
-Tickets 03 and 04 added private voice intake and typed approval for project proposals.
-Ticket 05 passed controlled recovery on pinned Hermes. Ticket 06 passed guarded reminder delivery with fake Telegram. See the [recovery findings](#recovery-findings).
+**Complete · 2026-12-28.** See the [implementation record](../releases/v0.7.0-implementation.md)
+for all nine tickets and the [acceptance report](../releases/v0.7.0-acceptance.md)
+for the disposable GO decision. The owner deferred the live on-time brief
+observation. The original plan follows, with recovery results recorded below.
 
 ## Destination
 
@@ -28,7 +28,7 @@ Show overdue and current open tasks, commitments in the next 24 hours, project n
 Verify the host against [the pinned Hermes revision](../../infra/hermes/runtime-lock.json). First exercise native Telegram voice handling with local `faster-whisper`, explicit `stt.provider=local` and no cloud fallback. Check actual provider selection, a known utterance, silence and unavailable local STT. Stop on failure before considering a wrapper, installation or provider change.
 
 - Align `infra/hermes/telegram-settings.json`, `src/emuru/telegram/queue.py` and `src/emuru/hermes/profile.py`. Admit only fresh private owner voice notes in addition to existing allowed inputs. Reject mixed media, forwarded voice, files and generic audio before retrieval. Keep owner, bot, age and duplicate checks.
-- In `src/emuru/telegram/native.py`, scope `getFile` to the admitted voice file. Reuse Hermes Telegram media handling and `gateway/run_inbound.py` transcription. Preserve the update identity and voice origin through `TelegramWorker.once`, `route` and `_execute`. Both routing and project handling currently expect text. Avoid a second dispatch or a second transcription.
+- In `src/emuru/telegram/native.py`, scope `getFile` to the admitted voice file. Reuse Hermes Telegram media handling and `gateway/run_inbound.py` transcription. Preserve the update identity and voice origin through `TelegramWorker.once`, `route` and `_execute`. Preserve the existing text path for both routing and project handling. Avoid a second dispatch or a second transcription.
 - Apply existing text limits and approval checks. Spoken approval or control language cannot authorize sensitive effects. Require typed confirmation for sensitive requests originating by voice. Empty or failed STT requests a retry without acting.
 
 **Proof** — Extend `tests/telegram/test_telegram_queue.py` and `test_telegram_runtime.py`. Compare the same project/task request by text and voice through completion, including confirmation. Verify rejected media causes no download, duplicate updates cause no repeated effect and existing text/button behavior remains intact.
@@ -99,4 +99,4 @@ Keep general `cronjob` and `stt` agent toolsets disabled. Verify the managed pro
 
 ## Out of scope
 
-Calendar and mail connectors, arbitrary recurring reminders, automatic consolidation writes, decay heuristics, additional routines, new dependencies and paid provider changes.
+Calendar and mail connectors, arbitrary recurring reminders, automatic consolidation writes, decay heuristics, additional routines and general provider changes. The owner separately authorized the pinned Docker speech extra and bounded Groq qualification.

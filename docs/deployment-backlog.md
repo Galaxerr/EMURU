@@ -1,8 +1,10 @@
 # Permanent-host deployment backlog
 
-Permanent-host certification remains separate from [v0.7.0 development](plans/EMURU-v0.7.0-implementation-plan.md).
-The [speech check](releases/v0.7.0-local-stt.md) used a disposable host profile.
-Deployment still requires verification of the deployed image and its runtime.
+Permanent-host certification remains separate from [v0.7.0 acceptance](releases/v0.7.0-acceptance.md).
+Verify the rebuilt image, complete Whisper cache and Groq route under the
+deployed limits. The disposable gateway used qualification-only pacing.
+Confirm a single on-time 10:00 Europe/Rome brief during an authorized window
+and verify the restored routine store preserves delivery history.
 The temporary laptop does not require production certification. These
 items are out of scope for development acceptance, not failed tests or waived
 security mechanisms. No infrastructure or additional rollback image is requested

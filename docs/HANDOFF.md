@@ -1,6 +1,6 @@
-2026-12-15 19:11 UTC
-
 # EMURU session handoff
+
+**2026-12-28 · v0.7.0 complete locally.**
 
 This snapshot was accurate when written. Recheck the branch, working tree,
 remote, CI, pull requests and issue status before acting.
@@ -9,9 +9,9 @@ remote, CI, pull requests and issue status before acting.
 
 Start with `git status -sb` and `git log -6 --oneline`. The branch was
 `feat/v0.7.0-routines-and-voice-input`. Read [AGENTS.md](../AGENTS.md) and
-the [v0.7.0 plan](plans/EMURU-v0.7.0-implementation-plan.md). The detailed
-spec and tickets live locally under `.scratch/emuru-v0.7.0/`. If that directory
-is missing, recover the original ticket before implementing it.
+the [implementation record](releases/v0.7.0-implementation.md). No ticket
+remains open. Verify the rebuilt image and CI for the release checkout
+before any rollout. The private test profile and vault were removed.
 
 | Work | Where to verify |
 | --- | --- |
@@ -42,7 +42,7 @@ Scheduled suggestions use local guidance. Long briefs omit whole entries
 to fit one message. On-demand planning remains independent.
 
 Try “Remind me tomorrow at 16:00 to call Sam”, “List my reminders” and
-“Cancel my reminder to call Sam”. Times use Europe/Rome. Voice
+“Cancel my reminder to call Sam”. Times use Europe/Rome. Voice reminder
 changes require typing the exact request shown. Both DST transitions and
 cancellation across restarts passed the 20-case recovery matrix.
 
@@ -81,7 +81,7 @@ unchanged between image build and verification to preserve the source hash.
 
 - The last host run used Hermes' managed environment. Check the interpreter
   selected by Hermes if imports fail. EMURU's uv environment is separate.
-- Ticket 02 permission covered that installation and disposable qualification.
+- The authorized live turns are complete.
   Obtain separate authorization for further installs, live checks or paid calls.
 - Use focused pytest cases and the [runbook](RUNBOOK.md#run-tests). For CI
   reproduction, use the repository workflow with

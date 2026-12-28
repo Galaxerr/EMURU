@@ -2,7 +2,7 @@
 
 Stage an entire poll batch durably before native acknowledgement. If staging fails or the consumer stops, leave unstaged updates unacknowledged. Count every fetched update, including filtered inputs, status requests, and duplicates. Only the durable worker admits queued requests into native handlers, after readiness and outside native startup buffering. Prevent a second native text batch from joining the same durable turn. Native controls are new actions, but update IDs still guard against replay.
 
-Normalize the raw Telegram boundary before producing trusted text. PTB serializes absent service flags as false even for plain text. Service, edit, media, reply, and forward metadata cannot establish prompt content or approval authority. Persist a bound command so reply metadata has no role after restart. Stored draft context stays outside the bounded authenticated envelope, and approval bindings survive terminal receipt pruning and cannot authorize a replacement generation.
+Normalize the raw Telegram boundary before producing trusted text. PTB serializes absent service flags as false even for plain text. Service, edit, media, reply, and forward metadata cannot establish prompt content or approval authority. For private voice notes, retrieve only the admitted file and retain voice origin after local transcription. A transcript cannot grant approval. Persist a bound command so reply metadata has no role after restart. Stored draft context stays outside the bounded authenticated envelope, and approval bindings survive terminal receipt pruning and cannot authorize a replacement generation.
 
 Render the stored-proposal acknowledgement without tool invocation. Groq can otherwise parse acknowledgement text as a tool call when tools are enabled.
 

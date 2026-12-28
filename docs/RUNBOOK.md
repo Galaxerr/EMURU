@@ -5,7 +5,7 @@ runtime; host scripts are operator tools. For capabilities and credentials, star
 with [README](../README.md). Permanent-host certification is tracked separately in
 [the deployment backlog](deployment-backlog.md).
 
-**v0.7.0 is in development.** Repository execution and publication remain
+**[v0.7.0 implementation](releases/v0.7.0-implementation.md)** is complete. Repository execution and publication remain
 opt-in. Verify the matching source and image before deploying this checkout.
 
 ## Review the day
@@ -15,9 +15,50 @@ references under **Stored facts** before acting on **Suggestions**. An
 unavailable source leaves a gap in the review. Retry after restoring access.
 The review does not change task state or schedule a message.
 
-[Host qualification](releases/v0.7.0-local-stt.md) covered local transcription
-in a disposable profile. Continue using text. Voice intake, one-shot reminders
-and scheduled briefs are pending in the [plan](plans/EMURU-v0.7.0-implementation-plan.md).
+The gateway schedules one daily brief at 10:00 Europe/Rome. It reads fresh
+evidence at execution time and fits complete entries into one message.
+An on-demand review leaves the scheduled slot intact.
+
+## Voice and reminders
+
+Before starting the poller, verify the [managed settings](../infra/hermes/runtime-settings.json)
+and [private voice policy](../infra/hermes/telegram-settings.json). Use the
+managed profile installer for the `emuru_routines` provider. The effective
+timezone, including any `HERMES_TIMEZONE` override, must be `Europe/Rome`.
+Keep the general `cronjob` and `stt` agent toolsets disabled.
+
+The Docker build installs the pinned Hermes `stt-whisper` extra. For offline
+speech, provision the complete Whisper `base` cache for the runtime user,
+including the model blobs referenced by the snapshot. Verify a known clip
+with network access disabled before relying on voice. The image alone does
+not supply the weights. With `stt.provider=local`, failed or empty transcription
+prompts a retry. Type the request if the backend is unavailable. Audio stays
+out of cloud transcription. The transcript and task context may go to Groq.
+
+Send a fresh microphone recording in the owner's private chat. Forwarded
+recordings, audio attachments and mixed media are unsupported. For a project
+or task change, pause external writers, review the latest preview and type
+“I accept” in direct reply. A spoken decision, button or standalone apply
+command cannot approve a voice proposal.
+
+| Private message | Expected behavior |
+| --- | --- |
+| Remind me tomorrow at 16:00 to call Sam | Schedule one literal reminder in Rome time. |
+| List my reminders | Show upcoming reminders in time order without internal IDs or the daily brief. |
+| Cancel my reminder to call Sam | Cancel a single match. If several match, type the dated choice the bot offers. |
+
+Use today, tomorrow or `YYYY-MM-DD` and a future 24-hour time. Choose another
+time if the clock change skips or repeats it. For voice creation or cancellation,
+type the exact confirmation shown. Reminder text never runs as an instruction.
+
+After downtime, expect late delivery only for items due today in Rome.
+The gateway suppresses earlier dates even if already queued. Inspect uncertain
+sends before rescheduling. Keep the profile's `emuru-routines/` store with
+the rest of the stopped backup. Do not recreate the daily job manually.
+
+[Disposable qualification](releases/v0.7.0-acceptance.md) observed a late
+brief. The live on-time check remains deferred. The successful voice test
+used a paced Groq gateway. Ordinary deployments do not include that pacing.
 
 ## GitHub App identity qualification
 
@@ -213,23 +254,22 @@ histories, vault bindings and deployment metadata. If state already exists, use
 1. Install the development dependencies and fill the owner-owned, mode-0600 root
    `.env` as described in README. Set the absolute Git vault path and owner ID.
 2. Select a private model route. The current picker requires an accessible Ollama
-   daemon inventory containing a cloud primary and an installed local candidate.
+   daemon for the installed local candidate. Only an Ollama primary also
+   needs a cloud model in that inventory.
    The candidate is retained configuration only: selection does not download weights,
-   qualify a model, or enable automatic local inference. Substitute actual model IDs:
+   qualify a model, or enable automatic local inference. Replace `LOCAL_MODEL` with its installed ID.
 
    ```bash
    install -d -m 700 "$HOME/.local/state/emuru"
    uv run --frozen python scripts/hermes/ollama.py --list
    uv run --frozen python scripts/hermes/ollama.py \
      --route "$HOME/.local/state/emuru/route.json" \
-     --primary CLOUD_MODEL --local-candidate LOCAL_MODEL
+     --provider groq --primary openai/gpt-oss-120b --local-candidate LOCAL_MODEL
    ```
 
-   Add `--provider gemini` or `--provider openai-api` for another primary provider.
-   Groq is the picker's development candidate default. Use
-   `--provider groq --primary openai/gpt-oss-120b`; use `--provider ollama`
-   explicitly for the previous cloud route. Keep the
-   key exclusively in the owner-owned mode-0600 workspace `.env`. Groq launch
+   Groq is the default. To switch providers, replace both the provider and
+   primary model with a matching selection for `gemini`, `openai-api` or `ollama`.
+   Keep the Groq key exclusively in the owner-owned mode-0600 workspace `.env`. Groq launch
    uses a temporary mode-0600 secret on verified `/dev/shm` tmpfs, mounted only
    into LiteLLM and removed afterward; it never copies the key into deployment
    state or exports it to generic native launchers. Linux with local Docker and
@@ -652,7 +692,7 @@ Batch reservations apply a cumulative limit. Execution remains serial.
 | Capture refused | Verify all three exact IDs, current evidence/source/image and policy. Missing or changed proof cannot be repaired by editing receipts. |
 | Stale proposal | Read the current note and obtain a fresh preview and approval. |
 | `not_applied`, `quarantined` or uncertain delivery | Inspect current note bytes and durable receipts before any new request. Do not reset the queue or edit the journal. |
-| Unauthorized Telegram access | Verify the numeric owner ID and private chat. Groups and media are unsupported. |
+| Unauthorized Telegram access | Verify the numeric owner ID and private chat. Use private text or a new microphone recording. Groups and other media are unsupported. |
 | Schema/profile mismatch | Stop and review compatibility. Do not migrate, rewrite policy or replace state to make startup pass. |
 
 Conversation history survives restart; `/new` preserves earlier transcripts.
