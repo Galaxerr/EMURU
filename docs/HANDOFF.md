@@ -24,14 +24,14 @@ is missing, recover the original ticket before implementing it.
 | 07 · Conversational reminders passed offline | `e5afa65`, [Native Telegram and restart cases](../tests/telegram/native_session_case.py) |
 | 08 · Daily brief passed offline | `e62d3f3`, message length fix `df31283`, [native delivery](../tests/telegram/native_session_case.py) |
 
-## 09 · Release decision — NO-GO
+## 09 · GO for disposable qualification
 
-Live qualification requires separate authorization. No live profile changed.
-Verify a private owner voice request with local `faster-whisper`, no cloud
-fallback, equivalent text behavior, typed approval and one project or task
-effect. Check owner and approval restrictions. Verify reminder creation,
-listing, cancellation and delivery. Observe one 10:00 Europe/Rome brief
-with all four categories, cited **Stored facts** and separate **Suggestions**.
+On December 28, the owner approved the voice-originated Orbit preview by
+typed reply. One note matched the approved hash. Live reminders passed.
+The owner deferred the on-time 10:00 Rome observation as nonblocking.
+See the [acceptance report](releases/v0.7.0-acceptance.md) for the final
+local candidate, Groq pacing, Whisper cache, controlled results and cleanup.
+Hosted CI covers the earlier baseline. No production activation occurred.
 
 ### Controlled results
 
