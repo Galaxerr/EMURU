@@ -4,7 +4,7 @@ COPY --from=uv /uv /usr/local/bin/uv
 RUN apt-get update && apt-get install -y --no-install-recommends git util-linux ca-certificates libatomic1 libcairo2 && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/hermes
 RUN git init . && git remote add origin https://github.com/NousResearch/hermes-agent.git && git fetch --depth=1 origin 7157422022ff06f3e632d1dd394ee1253b17ad37 && git checkout --detach FETCH_HEAD
-RUN uv sync --locked --no-dev --extra telegram --extra mcp --python /usr/local/bin/python3.14
+RUN uv sync --locked --no-dev --extra telegram --extra mcp --extra stt-whisper --python /usr/local/bin/python3.14
 RUN git config --system --add safe.directory /opt/hermes
 WORKDIR /opt/emuru
 COPY pyproject.toml uv.lock README.md ./
