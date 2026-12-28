@@ -178,32 +178,31 @@ def create_mcp(vault_root: Path, *, proposal_home: Path | None = None) -> MCPSer
             content: Annotated[
                 str | None,
                 Field(
-                    description="Full note text for creation; omit or use JSON null for updates. Redundant update content must exactly match the anchored result."
+                    description="Full note text for creation; omit for updates. Redundant update content must exactly match the anchored result."
                 ),
             ] = None,
             expected_revision: Annotated[
                 str | None,
                 Field(
-                    description="For updates, copy the exact string from the latest vault_open response's revision field for this same path. Not content, a computed hash, before_revision, or after_revision. Omit or use JSON null only for creation."
+                    description="For updates, copy the exact string from the latest vault_open response's revision field for this same path. Not content, a computed hash, before_revision, or after_revision. Omit for creation."
                 ),
             ] = None,
             anchor: Annotated[
                 str | None,
                 Field(
-                    description="Copy unique exact text from the latest vault_open content, preserving whitespace and existing block IDs. Must occur exactly once. Omit or use JSON null for creation."
+                    description="Copy unique exact text from the latest vault_open content, preserving whitespace and existing block IDs. Must occur exactly once. Omit for creation."
                 ),
             ] = None,
             replacement: Annotated[
                 str | None,
-                Field(
-                    description="Replacement text for updates; omit or use JSON null for creation."
-                ),
+                Field(description="Replacement text for updates; omit for creation."),
             ] = None,
             request_id: str | None = None,
         ) -> dict[str, Any]:
             """Preview one approved-root creation or exact anchored update.
 
-            Creation requires content and an absent target. Updates require the
+            For creation, supply path and content for an absent target.
+            Omit unused fields instead of sending null. Updates require the
             full revision from vault_open, one exact anchor, and replacement.
             Reuse an owner-supplied request_id for the same exact request.
             Existing paths and requests return their prior note/proposal/outcome.
