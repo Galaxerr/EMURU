@@ -126,7 +126,9 @@ async def test_real_stdio_propose_apply_readback(tmp_path):
                 t for t in tools.tools if t.name == "vault_propose"
             ).input_schema
             for field in ("content", "expected_revision", "anchor", "replacement"):
-                assert "JSON null" in schema["properties"][field]["description"]
+                parameter = schema["properties"][field]
+                assert "omit" in parameter["description"].lower()
+                assert {"type": "null"} in parameter["anyOf"]
             opened = await client.call_tool(
                 "vault_open", {"path": "10_Projects/human.md", "max_chars": 10}
             )
