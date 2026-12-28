@@ -52,28 +52,54 @@ def reminder_request(text, origin, voice):
             and job.get("next_run_at")
             and job["next_run_at"][:10] >= now.date().isoformat()
         }
+
+        def when(due):
+            if due.date() == now.date():
+                day = "today"
+            elif due.date() == now.date() + timedelta(days=1):
+                day = "tomorrow"
+            else:
+                day = f"on {due:%d %B %Y}"
+            return f"{day} at {due:%H:%M}"
+
         if text.lower().startswith(("list", "show")):
-            return (
-                "\n".join(
-                    f"{key} {job['next_run_at'][:16].replace('T', ' ')} Rome — {job['prompt']}"
-                    for key, job in pending.items()
-                )
-                or "No pending reminders."
-            )
+            if not pending:
+                return "You don’t have any reminders coming up."
+            lines = [
+                f"• {when(datetime.fromisoformat(job['next_run_at']))} — {job['prompt']}"
+                for job in sorted(pending.values(), key=lambda job: job["next_run_at"])
+            ]
+            return "Here’s what I’ll remind you about (Rome time).\n" + "\n".join(lines)
+        flags = re.IGNORECASE | re.DOTALL
         if text.lower().startswith("cancel"):
-            key = text.split()[-1]
-            if (
-                re.fullmatch(r"cancel (?:my )?reminder \S+", text, re.IGNORECASE)
-                and key in pending
-            ):
+            match = re.fullmatch(r"cancel (?:my )?reminder (.+)", text, flags)
+            target = match[1] if match else ""
+            matches = []
+            for key, job in pending.items():
+                due = datetime.fromisoformat(job["next_run_at"])
+                prompt = job["prompt"]
+                exact = f"{due:%Y-%m-%d at %H:%M} to {prompt}"
+                if target == key or target.casefold() in (
+                    f"to {prompt}".casefold(),
+                    exact.casefold(),
+                ):
+                    matches.append((key, exact))
+            if len(matches) == 1:
+                key, exact = matches[0]
                 if voice:
-                    return f"Type to confirm: Cancel reminder {key}"
+                    return f"Type to confirm: Cancel reminder {exact}"
                 if jobs.remove_job(key):
-                    return f"Cancelled reminder {key}."
-            return "Which reminder? List reminders, then type ‘Cancel reminder ID’."
+                    return "I’ve cancelled that reminder."
+                return "I couldn’t cancel that reminder. Please check your list."
+            if matches:
+                return "Which one? Please type one of these.\n" + "\n".join(
+                    f"Cancel reminder {exact}" for _, exact in matches
+                )
+            return (
+                "Which reminder should I cancel? Try “Cancel my reminder to call Sam”."
+            )
         day_pattern = r"(?P<day>today|tomorrow|\d{4}-\d{2}-\d{2}) "
         at = r"at (?P<clock>\d{1,2}:\d{2})"
-        flags = re.IGNORECASE | re.DOTALL
         match = re.fullmatch(
             f"remind me (?:{day_pattern})?{at} to (?P<text>.+)", text, flags
         ) or re.fullmatch(f"remind me to (?P<text>.+?) {day_pattern}{at}", text, flags)
@@ -103,7 +129,7 @@ def reminder_request(text, origin, voice):
             jobs.create_job(
                 prompt, due.isoformat(), name="reminder", deliver="local", origin=origin
             )
-        return f"Reminder set for {due:%Y-%m-%d %H:%M} Europe/Rome."
+        return f"I’ll remind you {when(due)} (Rome time) to {prompt}"
 
 
 def _due_today(due, now):

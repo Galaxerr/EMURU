@@ -42,7 +42,7 @@ Scheduled suggestions use local guidance. Long briefs omit whole entries
 to fit one message. On-demand planning remains independent.
 
 Try “Remind me tomorrow at 16:00 to call Sam”, “List my reminders” and
-“Cancel reminder ID” using the listed ID. Times use Europe/Rome. Voice
+“Cancel my reminder to call Sam”. Times use Europe/Rome. Voice
 changes require typing the exact request shown. Both DST transitions and
 cancellation across restarts passed the 20-case recovery matrix.
 

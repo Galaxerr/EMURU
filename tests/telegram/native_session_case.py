@@ -523,13 +523,19 @@ async def check_notices(run, adapter, execution, sent, verify_routines, sample):
             ):
                 assert "Which" in await ask(f"Remind me {when} to call")
             confirm = await ask(request, voice=True)
-            assert "No pending" in await ask("List my reminders")
-            assert "2027-03-28 16:00" in await ask(confirm.split(": ", 1)[1])
+            assert "don’t have any reminders" in await ask("List my reminders")
+            assert "tomorrow at 16:00" in await ask(confirm.split(": ", 1)[1])
             await ask(request)
-            assert "2027-03-28 16:00" in await ask(
+            assert "tomorrow at 16:00" in await ask(
                 "Remind me to call tomorrow at 16:00"
             )
             assert "Which" in await ask("Cancel my reminder")
+            await ask("Remind me tomorrow at 17:00 to call")
+            choices = await ask("Cancel my reminder to call")
+            assert choices.count("Cancel reminder 2027-03-28") == 2
+            assert "cancelled" in await ask(
+                "Cancel reminder 2027-03-28 at 17:00 to call"
+            )
             now += timedelta(days=1)
             with (
                 routine_store(),
@@ -579,14 +585,16 @@ async def check_notices(run, adapter, execution, sent, verify_routines, sample):
                 word in pending
                 for word in ("brief", "expired", "foreign", "wrong bot", "unrelated")
             )
-            key = next(
-                line.split()[0]
-                for line in pending.splitlines()
-                if line.endswith("call")
+            assert "today at 16:00 — call" in pending
+            with routine_store():
+                assert all(job["id"] not in pending for job in jobs.list_jobs())
+            cancel = "Cancel my reminder to call"
+            confirm = await ask(cancel, voice=True)
+            assert (
+                confirm
+                == "Type to confirm: Cancel reminder 2027-03-28 at 16:00 to call"
             )
-            cancel = f"Cancel reminder {key}"
-            assert cancel in await ask(cancel, voice=True)
-            assert "Cancelled" in await ask(cancel)
+            assert "cancelled" in await ask(confirm.split(": ", 1)[1])
             assert "Which" in await ask(cancel)
             bot = type(adapter._app.bot)
             send = bot.send_message
@@ -617,7 +625,7 @@ async def check_notices(run, adapter, execution, sent, verify_routines, sample):
                         adapters={run.Platform.TELEGRAM: adapter},
                         loop=asyncio.get_running_loop(),
                     )
-            assert "No pending" in await ask("list reminders")
+            assert "don’t have any reminders" in await ask("list reminders")
             assert attempts == [1]
             execution.mutation_target = None
             with routine_store():
@@ -711,7 +719,7 @@ def check_routines(day, at, stage):
             else:
                 clock = early
                 assert jobs.claim_job_for_fire(held)
-        assert "Cancelled" in reminder_request(f"Cancel reminder {key}", origin, False)
+        assert "cancelled" in reminder_request(f"Cancel reminder {key}", origin, False)
         if stage == "create":
             return
 
