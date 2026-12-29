@@ -14,6 +14,7 @@ class TelegramProfileTests(ProfileCase):
         for key, value in (
             ("platform_toolsets.telegram", ["mcp-vault", "terminal"]),
             ("platform_toolsets.telegram", []),
+            ("stt.provider", "auto"),
             ("platforms.telegram.extra.drop_pending_on_cold_boot", True),
             ("platforms.telegram.extra.max_concurrent_updates", 2),
             ("platforms.telegram.extra.max_concurrent_updates", True),
@@ -44,7 +45,7 @@ class TelegramProfileTests(ProfileCase):
         changes.extend(
             [
                 ("private_chat_only", 1),
-                ("text_only", False),
+                ("private_voice", False),
                 ("transport", "webhook"),
                 ("allowed_commands", ["start", "shell"]),
                 ("ambiguous_turn_recovery", "replay"),

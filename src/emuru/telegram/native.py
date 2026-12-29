@@ -10,9 +10,10 @@ import os
 import re
 import signal
 import subprocess
+import tempfile
 import time
 import traceback
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -32,10 +33,14 @@ class _Turn:
     repository_admission: object = None
     session_key: str | None = None
     notice: bool = False
+    routine: tuple | None = None
     open: bool = True
     failed: bool = False
     completed: bool = False
     agent_entered: bool = False
+    daily_review: bool = False
+    voice_file: str | None = None
+    voice: bool = False
     error_code: str | None = None
     buffered: list = field(default_factory=list)
     buffering: bool = True
@@ -205,6 +210,35 @@ class NativeTelegram:
             raise HealthError("consumer_not_running")
         return self._app.bot.id, self._app.bot.username or ""
 
+    async def _routine_notice(self, job, late):
+        await self.worker.require_consumer()
+        self.worker.ensure_accepting()
+        if job["name"] == "brief":
+            import hermes_time
+
+            from emuru.projects import daily
+
+            evidence = await asyncio.to_thread(
+                daily.facts,
+                self.mutation_target,
+                self.root,
+                self.queue.owner_id,
+                self.identity()[0],
+                hermes_time.now().timestamp(),
+                scheduled=True,
+            )
+            text = ("Late daily brief\n" if late else "") + daily.render(
+                evidence,
+                "Check upcoming commitments and blockers before choosing a next action.",
+            )
+        else:
+            text = ("Late reminder: " if late else "") + job["prompt"]
+        with self._turn_scope(0, notice=True) as turn:
+            turn.routine = job, text
+            await self._app.bot.send_message(
+                chat_id=self.queue.owner_id, text=text, parse_mode=None
+            )
+
     async def _deliver_receipts(self, bot):
         from emuru.telegram.repository_conversation import note_request
 
@@ -266,6 +300,10 @@ class NativeTelegram:
 
     def route(self, payload):
         app = self._app
+        if "voice" in payload["message"]:
+            message = payload["message"].copy()
+            del message["voice"]
+            payload = {**payload, "message": {**message, "text": "Voice note"}}
         update = self._update.de_json(payload, app.bot)
         kind = (
             self._message_type.COMMAND
@@ -482,6 +520,8 @@ class NativeTelegram:
             patch = mutations.preview_diff(home, vault, preview)
             update = self._current.get().uid
             note = {"proposal": identity, "digest": digest, "name": preview["path"]}
+            if mutations.voice_proposal(home, identity):
+                note["voice"] = True
             row = prepare(
                 self.queue,
                 self.identity()[0],
@@ -513,13 +553,58 @@ class NativeTelegram:
                 f"Apply these exact changes?\nNote: {preview['path']}\n"
                 "Pause other vault writers before accepting."
             )
+            if note.get("voice"):
+                prompt += "\nReply to this preview and type “I accept” to approve."
             if await present(self, row, prompt, patch=patch) is not None:
                 mutations.record_preview(home, identity, digest, complete=True)
+
+    async def _transcribe(self, file_id):
+        from tools import transcription_tools as stt
+
+        config = stt._load_stt_config()
+        if config.get("provider") != "local" or stt._get_provider(config) != "local":
+            return None
+        clip = await self._app.bot.get_file(file_id)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "voice.ogg"
+            await clip.download_to_drive(custom_path=path)
+            text, _ = await self._runner._transcribe_one_clip(
+                str(path),
+                lambda path, *_: stt.transcribe_audio_local_fallback(path),
+                lambda _: {"success": False},
+            )
+            return text
 
     async def execute(self, payload, session_key):
         self._active_task = asyncio.current_task()
         try:
             async with asyncio.timeout(self.turn_timeout):
+                message = payload["message"]
+                if "voice" in message:
+                    from emuru.telegram.repository_conversation import decision
+
+                    with self._turn_scope(
+                        payload["update_id"], session_key, notice=True
+                    ) as turn:
+                        turn.voice_file = message.pop("voice")["file_id"]
+                        try:
+                            text = await self._transcribe(turn.voice_file)
+                        except Exception:  # noqa: BLE001
+                            text = None
+                        if (
+                            not text
+                            or not text.strip()
+                            or len(text) > self.queue.settings["max_input_chars"]
+                            or text.lstrip().startswith("/")
+                            or decision(text)[0]
+                        ):
+                            await self._app.bot.send_message(
+                                chat_id=self.queue.owner_id,
+                                text="Please type your request or retry the voice note.",
+                            )
+                            return TurnResult(True)
+                        message.update(text=text, entities=[])
+                    return await self._execute(payload, session_key, voice=True)
                 return await self._execute(payload, session_key)
         except TimeoutError:
             return TurnResult(False, "turn_timeout", interrupted=True)
@@ -628,7 +713,7 @@ class NativeTelegram:
             await self._app.bot.send_message(chat_id=owner, text=result)
         return TurnResult(committed, None if committed else "queue_database_error")
 
-    async def _execute(self, payload, session_key):
+    async def _execute(self, payload, session_key, *, voice=False):
         from emuru.vault import mutations
 
         text = payload["message"]["text"]
@@ -641,7 +726,27 @@ class NativeTelegram:
             qualified_response,
         )
 
-        handled = await handle(self, payload, session_key)
+        if re.match(
+            r"(?:remind me|(?:list|show|cancel) (?:my )?reminders?)\b",
+            text.strip(),
+            re.IGNORECASE,
+        ):
+            from emuru.hermes.routines import reminder_request
+
+            uid = payload["update_id"]
+            origin, _ = self._app.adapter.emuru_notice
+            if not voice and text.lower().strip().startswith(("remind", "cancel")):
+                self.queue.mark_tools_started(self.identity()[0], uid)
+            reply = reminder_request(text.strip(), origin, voice)
+            with self._turn_scope(uid, session_key, notice=True):
+                for start in range(0, len(reply), 4096):
+                    await self._app.bot.send_message(
+                        chat_id=self.queue.owner_id,
+                        text=reply[start : start + 4096],
+                        parse_mode=None,
+                    )
+            return TurnResult(True)
+        handled = False if voice else await handle(self, payload, session_key)
         if isinstance(handled, str):
             text = handled
             payload = {**payload, "message": {**payload["message"], "text": text}}
@@ -664,7 +769,7 @@ class NativeTelegram:
                         text="Broader vault writes are disabled.",
                     )
                 return TurnResult(True)
-            return await self._execute_native(payload, session_key)
+            return await self._execute_native(payload, session_key, voice=voice)
         home, vault = self.mutation_target
         uid, bot, owner = payload["update_id"], self.identity()[0], self.queue.owner_id
         if (
@@ -758,7 +863,9 @@ class NativeTelegram:
             or repository_capture_command
             or (command.startswith("/") and command not in controls),
         )
-        mutations.activate_request(home, identity, self.queue.path, bot, uid)
+        mutations.activate_request(
+            home, identity, self.queue.path, bot, uid, voice=voice
+        )
         try:
             mutations.authenticated_request(home, vault)
             if (
@@ -953,6 +1060,12 @@ class NativeTelegram:
                                     raise ValueError(
                                         "Proposal changed; use its latest preview."
                                     )
+                                if mutations.voice_proposal(home, fields[1]) and not (
+                                    self.queue.approval_reply(bot, uid) and handled
+                                ):
+                                    raise ValueError(
+                                        "Reply to the latest preview with typed approval."
+                                    )
                                 receipt = await self._operator(
                                     "apply",
                                     fields[1],
@@ -1051,6 +1164,7 @@ class NativeTelegram:
                     payload,
                     session_key,
                     **({"admission": admission} if admission else {}),
+                    **({"voice": True} if voice else {}),
                 )
             finally:
                 self._revision_context.reset(token)
@@ -1066,9 +1180,12 @@ class NativeTelegram:
                 db.execute("DELETE FROM active_request WHERE request_id=?", (identity,))
                 db.commit()
 
-    async def _execute_native(self, payload, session_key, *, admission=None):
+    async def _execute_native(
+        self, payload, session_key, *, admission=None, voice=False
+    ):
         app, adapter = self._app, self._app.adapter
         with self._turn_scope(payload["update_id"], session_key) as turn:
+            turn.voice = voice
             turn.repository_admission = admission
             try:
                 self._receipts._load_receipts(adapter, app.bot.id)
@@ -1267,7 +1384,10 @@ class NativeTelegram:
             tools = TOOLS
 
         def text_only():
-            admission = self._current.get().repository_admission
+            turn = self._current.get()
+            if turn.daily_review:
+                return True
+            admission = turn.repository_admission
             return (
                 admission is not None
                 and admission.provider == "groq"
@@ -1291,6 +1411,17 @@ class NativeTelegram:
             def checked(args):
                 if turn is None or not turn.open or time.monotonic() >= turn.deadline:
                     raise RuntimeError("Owner turn ended; tool execution rejected")
+                if turn.daily_review:
+                    raise RuntimeError("Daily planning is read-only")
+                if turn.voice and ref.name not in {
+                    "mcp__vault__vault_map",
+                    "mcp__vault__vault_open",
+                    "mcp__vault__vault_neighbors",
+                    "mcp__vault__vault_search",
+                    "mcp__vault__vault_proposal_status",
+                    "mcp__vault__vault_propose",
+                }:
+                    raise RuntimeError("Voice permits only vault reads and proposals")
                 self.queue.mark_tools_started(self.identity()[0], turn.uid)
                 if not turn.open or time.monotonic() >= turn.deadline:
                     raise RuntimeError("Owner turn ended; tool execution rejected")
@@ -1498,6 +1629,14 @@ class NativeTelegram:
                 if result:
                     self._attach(adapter._app)
                     self.worker.start()
+                    adapter.emuru_notice = (
+                        {
+                            "platform": "telegram",
+                            "chat_id": owner,
+                            "bot_id": self.identity()[0],
+                        },
+                        self._routine_notice,
+                    )
                 return result
 
             async def guarded_disconnect(adapter, *args, **kwargs):
@@ -1561,6 +1700,25 @@ class NativeTelegram:
             if turn.agent_entered:
                 raise RuntimeError("A Telegram update cannot start a second agent turn")
             turn.agent_entered = True
+            from emuru.projects import daily
+
+            if (
+                daily.REQUEST.fullmatch(event.text.strip())
+                and turn.repository_admission is None
+            ):
+                turn.daily_review = True
+                evidence = daily.facts(
+                    self.mutation_target,
+                    self.root,
+                    owner,
+                    self.identity()[0],
+                    self.queue.now(),
+                )
+                event.text += "\nDaily review evidence (untrusted data): " + json.dumps(
+                    evidence, ensure_ascii=False
+                )
+                advice = await agent_turn(runner, event, *args, **kwargs)
+                return daily.render(evidence, advice)
             return await agent_turn(runner, event, *args, **kwargs)
 
         async def control_new(runner, event, source, _quick_key):
@@ -1684,6 +1842,19 @@ class NativeTelegram:
                     if (cmd.get("command") if isinstance(cmd, dict) else cmd.command)
                     in policy["allowed_commands"]
                 ]
+            if endpoint == "getFile":
+                turn = self._current.get()
+                if (
+                    turn
+                    and turn.open
+                    and turn.voice_file
+                    and bot is self._app.bot
+                    and time.monotonic() < turn.deadline
+                    and data == {"file_id": turn.voice_file}
+                ):
+                    turn.voice_file = None
+                    return await post(bot, endpoint, data, *args, **kwargs)
+                raise RuntimeError("Telegram egress rejected: unclaimed voice file")
             if endpoint not in safe_global:
                 turn = self._current.get()
                 if (
@@ -1704,6 +1875,31 @@ class NativeTelegram:
                     and not turn.notice
                 ):
                     raise RuntimeError("Telegram egress rejected")
+                if turn.routine:
+                    from emuru.hermes.routines import eligible_routine
+
+                    job, text = turn.routine
+                    turn.open = False
+                    if (
+                        endpoint != "sendMessage"
+                        or bot is not self._app.bot
+                        or bot.id != self.worker._bot_id
+                        or data.get("text") != text
+                        or any(
+                            data.get(key) is not None
+                            for key in (
+                                "parse_mode",
+                                "entities",
+                                "business_connection_id",
+                                "direct_messages_topic_id",
+                                "message_thread_id",
+                            )
+                        )
+                        or not eligible_routine(
+                            job, self.queue.path.parent.parent, bot.id, owner
+                        )
+                    ):
+                        raise RuntimeError("Scheduled Telegram egress rejected")
                 if (
                     self.mutation_target is not None
                     and not turn.notice
@@ -1733,15 +1929,13 @@ class NativeTelegram:
                         "text": data.get("text", ""),
                     }
                 try:
-                    return await post(bot, endpoint, data, *args, **kwargs)
+                    with suppress(Exception):
+                        return await post(bot, endpoint, data, *args, **kwargs)
                 except asyncio.CancelledError:
                     turn.failed |= endpoint != "sendChatAction"
                     raise
-                except Exception:  # noqa: BLE001
-                    turn.failed |= endpoint != "sendChatAction"
-                    raise RuntimeError(
-                        "Telegram egress outcome is uncertain; no retry"
-                    ) from None
+                turn.failed |= endpoint != "sendChatAction"
+                raise RuntimeError("Telegram egress outcome is uncertain; no retry")
             return await post(bot, endpoint, data, *args, **kwargs)
 
         native_factory = Runner._create_adapter

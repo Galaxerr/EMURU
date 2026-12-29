@@ -65,6 +65,7 @@ def managed(tmp_path, monkeypatch):
     write_private(home / "SOUL.md", (ROOT / "agents/emuru/SOUL.md").read_text())
     write_private(home / "history.json", "private history")
     write_private(home / ".env", "PRIVATE_CREDENTIAL=unchanged\n")
+    deployment.install_routines(home, apply=True)
     return home, config
 
 
@@ -91,6 +92,24 @@ def test_current_profile_is_noop_and_state_is_untouched(managed):
     assert not result["profile_changed"] and not result["guidance_changed"]
     assert files(home) == before
     assert not (home / "mutation-policy.json").exists()
+
+
+@pytest.mark.parametrize("stock", [{}, {"timezone": "", "cron": {"provider": ""}}])
+def test_routine_provider_upgrade(managed, stock):
+    home, config = managed
+    config.pop("timezone", None)
+    config.pop("cron", None)
+    config.update(stock)
+    write_private(home / "config.yaml", yaml.safe_dump(config))
+    assert deployment.sync_profile(ROOT, home, apply=True)["profile_changed"]
+    config = yaml.safe_load((home / "config.yaml").read_text())
+    assert config["timezone"] == "Europe/Rome"
+    assert config["cron"]["provider"] == "emuru_routines"
+    entry = home / "plugins/emuru_routines/__init__.py"
+    assert entry.is_file()
+    write_private(entry, "custom")
+    with pytest.raises(ValueError, match="Customized"):
+        deployment.sync_profile(ROOT, home, apply=True)
 
 
 def test_repository_plugin_provisioning_requires_opt_in(managed, monkeypatch):

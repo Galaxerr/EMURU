@@ -1,12 +1,26 @@
 # EMURU architecture
 
 EMURU runs a pinned Hermes agent in Docker, exposes constrained vault tools over
-stdio MCP, and accepts owner-private Telegram text. Markdown is durable knowledge;
+stdio MCP, and accepts private Telegram text and voice notes from one owner. Markdown is durable knowledge;
 native sessions are conversation history. Neither trains model weights.
 
-Current milestone is **v0.6.0 / M9**. The
-[release acceptance record](releases/v0.6.1-implementation.md#v060-acceptance-record) lists the technical
-and live results, the owner's acceptance, and the qualified source and image.
+The [daily review](../src/emuru/projects/daily.py) reads vault evidence and
+project status without writing notes. The scheduled brief and on-demand review
+share the same categories and separate sourced facts from suggestions.
+
+The queue admits a private owner voice note before the adapter retrieves its
+specific file. Hermes transcribes locally and routes the transcript through
+the same worker with its voice origin intact. Only vault reads and proposal
+tools are available to the model on voice turns. The mutation journal binds
+voice requests to proposals and revisions. Approval requires a typed reply
+to the latest preview. General STT and cron tools remain disabled.
+
+The [routines provider](../src/emuru/hermes/routines.py) runs on the Hermes
+ticker. It isolates native jobs, executions and deliveries in the profile's
+`emuru-routines/` directory. One daily job runs at 10:00 Europe/Rome.
+One-shot reminders use literal text. The delivery guard checks the owner,
+bot, claim and original Rome date again before sending. An interrupted send
+stays uncertain across restarts. See the [recovery matrix](plans/EMURU-v0.7.0-implementation-plan.md#recovery-findings).
 
 ```text
 Telegram owner → native adapter → durable queue/worker → Hermes
@@ -49,8 +63,7 @@ when their Docker client dies. No model capability is qualified by this mileston
 
 The inherited M4 coding path is qualified on disposable data. Native Hermes
 inference exposes exactly `coder_read`, `coder_write` and `coder_check`. A separate
-trusted host dispatcher controls disposable offline check containers. Approval does not establish runtime security or compatibility. The
-[release acceptance record](releases/v0.6.1-implementation.md#acceptance-criteria) records actual evidence.
+trusted host dispatcher controls disposable offline check containers. Approval does not establish runtime security or compatibility.
 
 The controller exports approved committed UTF-8 files under their original paths.
 The task workspace has no Git metadata, branch, commit or task HEAD. Mediated
@@ -216,10 +229,11 @@ image; launchers do not install EMURU dependencies into Hermes.
 | `infra/docker/deployment.env` | Generated absolute bind paths and UID/GID; ignored |
 | `$HOME/.local/state/emuru/container/` | Default deployment home: private profile, general state, runtime, route/config, secret copies, Ollama cache, sources and `release.json` |
 | `profiles/emuru/` inside that home | Native DB/session maps/transcripts, queue, health, target/policy and mutation journal |
+| `profiles/emuru/emuru-routines/` | Native reminder and daily brief jobs, claims, execution history and delivery queue |
 | `profiles/emuru/emuru-projects/` | Native board/sidecars, binder/scout locks and private `scout-artifacts/`; schema-1 card bodies retain receipt/revision/task/grant bindings |
 | `profiles/emuru/emuru-projects/supervisor-enabled.json`, `supervisor/` | Private opt-in marker, immutable generations/head, controls, counters and lifecycle fence |
 | `profiles/emuru/emuru-projects/coder-attempts/` | Private attempt/review/rework receipts, lineage, checks, artifacts and reservation evidence |
-| `profiles/emuru/emuru-mutations/mutations.sqlite` | Existing owner requests, proposal/effect receipts and additive versioned capture linkage; preserve SQLite sidecars |
+| `profiles/emuru/emuru-mutations/mutations.sqlite` | Owner requests, voice bindings, proposal/effect receipts and additive versioned capture linkage; preserve SQLite sidecars |
 | Separate vault Git repository | Authoritative Markdown and derived `_index/` / `99_System/INDEX.md` |
 | `tests/fixtures/hermes-vault/`, ignored `.runtime/` | Synthetic fixtures and disposable validation state |
 
@@ -244,7 +258,7 @@ keys; the MCP child receives no provider/gateway credentials.
   Index failure preserves saved notes and reports pending indexing; never replay
   a mutation to repair an index. `vault_open` reads current bytes directly.
 - Commit admitted Telegram work durably before acknowledgement. Authenticate one
-  numeric owner in private text chat, serialize turns and suppress duplicates.
+  numeric owner in private chat, serialize turns and suppress duplicates.
   Queued work can continue after restart; started/uncertain effects never replay.
   Delivery uncertainty does not erase an applied mutation receipt.
 - Agent inference uses only the authenticated `emuru` gateway alias. The current contract permits
@@ -270,6 +284,5 @@ README-only edits change image provenance even when runtime code is unchanged.
 Re-verify the image/source pair for a future build or deployment; do not relabel an
 old image. Keep private runtime state, histories, credentials and real notes out of Git.
 
-The [v0.6.0 acceptance record](releases/v0.6.1-implementation.md#v060-acceptance-record) records the release gates.
 Permanent-host setup, encrypted backup/restore, migration, operational recovery,
 cutover and reboot evidence belong to the [deployment backlog](deployment-backlog.md).

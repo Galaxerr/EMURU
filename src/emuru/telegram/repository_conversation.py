@@ -148,6 +148,7 @@ async def present(execution, row, text, *, patch=None):
             [
                 {"text": label, "callback_data": f"emuru:repo:{action}:{row['id']}"}
                 for label, action in (("Accept", "a"), ("Decline", "r"))
+                if action != "a" or not json.loads(row["payload"]).get("voice")
             ]
         ]
     }
@@ -739,6 +740,19 @@ async def handle(execution, payload, session_key):
                 )
                 return True
             row = rows[0]
+            if (
+                action == "a"
+                and not reply
+                and row["kind"] == "note"
+                and mutations.voice_proposal(
+                    execution.mutation_target[0], json.loads(row["payload"])["proposal"]
+                )
+            ):
+                await send(
+                    chat_id=owner,
+                    text="Reply to the latest preview with typed approval.",
+                )
+                return True
             condition = (
                 (reply["response"] if reply else text)
                 if action == "revision_requested"

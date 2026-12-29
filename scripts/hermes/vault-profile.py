@@ -5,6 +5,7 @@ import json
 import subprocess
 from pathlib import Path
 
+from emuru.deployment import install_routines
 from emuru.hermes import profile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -57,6 +58,11 @@ def main():
             return
         config = CLIConfig(ROOT)
         profile.configure_profile(ROOT, config.get, config.set if args.apply else None)
+        if (
+            install_routines(profile.profile_home(), apply=args.apply)
+            and not args.apply
+        ):
+            raise profile.ProfileError("Missing owner routines provider")
     except profile.ProfileError as error:
         raise SystemExit(str(error)) from None
     print("EMURU provider and vault profile configuration: PASS")

@@ -307,6 +307,7 @@ def test_native_main_keeps_its_lifecycle_with_guards_and_private_config(
     monkeypatch.setattr(runtime, "runtime_identity", lambda: None)
     monkeypatch.setattr(runtime, "private_config", lambda: (config, 42))
     monkeypatch.setattr(runtime, "audit_live_profile", lambda: None)
+    monkeypatch.setattr(runtime, "verify_routines", lambda: None)
     monkeypatch.setattr(runtime.native, "verify_functions", lambda *args: None)
     monkeypatch.setattr(runtime.native, "verify_native_contract", lambda *args: None)
     from emuru.hermes import inference

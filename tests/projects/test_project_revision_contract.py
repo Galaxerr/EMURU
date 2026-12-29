@@ -53,6 +53,10 @@ async def test_registered_schema_explains_revision_copy_and_bounded_recovery(tmp
             "replacement",
             "request_id",
         }
+        assert schema["required"] == ["path"]
+        for field in ("anchor", "replacement", "expected_revision", "content"):
+            description = schema["properties"][field]["description"].lower()
+            assert "omit" in description and "use json null" not in description
         assert "revision" in tools["vault_open"].description
         assert (
             "exact string" in schema["properties"]["expected_revision"]["description"]
